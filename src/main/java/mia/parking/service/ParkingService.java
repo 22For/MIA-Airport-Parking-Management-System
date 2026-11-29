@@ -15,6 +15,8 @@ import mia.parking.gui.*;
 import mia.parking.service.*;
 
 public interface ParkingService {
+ /** Empty for legacy services without pricing; configured Core returns its immutable catalog. */
+ default Optional<PricingCatalogView> pricingCatalog() { return Optional.empty(); }
  /** Legacy GUI fixtures can derive tabs from bays; Core also includes configured empty zones. */
  default List<ZoneView> getZones() {
      return dashboard().spaces().stream().map(s -> new ZoneView(s.zone(), s.floor())).distinct().toList();

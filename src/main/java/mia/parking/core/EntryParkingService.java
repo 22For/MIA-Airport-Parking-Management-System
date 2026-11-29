@@ -13,6 +13,8 @@ import mia.parking.device.DeviceEvent;
 import mia.parking.dto.*;
 import mia.parking.gui.ParkingViewListener;
 import mia.parking.service.*;
+import mia.parking.core.pricing.ConfiguredPricingService;
+import mia.parking.core.pricing.PricingConfig;
 
 /** In-memory first milestone: entry, inspection and operational controls. */
 public final class EntryParkingService implements ParkingService, DeviceEventHandler, mia.parking.device.DeviceStatusReporter {
@@ -32,6 +34,7 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
     private final Duration arrivalWindow;
     private final Duration exitGrace;
     private final Currency currency;
+    private final ConfiguredPricingService pricing;
     private final MembershipService memberships;
     private final Map<String,ParkingSpaceState> states = new LinkedHashMap<>();
     private final Map<UUID,ParkingSession> sessions = new LinkedHashMap<>();
@@ -48,12 +51,26 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
     /** Exit grace starts at the sensor's departure time, including for delayed reports. */
     public EntryParkingService(AirportLayout layout, Clock clock, Duration defaultDuration,
             Duration arrivalWindow, Duration exitGrace, Currency currency, Optional<MembershipService> memberships) {
+        this(layout, clock, defaultDuration, arrivalWindow, exitGrace, currency, memberships, null);
+    }
+
+    /** Configured visitor billing; reuse this instance for GUI and device callbacks. */
+    public EntryParkingService(AirportLayout layout, Clock clock, PricingConfig pricingConfig,
+            Duration arrivalWindow, Duration exitGrace, Optional<MembershipService> memberships) {
+        this(layout, clock, pricingConfig.defaultOption().duration(), arrivalWindow, exitGrace,
+                pricingConfig.currency(), memberships, pricingConfig);
+    }
+
+    private EntryParkingService(AirportLayout layout, Clock clock, Duration defaultDuration,
+            Duration arrivalWindow, Duration exitGrace, Currency currency, Optional<MembershipService> memberships,
+            PricingConfig pricingConfig) {
         this.exitGrace = positive(exitGrace);
         this.layout = Objects.requireNonNull(layout);
         this.clock = Objects.requireNonNull(clock);
         this.defaultDuration = positive(defaultDuration);
         this.arrivalWindow = positive(arrivalWindow);
         this.currency = Objects.requireNonNull(currency);
+        this.pricing = pricingConfig == null ? null : new ConfiguredPricingService(pricingConfig);
         this.memberships = memberships.orElse(null);
         for (AirportLayout.Bay bay : layout.bays()) {
             String id = bay.space().spaceId();
@@ -69,6 +86,10 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
 
     public List<Hall> halls() { return layout.halls(); }
 
+    @Override public Optional<PricingCatalogView> pricingCatalog() {
+        return pricing == null ? Optional.empty() : Optional.of(pricing.catalog());
+    }
+
     @Override public EntryResult enter(EntryRequest request) {
         Objects.requireNonNull(request);
         EntryResult result;
@@ -79,6 +100,9 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
                     throw new ParkingException(ErrorCode.DUPLICATE_CONFLICT, "Request ID reused with new data");
                 return prior.result();
             }
+            PricingConfig.DurationOption tariff = pricing == null ? null : pricing.resolveOption(request);
+            if (pricing == null && request.selectedTariffOptionId() != null)
+                throw new ParkingException(ErrorCode.INVALID_REQUEST, "No pricing configuration is connected");
             if (!halls().contains(request.hall()))
                 throw new ParkingException(ErrorCode.INVALID_REQUEST, "Unknown hall: " + request.hall());
             UUID userId = null;
@@ -95,10 +119,12 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
             String id = bay.space().spaceId();
             Instant now = clock.instant(), deadline = now.plus(arrivalWindow);
             UUID visit = UUID.randomUUID();
-            Duration planned = request.requestedDuration() == null ? defaultDuration : request.requestedDuration();
+            Duration planned = tariff != null ? tariff.duration()
+                    : request.requestedDuration() == null ? defaultDuration : request.requestedDuration();
             ParkingSession session = new ParkingSession(visit, request.vehicle(), userId, request.membershipNumber(),
                     request.flightNumber(), request.hall(), request.airline(), planned, request.chargingRequired(),
-                    request.accessibilityRequired(), id, SessionStatus.ASSIGNED, now, deadline, null, null, null, null);
+                    request.accessibilityRequired(), id, SessionStatus.ASSIGNED, now, deadline, null, null, null, null,
+                    pricing == null ? null : pricing.catalog().schemeId(), tariff == null ? null : tariff.id());
             result = new EntryResult(visit, id, "Zone " + bay.space().zone() + ", floor " + bay.space().floor()
                     + ", group " + bay.group().groupId() + ", space " + id, deadline, planned);
             states.put(id, new ParkingSpaceState(id, OccupancyStatus.RESERVED, OperationalStatus.ENABLED,
@@ -147,7 +173,7 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
                     visit.chargingRequired(), visit.accessibilityRequired(), visit.spaceId(),
                     leaving ? SessionStatus.AWAITING_EXIT : SessionStatus.PARKED, visit.entryTime(), visit.arrivalDeadline(),
                     leaving ? visit.parkingStartTime() : observed, leaving ? observed : null,
-                    leaving ? observed.plus(exitGrace) : null, null);
+                    leaving ? observed.plus(exitGrace) : null, null, visit.pricingSchemeId(), visit.selectedTariffOptionId());
             ParkingSpaceState updatedBay = new ParkingSpaceState(bay.spaceId(),
                     leaving ? OccupancyStatus.FREE : OccupancyStatus.OCCUPIED, bay.operation(),
                     leaving ? null : visit.sessionId(), bay.version() + 1, now);
@@ -167,16 +193,18 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
     }
 
     @Override public synchronized Optional<SessionView> findSession(UUID id) {
-        return Optional.ofNullable(sessions.get(id)).map(this::view);
+        Instant now = clock.instant();
+        return Optional.ofNullable(sessions.get(id)).map(s -> view(s, now));
     }
 
-    private SessionView view(ParkingSession s) {
+    private SessionView view(ParkingSession s, Instant asOf) {
         return new SessionView(s.sessionId(), s.vehicle().plateNumber(), s.spaceId(), s.status(),
                 s.entryTime(), s.arrivalDeadline(), s.parkingStartTime(), s.leaveSpaceTime(), s.exitDeadline(),
-                s.exitTime(), BigDecimal.ZERO, currency);
+                s.exitTime(), pricing == null ? BigDecimal.ZERO : pricing.calculateCharge(s, asOf), currency);
     }
 
     @Override public synchronized DashboardView dashboard() {
+        Instant now = clock.instant();
         List<SpaceView> spaces = new ArrayList<>();
         for (AirportLayout.Bay b : layout.bays()) {
             ParkingSpace s = b.space();
@@ -184,7 +212,7 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
             spaces.add(new SpaceView(s.spaceId(), s.hall(), s.zone(), s.floor(), s.chargingAvailable(),
                     s.accessible(), state.occupancy(), state.operation(), state.version(), b.group().groupId()));
         }
-        return new DashboardView(clock.instant(), spaces, sessions.values().stream().map(this::view).toList());
+        return new DashboardView(now, spaces, sessions.values().stream().map(s -> view(s, now)).toList());
     }
 
     @Override public void setSpaceOperation(String id, OperationalStatus operation) {
