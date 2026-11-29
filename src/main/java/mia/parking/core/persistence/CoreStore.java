@@ -16,10 +16,16 @@ public interface CoreStore {
     }
     record Change(ParkingSpaceState space, ParkingSession session,
                   ParkingSnapshot.AcceptedEntry entry, DeviceEvent event,
-                  ParkingSnapshot.AcceptedPayment payment, ParkingSnapshot.ObservedExit exit) {
+                  ParkingSnapshot.AcceptedPayment payment, ParkingSnapshot.ObservedExit exit,
+                  ParkingSnapshot.SessionEligibility eligibility) {
         public Change(ParkingSpaceState space, ParkingSession session,
                       ParkingSnapshot.AcceptedEntry entry, DeviceEvent event) {
             this(space, session, entry, event, null, null);
+        }
+        public Change(ParkingSpaceState space, ParkingSession session,
+                      ParkingSnapshot.AcceptedEntry entry, DeviceEvent event,
+                      ParkingSnapshot.AcceptedPayment payment, ParkingSnapshot.ObservedExit exit) {
+            this(space, session, entry, event, payment, exit, null);
         }
     }
 

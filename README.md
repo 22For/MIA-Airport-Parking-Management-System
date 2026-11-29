@@ -4,6 +4,22 @@
 - Team member 2 / Devices: Zhuoyan Zhu (2026248025)
 - Team member 3 / GUI: Meizhu Pan (2026248067)
 
+## Member pricing and backup recovery
+
+Run `mia.parking.demo.MemberPricingDemo` with no arguments to compare both new V2 tariffs:
+ordinary visitors, verified subscribers, airport employees, airline staff, active transport plans,
+the exact 24-hour boundary and long stays. Output separates parking fees, discounts, monthly
+coverage and overtime. See [V2 configuration and member integration](docs/MEMBER_PRICING.md),
+including instructions for creating a custom tariff and the shared changes to notify B/C.
+
+`mia.parking.demo.BackupDemo` exports, verifies and restores complete application snapshots into
+empty storage. See [backup/restore instructions](docs/BACKUP_RESTORE.md). Ordinary restart still
+uses the existing MySQL database; restoring a backup is a separate operation.
+
+The full suite passes 192 tests, including 27 real-MySQL cases. The original V1 price comparison
+and the user's seven-bay edit are preserved. Monthly purchase/renewal and a member management
+GUI remain pending; the member fixtures represent already-verified, active entitlements.
+
 ## Ordinary-visitor payment and physical exit
 
 Run `mia.parking.demo.PaymentExitDemo` with empty Program arguments and the repository root as
@@ -167,9 +183,9 @@ FLEXIBLE-DEMO-V1: default=H3, bays=7, parked=PT3H1M, due=12.00 EUR, after exit t
 visitor quotes in `SessionView.amountDue`. The older duration/currency constructors are retained
 for existing integration fixtures; they have no pricing catalog and keep their zero placeholders.
 Use the configured constructor for the application. Simulated CARD payment and physical exit are
-implemented; member eligibility/discount application and monthly entitlements remain pending. JDBC restart recovery
-is available through the separate persistent bootstrap; off-server backup/restore and database-loss
-recovery remain future work.
+implemented. Verified member reductions and active monthly coverage use the additional V2 files;
+see [MEMBER_PRICING.md](docs/MEMBER_PRICING.md). JDBC restart recovery and manual application
+backup/restore are available through the separate persistent bootstrap and BackupDemo.
 
 Both example files use exactly the same structure. Standard has six duration options and a
 default of H2 (2 hours, EUR 7.00), with EUR 4.00 per started overtime hour. Flexible has seven
@@ -177,7 +193,10 @@ options and a default of H3 (3 hours, EUR 9.00), with EUR 3.00 per started overt
 Flexible also demonstrates `DAY` and `WEEK` units and a half-day expressed as `0.5 DAY`.
 All package prices are team-designed demonstration data, not official airport prices.
 
-### Create a configuration
+### Create a V1 configuration
+
+This section describes the preserved V1 visitor examples. For elapsed rates and conditional
+member rules, follow the [V2 field guide](docs/MEMBER_PRICING.md#create-a-v2-pricing-file).
 
 Copy either example to an external JSON file, change its `schemeId`, and edit its arrays and
 prices. Do not rename the JSON keys. Add or remove duration options freely, with unique IDs;
@@ -202,8 +221,8 @@ Names are case-sensitive. IDs must be nonblank strings without surrounding white
 | `billing.baseCharge` | Currently `SELECTED_PACKAGE_PRICE`: the selected package is charged once parking is confirmed, even for a shorter or zero-duration stay. Unconfirmed/cancelled visits have no parking charge. |
 | `billing.overtime.unit` | Currently `STARTED_HOUR`: a positive fraction of an overtime hour counts as a full hour. |
 | `billing.overtime.feePerUnit` | Nonnegative overtime price in the configured currency. |
-| `billing.discountAppliesTo` | Currently `BASE_CHARGE_ONLY`; this is a demo policy pending the official-rule reconciliation below. |
-| `billing.discountCombination` | Currently `HIGHEST_ELIGIBLE_ONLY`, not a sum of discounts. Eligibility is not implemented in this milestone. |
+| `billing.discountAppliesTo` | `BASE_CHARGE_ONLY` in V1; this legacy declaration does not enable member billing. |
+| `billing.discountCombination` | `HIGHEST_ELIGIBLE_ONLY`, not a sum of discounts; member application requires V2 and verified eligibility. |
 | `billing.roundingMode` | Java rounding mode: `UP`, `DOWN`, `CEILING`, `FLOOR`, `HALF_UP`, `HALF_DOWN`, or `HALF_EVEN`. |
 | `billing.decimalPlaces` | Integer equal to the currency's fraction digits (`2` for EUR, `0` for JPY). Prices must be exactly representable at this precision. |
 | `discounts[].userType` | `SUBSCRIBER`, `AIRPORT_EMPLOYEE`, or `AIRLINE_STAFF`; no repeated category. |
@@ -223,27 +242,27 @@ Field validation uses `IllegalArgumentException` with the source filename and a 
 such as `$.durationOptions[0].price`. Correct the reported field and rerun. A valid schema is
 not proof that every policy matches the official project requirements.
 
-### Official requirements pending the next pricing milestone
+### Official requirements and the V2 extension
 
 The official project description (Parking rates, pages 2-3) requires hourly rates below
 24 hours, daily rates for 1-3 days, a weekly flat rate, and combinations beyond one week
 (for example two weeks plus two days). It specifies a 20% subscriber reduction, a 50% airport
 employee reduction for stays **strictly below** 24 hours, and a 50% airline-staff reduction
 regardless of duration. Professional transport has a monthly flat plan, with each stay at most
-24 hours. The brief describes reductions from the full rate; the current `BASE_CHARGE_ONLY`
-declaration needs an agreed interpretation when separating parking fees and penalties.
+24 hours. The V2 extension applies reductions to the complete elapsed parking fee, with the
+planned-duration overtime penalty calculated separately and not reduced.
 
 The preserved `STANDARD-DEMO-V1` contains demonstration discounts of 10%/20%/20%, not the
-official percentages. Flexible uses 20%/50%/50%, but **neither current file expresses the
+official percentages. Flexible V1 uses 20%/50%/50%, but **neither V1 file expresses the
 employee duration condition, the transport visit limit, or week/day composition**. Therefore
 neither is claimed to be a complete official tariff. Changing only the percentages is not
 enough. Do not silently treat the current monthly rule as permission for an unlimited stay.
 
-Proposed next schema changes for team review: a versioned format with a conditional discount
-duration bound, a transport maximum visit duration, and an explicit week/day/hour combination
-rule. Define how partial remaining days/hours, the selected package, overtime charges and
-security penalties interact before implementation. The brief also requires overtime/security
-alerts and penalties; the demo started-hour surcharge alone does not satisfy those features.
+The leader-approved V2 files add the conditional discount duration bound, transport maximum visit
+duration, and explicit week/day/hour composition. The [member guide](docs/MEMBER_PRICING.md)
+defines partial-day charging, actual versus planned duration, expiry fallback and penalty
+separation. The brief's control-center alerts, security penalties and periodic timeout processing
+still require later work; diagnostic pricing notices alone do not implement those features.
 
 The classroom summary mixes quoted remarks with suggested class names, sample prices and
 alternative designs. Its configurable-file and README guidance informs this milestone;
@@ -257,7 +276,8 @@ interfaces and `SessionView` fields are unchanged. See `FIELD_REFERENCE.md` for 
 
 1. `ParkingService.pricingCatalog()` returns `Optional<PricingCatalogView>`. A configured Core
    returns scheme ID, currency, default option ID and an immutable list of `TariffOptionView`
-   (ID, duration, undiscounted package price). Empty means the service has no pricing connected;
+   (ID, duration, undiscounted price at that planned duration). In V1 this is the selected package
+   price; in V2 actual occupancy determines the parking charge. Empty means no pricing is connected;
    C must not invent a fallback tariff. Existing mock implementations inherit an empty default.
 2. `EntryRequest` has a final nullable `selectedTariffOptionId` component. If both that ID and
    `requestedDuration` are null, Core selects the configuration's default. Unknown IDs are rejected.
@@ -292,18 +312,19 @@ State-change callbacks include the current quote. A parked quote also grows with
 should periodically query a fresh snapshot for a live display; there is no dedicated pricing
 timer/callback in Core. Marshal rendering onto Swing's event thread as with other snapshots.
 
-The visitor formula is `selected package price + started overtime hours * feePerUnit`, where
+The V1 visitor formula is `selected package price + started overtime hours * feePerUnit`, where
 overtime is actual occupancy beyond that package's duration. The implementation uses `BigDecimal`
 for money and preserves nanoseconds when rounding elapsed overtime upward. Integration tests cover
 exact package duration, one nanosecond over, exactly one extra hour, the next nanosecond, the
 EUR 15.00 versus EUR 12.00 comparison, delayed departure events, request replay, invalid/ambiguous
 selection, file changes and travel time exclusion. Actual payment is not performed by a quote.
 
-Member pricing requires a trusted eligibility source: the current `RegisteredUser` and
-`MembershipService` do not carry user category or subscription validity dates. Pricing-enabled
-entry explicitly rejects membership submissions for now, before any bay is reserved, instead of
-silently charging the visitor rate or assuming a staff discount. Discount and monthly rules are
-loaded/validated only. Extend the agreed membership contract and the schema before enabling them.
+Member pricing requires V2 and a trusted `MembershipService.findEligibility(number, at)` result.
+Core's directory supplies the verified category and validity interval and stores a per-visit copy
+at entry. Legacy providers inherit an empty result and cannot silently grant discounts. Unknown
+or inactive supplied numbers are rejected before reservation. C submits the optional membership
+number and displays Core's authoritative unpaid balance; it never calculates its own discount.
+See [shared membership changes](docs/MEMBER_PRICING.md#shared-changes-to-notify-b-and-c).
 
 ## Airport layout and team integration
 
@@ -328,8 +349,7 @@ distance, breaking ties by space ID. Gate distances are loaded for later routing
 Reservation, session creation and request deduplication share a single lock. A repeated request
 returns the original assignment. Pricing-enabled Core gets default duration and currency from the
 external tariff; arrival window and clock are injected. The demo's 2 hours, 10 minutes and EUR are
-example values. Member entry remains unavailable in pricing-enabled Core until eligibility and
-discount rules are connected. B registers a SPACE_SENSOR at its space via reportDeviceStatus, then connects its listener with sensor.subscribe(service::onDeviceEvent). SPACE_ARRIVED requires the assigned session and bay IDs and an observation time from entry through the arrival deadline (inclusive), no later than the Core clock. Successful identical replays are ignored. The GUI receives a dashboard update after both records change. ENTRY_DETECTED, DEVICE_FAULT business handling, member billing,
+example values. Member entry requires V2 and verified eligibility. B registers a SPACE_SENSOR at its space via reportDeviceStatus, then connects its listener with sensor.subscribe(service::onDeviceEvent). SPACE_ARRIVED requires the assigned session and bay IDs and an observation time from entry through the arrival deadline (inclusive), no later than the Core clock. Successful identical replays are ignored. The GUI receives a dashboard update after both records change. ENTRY_DETECTED, DEVICE_FAULT business handling
 and periodic timeout enforcement described below belong to later milestones. Persistent Core commits
 the state transition and replay key in one MySQL transaction before updating its cache/callbacks.
 
@@ -343,7 +363,7 @@ C calls getDevices() when opening or refreshing the monitor. It returns immutabl
 reported devices only, in registration order. The last report for each device ID wins.
 DeviceView includes deviceId, deviceType, locationId, operationalStatus, lastSelfTestTime
 (null before testing) and lastErrorMessage (null when no error is reported).
-Core owns allocation, session transitions, in-memory state maps, registered-user lookup, default duration, pricing/payment policy and device-event handling. Devices owns simulations implementing device interfaces, emits immutable events, and subscribes the Core DeviceEventHandler adapter. GUI owns screens, consumes only view DTOs, calls ParkingService and marshals listener callbacks onto its UI thread (SwingUtilities.invokeLater for Swing). Shared domain/DTO/interface changes require all three members' agreement. Keep implementation packages separate: mia.parking.core, mia.parking.simulation, mia.parking.ui. Do not change interface signatures independently.
+Core owns allocation, session transitions, in-memory state maps, registered-user lookup, default duration, pricing/payment policy and device-event handling. Devices owns simulations implementing device interfaces, emits immutable events, and subscribes the Core DeviceEventHandler adapter. GUI owns screens, consumes only view DTOs, calls ParkingService and marshals listener callbacks onto its UI thread (SwingUtilities.invokeLater for Swing). Shared domain/DTO/interface changes are decided by the team leader and documented for B/C before integration. A's changes go to feature/core for team PR review before merging into main. Keep implementation packages separate: mia.parking.core, mia.parking.simulation, mia.parking.ui. Do not change interface signatures independently.
 
 All Java files begin with the team members' names and student IDs. FIELD_REFERENCE.md is the field/nullability contract. Hall IDs come from the external layout. Currency, rounding, tariff, membership discounts, default visit duration, arrival grace and exit grace are configurable Core policies. Package prices and grace periods are demonstration choices; official discount percentages and duration restrictions are recorded in the pricing section above.
 

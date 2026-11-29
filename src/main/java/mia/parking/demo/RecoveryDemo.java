@@ -11,6 +11,7 @@ import mia.parking.core.AirportLayout;
 import mia.parking.core.EntryParkingService;
 import mia.parking.core.persistence.JdbcCoreStore;
 import mia.parking.core.pricing.PricingConfig;
+import mia.parking.core.membership.MemberDirectory;
 import mia.parking.domain.*;
 import mia.parking.dto.*;
 import mia.parking.simulation.*;
@@ -22,8 +23,8 @@ public final class RecoveryDemo {
     public static void main(String[] args) throws Exception {
         String command = args.length == 0 ? "resume" : args[0];
         if (!Set.of("init", "park", "resume", "leave", "pay", "exit").contains(command)
-                || (command.equals("init") ? args.length > 3 : command.equals("exit") ? args.length > 2 : args.length > 1))
-            throw new IllegalArgumentException("Usage: RecoveryDemo init [airport-json] [pricing-json] | park | resume | leave | pay | exit [exit-binding-json]");
+                || (command.equals("init") ? args.length > 4 : Set.of("exit", "park").contains(command) ? args.length > 2 : args.length > 1))
+            throw new IllegalArgumentException("Usage: RecoveryDemo init [airport-json] [pricing-json] [members-json] | park [membership-number] | resume | leave | pay | exit [exit-binding-json]");
         var store = JdbcCoreStore.fromEnvironment();
         store.createSchema();
         Clock clock = Clock.systemUTC();
@@ -32,7 +33,8 @@ public final class RecoveryDemo {
             core = EntryParkingService.initialize(store,
                     AirportLayout.load(Path.of(args.length > 1 ? args[1] : "files/config/airport-config.json")), clock,
                     PricingConfig.load(Path.of(args.length > 2 ? args[2] : "files/config/pricing-standard.json")),
-                    Duration.ofMinutes(10), Duration.ofMinutes(15));
+                    Duration.ofMinutes(10), Duration.ofMinutes(15), args.length > 3
+                            ? MemberDirectory.load(Path.of(args[3]), clock) : new MemberDirectory(List.of(), clock));
         } else core = EntryParkingService.recover(store, clock);
 
         System.out.println("\n======================================================================");
@@ -50,7 +52,7 @@ public final class RecoveryDemo {
             if (!core.dashboard().activeSessions().isEmpty())
                 throw new IllegalStateException("This classroom demo accepts one visit. Use resume or leave to inspect it.");
             var entry = core.enter(new EntryRequest(UUID.randomUUID(), new Vehicle("RESTART-DEMO", "US"),
-                    "R1", core.halls().getFirst(), "Demo Air", null, null, false, false));
+                    "R1", core.halls().getFirst(), "Demo Air", null, args.length > 1 ? args[1] : null, false, false));
             signal(core, entry.sessionId(), entry.spaceId(), true, clock);
             System.out.println("\n  Arrival committed. The next run will recover this same visit.");
         } else if (command.equals("leave")) {

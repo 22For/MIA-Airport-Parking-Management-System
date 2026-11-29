@@ -19,13 +19,19 @@ import mia.parking.dto.EntryRequest;
 import mia.parking.dto.EntryResult;
 import mia.parking.dto.PaymentRequest;
 import mia.parking.dto.PaymentResult;
+import mia.parking.domain.MembershipEligibility;
+import mia.parking.core.membership.MemberDirectory;
 
 /** Core-owned persistence format, not a GUI/device DTO. Live device status is deliberately excluded. */
 public record ParkingSnapshot(int formatVersion, String airportJson, String pricingJson,
         Duration arrivalWindow, Duration exitGrace, List<ParkingSpaceState> spaces,
         List<ParkingSession> sessions, List<AcceptedEntry> entries, List<DeviceEvent> events,
-        List<AcceptedPayment> payments, List<ObservedExit> exits) {
-    public static final int CURRENT_VERSION = 2;
+        List<AcceptedPayment> payments, List<ObservedExit> exits,
+        List<MemberDirectory.Profile> members, List<SessionEligibility> sessionEligibility) {
+    public static final int CURRENT_VERSION = 3;
+    public record SessionEligibility(UUID sessionId, MembershipEligibility eligibility) {
+        public SessionEligibility { Objects.requireNonNull(sessionId); Objects.requireNonNull(eligibility); }
+    }
     public record AcceptedEntry(EntryRequest request, EntryResult result) {
         public AcceptedEntry { Objects.requireNonNull(request); Objects.requireNonNull(result); }
     }
@@ -52,15 +58,26 @@ public record ParkingSnapshot(int formatVersion, String airportJson, String pric
         this(formatVersion, airportJson, pricingJson, arrivalWindow, exitGrace, spaces, sessions, entries, events,
                 List.of(), List.of());
     }
+    /** Source-compatible constructor for the payment/exit snapshot. */
+    public ParkingSnapshot(int formatVersion, String airportJson, String pricingJson,
+            Duration arrivalWindow, Duration exitGrace, List<ParkingSpaceState> spaces,
+            List<ParkingSession> sessions, List<AcceptedEntry> entries, List<DeviceEvent> events,
+            List<AcceptedPayment> payments, List<ObservedExit> exits) {
+        this(formatVersion, airportJson, pricingJson, arrivalWindow, exitGrace, spaces, sessions, entries, events,
+                payments, exits, List.of(), List.of());
+    }
     public ParkingSnapshot {
-        if (formatVersion != 1 && formatVersion != CURRENT_VERSION)
+        if (formatVersion < 1 || formatVersion > CURRENT_VERSION)
             throw new IllegalArgumentException("Unsupported stored format: " + formatVersion);
         Objects.requireNonNull(airportJson); Objects.requireNonNull(pricingJson);
         Objects.requireNonNull(arrivalWindow); Objects.requireNonNull(exitGrace);
         spaces = List.copyOf(spaces); sessions = List.copyOf(sessions);
         entries = List.copyOf(entries); events = List.copyOf(events);
         payments = List.copyOf(payments); exits = List.copyOf(exits);
+        members = List.copyOf(members); sessionEligibility = List.copyOf(sessionEligibility);
         if (formatVersion == 1 && (!payments.isEmpty() || !exits.isEmpty()))
             throw new IllegalArgumentException("Version 1 cannot contain payment/exit records");
+        if (formatVersion < 3 && (!members.isEmpty() || !sessionEligibility.isEmpty()))
+            throw new IllegalArgumentException("Older snapshots cannot contain member eligibility");
     }
 }

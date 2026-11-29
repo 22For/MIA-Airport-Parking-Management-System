@@ -6,7 +6,13 @@ Approved Gate-query addition: `ParkingService.getGateIds()` returns `List<String
 Configured Core preserves all Gate IDs and their order from the airport configuration, including
 when a zone or airport has no bays. The returned list is immutable. Legacy implementations inherit
 an empty list. Devices bind a gate-related `locationId` to one of these IDs; direction/role is not
-inferred from an ID's spelling. Entry/exit roles still require a separate agreed binding design.
+inferred from an ID's spelling. Explicit exit binding is documented in `docs/PAYMENT_EXIT.md`.
+
+Leader-approved membership addition: `MembershipService.findEligibility(String, Instant)` returns
+`Optional<MembershipEligibility>`; legacy implementations inherit Optional.empty(). Core requires
+verified entry-time eligibility for member billing. Its later pricing uses the saved copy, not
+an untrusted category from a customer or a fresh lookup that could rewrite history. The shared
+EntryRequest and SessionView components are unchanged. See `docs/MEMBER_PRICING.md`.
 
 Persistence is owned by Core (`mia.parking.core.persistence`); its storage records are not new
 GUI/device DTOs. A resumed service preserves the existing shared models, session IDs, timestamps,
@@ -20,6 +26,12 @@ report fresh status. See `docs/CORE_PERSISTENCE.md` for initialization and trans
 | `RegisteredUser.userId` | `UUID` | No | Stable registered user ID |
 | `RegisteredUser.displayName` | `String` | No | Nonblank name |
 | `RegisteredUser.membershipNumber` | `String` | Yes | Unique when supplied |
+| `MembershipEligibility.userId` | `UUID` | Yes | Matches registered user when present; null permits verified membership without a registered-user association |
+| `MembershipEligibility.membershipNumber` | `String` | No | Unique verified number; nonblank with no surrounding whitespace |
+| `MembershipEligibility.category` | `MemberCategory` | No | SUBSCRIBER, AIRPORT_EMPLOYEE, AIRLINE_STAFF or PROFESSIONAL_TRANSPORT |
+| `MembershipEligibility.validFrom` | `Instant` | No | Inclusive start of eligibility |
+| `MembershipEligibility.validUntil` | `Instant` | No | Exclusive end; strictly after validFrom |
+| `MembershipEligibility.subscriptionPlanId` | `String` | Yes | Required and known for active PROFESSIONAL_TRANSPORT plans; null for other categories |
 | `ParkingSpace.spaceId` | `String` | No | Unique stable ID |
 | `ParkingSpace.hall` | `Hall` | No | Hall served |
 | `ParkingSpace.zone` | `String` | No | Signage zone |
@@ -80,8 +92,8 @@ report fresh status. See `docs/CORE_PERSISTENCE.md` for initialization and trans
 | `PricingCatalogView.defaultOptionId` | `String` | No | ID of one listed option |
 | `PricingCatalogView.options` | `List<TariffOptionView>` | No | Immutable options in configuration order, unique IDs |
 | `TariffOptionView.id` | `String` | No | ID submitted at entry |
-| `TariffOptionView.duration` | `Duration` | No | Positive included elapsed duration |
-| `TariffOptionView.price` | `BigDecimal` | No | Nonnegative undiscounted base package price |
+| `TariffOptionView.duration` | `Duration` | No | Positive planned duration, used as overtime threshold |
+| `TariffOptionView.price` | `BigDecimal` | No | Nonnegative undiscounted V1 package price or V2 rate at the planned duration; actual amount due comes from SessionView |
 | `SpaceView.spaceId` | `String` | No | Bay label |
 | `SpaceView.hall` | `Hall` | No | Hall |
 | `SpaceView.zone` | `String` | No | Zone |

@@ -13,10 +13,11 @@ import java.util.*;
 import mia.parking.device.DeviceEvent;
 import mia.parking.domain.ParkingSession;
 import mia.parking.domain.ParkingSpaceState;
+import mia.parking.core.membership.MemberDirectory;
 
 /** Plain JDBC/MySQL persistence. Each transition and its replay key commit in one InnoDB transaction. */
 public final class JdbcCoreStore implements CoreStore {
-    private static final List<String> DATA_TABLES = List.of("spaces", "sessions", "requests", "events", "payments", "exits");
+    private static final List<String> DATA_TABLES = List.of("spaces", "sessions", "requests", "events", "payments", "exits", "members", "visit_memberships");
     @FunctionalInterface public interface Connections { Connection open() throws SQLException; }
     private final Connections connections;
     private final String prefix;
@@ -75,7 +76,8 @@ public final class JdbcCoreStore implements CoreStore {
                         Duration.parse(r.getString("arrival_window")), Duration.parse(r.getString("exit_grace")),
                         read(c, "spaces", ParkingSpaceState.class), read(c, "sessions", ParkingSession.class),
                         read(c, "requests", ParkingSnapshot.AcceptedEntry.class), read(c, "events", DeviceEvent.class),
-                        read(c, "payments", ParkingSnapshot.AcceptedPayment.class), read(c, "exits", ParkingSnapshot.ObservedExit.class));
+                        read(c, "payments", ParkingSnapshot.AcceptedPayment.class), read(c, "exits", ParkingSnapshot.ObservedExit.class),
+                        read(c, "members", MemberDirectory.Profile.class), read(c, "visit_memberships", ParkingSnapshot.SessionEligibility.class));
                 c.commit();
                 return Optional.of(new Stored(revision, snapshot));
             } catch (Exception ex) { rollback(c, ex); throw failure("Cannot restore deployment", ex); }
@@ -104,6 +106,8 @@ public final class JdbcCoreStore implements CoreStore {
                 for (var event : snapshot.events()) insert(c, "events", event.eventId().toString(), event);
                 for (var payment : snapshot.payments()) insert(c, "payments", payment.request().requestId().toString(), payment);
                 for (var exit : snapshot.exits()) insert(c, "exits", exit.eventId().toString(), exit);
+                for (var member : snapshot.members()) insert(c, "members", member.eligibility().membershipNumber(), member);
+                for (var eligible : snapshot.sessionEligibility()) insert(c, "visit_memberships", eligible.sessionId().toString(), eligible);
                 c.commit();
                 return 0;
             } catch (Exception ex) { rollback(c, ex); throw failure("Initialization failed; an existing deployment must be resumed", ex); }
@@ -115,7 +119,7 @@ public final class JdbcCoreStore implements CoreStore {
             c.setAutoCommit(false);
             try {
                 try (PreparedStatement s = c.prepareStatement("UPDATE " + prefix
-                        + "deployment SET revision=revision+1,format_version=? WHERE id=1 AND revision=? AND format_version IN (1,?)")) {
+                        + "deployment SET revision=revision+1,format_version=? WHERE id=1 AND revision=? AND format_version IN (1,2,?)")) {
                     s.setInt(1, ParkingSnapshot.CURRENT_VERSION); s.setLong(2, expectedRevision);
                     s.setInt(3, ParkingSnapshot.CURRENT_VERSION);
                     if (s.executeUpdate() != 1) throw new PersistenceException("Stored revision changed; recover a fresh Core before continuing");
@@ -132,6 +136,7 @@ public final class JdbcCoreStore implements CoreStore {
                 if (change.event() != null) insert(c, "events", change.event().eventId().toString(), change.event());
                 if (change.payment() != null) insert(c, "payments", change.payment().request().requestId().toString(), change.payment());
                 if (change.exit() != null) insert(c, "exits", change.exit().eventId().toString(), change.exit());
+                if (change.eligibility() != null) insert(c, "visit_memberships", change.eligibility().sessionId().toString(), change.eligibility());
                 c.commit();
                 return Math.incrementExact(expectedRevision);
             } catch (Exception ex) { rollback(c, ex); throw failure("Parking change was not acknowledged; recover before retrying", ex); }
@@ -150,6 +155,8 @@ public final class JdbcCoreStore implements CoreStore {
                     case DeviceEvent event -> event.eventId().toString();
                     case ParkingSnapshot.AcceptedPayment payment -> payment.request().requestId().toString();
                     case ParkingSnapshot.ObservedExit exit -> exit.eventId().toString();
+                    case MemberDirectory.Profile member -> member.eligibility().membershipNumber();
+                    case ParkingSnapshot.SessionEligibility eligible -> eligible.sessionId().toString();
                     default -> r.getString(1);
                 };
                 if (!r.getString(1).equals(id)) throw new PersistenceException("Stored key/payload mismatch in " + table);

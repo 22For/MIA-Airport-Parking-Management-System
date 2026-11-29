@@ -95,16 +95,16 @@ sensors and conflicting vehicle information are rejected. A gate CLOSE failure i
 the physical observation is committed; it cannot erase the fact that the vehicle crossed.
 
 This milestone records anomaly evidence; a control-center alert UI, periodic timeout scanner,
-overdue handling/override workflow, security penalties, membership billing and general entry
+overdue handling/override workflow, security penalties and general entry
 terminal capture remain future work. The simulated devices and gate shutdown fixes belong to B
-and are reused unchanged.
+and are reused unchanged. Member billing is now covered by [MEMBER_PRICING.md](MEMBER_PRICING.md).
 
 ## MySQL and separate-JVM recovery
 
 Use the existing environment settings from [CORE_PERSISTENCE.md](CORE_PERSISTENCE.md). On an
 already initialized database, do **not** run init again. `createSchema()` only adds missing tables.
-Version 1 deployments keep their original configuration, bays, visits and replay keys; the first
-successful mutation atomically changes the stored format to version 2. Downgrading to the older
+Version 1/2 deployments keep their original configuration, bays, visits and replay keys; the first
+successful mutation atomically changes the stored format to version 3. Downgrading to an older
 application after this change is unsupported. Live device status and gate openings are not restored.
 
 Run each command separately, finishing leave/pay/exit within the configured exit grace:
@@ -130,11 +130,13 @@ Two new InnoDB tables, `mia_payments` and `mia_exits`, retain payment requests/r
 exit evidence. Payment commits its request key and outcome together. Exit commits its session,
 device-event key and audit evidence together, without updating any bay. A storage failure makes
 the affected Core require recovery; retry only after reopening it. These are simulated payment
-records, not proof of bank transactions. A database backup/restore tool is a later step.
+records, not proof of bank transactions. See [backup/restore](BACKUP_RESTORE.md) for the subsequent
+snapshot tool; member eligibility adds two further tables described in CORE_PERSISTENCE.md.
 
 ## Verification for this milestone
 
-All 126 tests pass with the MySQL test environment enabled, including 18 real-MySQL cases.
+The initial payment milestone passed 126 tests, including 18 real-MySQL cases. The extended
+member/backup suite now passes 192, including 27 real-MySQL cases, with no skips when enabled.
 The seven-bay payment demo produces EUR 15.00 and EUR 12.00, each followed by zero balance and
 CLOSED. Eight separate JVM executions (`init`, `park`, `resume`, `leave`, `pay`, `resume`, `exit`,
 `resume`) also passed in a fresh temporary database. The user's existing application database

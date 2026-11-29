@@ -17,6 +17,8 @@ import mia.parking.gui.ParkingViewListener;
 import mia.parking.service.*;
 import mia.parking.core.pricing.ConfiguredPricingService;
 import mia.parking.core.pricing.PricingConfig;
+import mia.parking.core.pricing.ChargeBreakdown;
+import mia.parking.core.membership.MemberDirectory;
 import mia.parking.core.persistence.*;
 import mia.parking.core.payment.CardPaymentSimulator;
 
@@ -46,6 +48,7 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
     private final MembershipService memberships;
     private final Map<String,ParkingSpaceState> states = new LinkedHashMap<>();
     private final Map<UUID,ParkingSession> sessions = new LinkedHashMap<>();
+    private final Map<UUID, MembershipEligibility> sessionEligibility = new LinkedHashMap<>();
     private final Map<UUID,Accepted> accepted = new HashMap<>();
     private final Map<UUID, DeviceEvent> processedEvents = new HashMap<>();
     private final Map<UUID, ParkingSnapshot.AcceptedPayment> payments = new LinkedHashMap<>();
@@ -97,11 +100,18 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
     /** First installation only. Duplicate initialization fails without replacing the existing deployment. */
     public static EntryParkingService initialize(CoreStore store, AirportLayout layout, Clock clock,
             PricingConfig pricing, Duration arrivalWindow, Duration exitGrace) {
+        return initialize(store, layout, clock, pricing, arrivalWindow, exitGrace, new MemberDirectory(List.of(), clock));
+    }
+
+    /** Install verified member data once; later restarts restore it and per-visit evidence from MySQL. */
+    public static EntryParkingService initialize(CoreStore store, AirportLayout layout, Clock clock,
+            PricingConfig pricing, Duration arrivalWindow, Duration exitGrace, MemberDirectory members) {
         Objects.requireNonNull(store);
-        var core = new EntryParkingService(layout, clock, pricing, arrivalWindow, exitGrace, Optional.empty());
+        members.validateAgainst(pricing);
+        var core = new EntryParkingService(layout, clock, pricing, arrivalWindow, exitGrace, Optional.of(members));
         core.storedRevision = store.initialize(new ParkingSnapshot(ParkingSnapshot.CURRENT_VERSION,
                 layout.toJson(), pricing.toJson(), arrivalWindow, exitGrace, List.copyOf(core.states.values()),
-                List.of(), List.of(), List.of()));
+                List.of(), List.of(), List.of(), List.of(), List.of(), members.profiles(), List.of()));
         core.store = store;
         return core;
     }
@@ -116,10 +126,11 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
             PricingConfig pricing = PricingConfig.fromJson(snapshot.pricingJson());
             SnapshotValidator.validate(snapshot, layout, pricing);
             var core = new EntryParkingService(layout, clock, pricing,
-                    snapshot.arrivalWindow(), snapshot.exitGrace(), Optional.empty());
+                    snapshot.arrivalWindow(), snapshot.exitGrace(), Optional.of(new MemberDirectory(snapshot.members(), clock)));
             core.states.clear();
             snapshot.spaces().forEach(s -> core.states.put(s.spaceId(), s));
             snapshot.sessions().forEach(s -> core.sessions.put(s.sessionId(), s));
+            snapshot.sessionEligibility().forEach(e -> core.sessionEligibility.put(e.sessionId(), e.eligibility()));
             snapshot.entries().forEach(e -> core.accepted.put(e.request().requestId(), new Accepted(e.request(), e.result())));
             snapshot.events().forEach(e -> core.processedEvents.put(e.eventId(), e));
             snapshot.payments().forEach(p -> core.payments.put(p.request().requestId(), p));
@@ -169,24 +180,37 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
                     throw new ParkingException(ErrorCode.DUPLICATE_CONFLICT, "Request ID reused with new data");
                 return prior.result();
             }
-            PricingConfig.DurationOption tariff = pricing == null ? null : pricing.resolveOption(request);
+            Instant now = clock.instant();
+            MembershipEligibility eligibility = null;
+            UUID userId = null;
+            if (request.membershipNumber() != null) {
+                if (memberships == null) throw new ParkingException(ErrorCode.INVALID_REQUEST, "No verified membership source is connected");
+                if (pricing != null) {
+                    eligibility = memberships.findEligibility(request.membershipNumber(), now).orElseThrow(() ->
+                            new ParkingException(ErrorCode.INVALID_REQUEST, "Membership is unknown, inactive or unverified"));
+                    if (!eligibility.validAt(now) || !eligibility.membershipNumber().equals(request.membershipNumber()))
+                        throw new ParkingException(ErrorCode.INVALID_REQUEST, "Member source returned mismatched/inactive eligibility");
+                    userId = eligibility.userId();
+                    if (!Objects.equals(userId, memberships.findRegisteredUser(request.membershipNumber()).map(RegisteredUser::userId).orElse(null)))
+                        throw new ParkingException(ErrorCode.INVALID_REQUEST, "Member source returned mismatched registered-user identity");
+                } else {
+                    if (!memberships.isValid(request.membershipNumber()))
+                        throw new ParkingException(ErrorCode.INVALID_REQUEST, "Membership could not be validated");
+                    userId = memberships.findRegisteredUser(request.membershipNumber()).map(RegisteredUser::userId).orElse(null);
+                }
+            }
+            PricingConfig.DurationOption tariff = pricing == null ? null : pricing.resolveOption(request, eligibility);
             if (pricing == null && request.selectedTariffOptionId() != null)
                 throw new ParkingException(ErrorCode.INVALID_REQUEST, "No pricing configuration is connected");
             if (!halls().contains(request.hall()))
                 throw new ParkingException(ErrorCode.INVALID_REQUEST, "Unknown hall: " + request.hall());
-            UUID userId = null;
-            if (request.membershipNumber() != null) {
-                if (memberships == null || !memberships.isValid(request.membershipNumber()))
-                    throw new ParkingException(ErrorCode.INVALID_REQUEST, "Membership could not be validated");
-                userId = memberships.findRegisteredUser(request.membershipNumber()).map(RegisteredUser::userId).orElse(null);
-            }
             // Selection and reservation share one lock: two callers cannot claim the same free bay.
             AirportLayout.Bay bay = layout.bays().stream().filter(b -> available(b, request))
                     .min(Comparator.<AirportLayout.Bay>comparingInt(b -> b.group().distancesToHalls().get(request.hall().id()))
                             .thenComparing(b -> b.space().spaceId()))
                     .orElseThrow(() -> new ParkingException(ErrorCode.NO_SPACE_AVAILABLE, "No matching enabled free space"));
             String id = bay.space().spaceId();
-            Instant now = clock.instant(), deadline = now.plus(arrivalWindow);
+            Instant deadline = now.plus(arrivalWindow);
             UUID visit = UUID.randomUUID();
             Duration planned = tariff != null ? tariff.duration()
                     : request.requestedDuration() == null ? defaultDuration : request.requestedDuration();
@@ -198,9 +222,11 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
                     + ", group " + bay.group().groupId() + ", space " + id, deadline, planned);
             ParkingSpaceState reserved = new ParkingSpaceState(id, OccupancyStatus.RESERVED, OperationalStatus.ENABLED,
                     visit, states.get(id).version() + 1, now);
-            persist(new CoreStore.Change(reserved, session, new ParkingSnapshot.AcceptedEntry(request, result), null));
+            persist(new CoreStore.Change(reserved, session, new ParkingSnapshot.AcceptedEntry(request, result), null, null, null,
+                    eligibility == null ? null : new ParkingSnapshot.SessionEligibility(visit, eligibility)));
             states.put(id, reserved);
             sessions.put(visit, session);
+            if (eligibility != null) sessionEligibility.put(visit, eligibility);
             accepted.put(request.requestId(), new Accepted(request, result));
         }
         publish();
@@ -435,7 +461,7 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
     }
 
     private BigDecimal remainingDue(ParkingSession visit, Instant asOf) {
-        BigDecimal charge = pricing == null ? BigDecimal.ZERO : pricing.calculateCharge(visit, asOf);
+        BigDecimal charge = pricing == null ? BigDecimal.ZERO : pricing.calculateCharge(visit, asOf, sessionEligibility.get(visit.sessionId()));
         BigDecimal paid = payments.values().stream().map(ParkingSnapshot.AcceptedPayment::payment)
                 .filter(p -> p.sessionId().equals(visit.sessionId()) && p.status() == PaymentStatus.PAID)
                 .map(Payment::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
@@ -474,7 +500,7 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
                 .filter(p -> p.sessionId().equals(visit.sessionId()) && p.status() == PaymentStatus.PAID
                         && !p.paidAt().isAfter(observed))
                 .map(Payment::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
-        BigDecimal fee = pricing == null ? BigDecimal.ZERO : pricing.calculateCharge(visit, observed);
+        BigDecimal fee = pricing == null ? BigDecimal.ZERO : pricing.calculateCharge(visit, observed, sessionEligibility.get(visit.sessionId()));
         var evidence = new ParkingSnapshot.ObservedExit(event.eventId(), visit.sessionId(), gateId,
                 fee.subtract(paidAtObservation), currency, observed.isAfter(visit.exitDeadline()), Math.incrementExact(financialSequence));
         // Never rewrite the freed bay: it may already belong to a different vehicle.
@@ -495,5 +521,12 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
                         "Exit recorded, but gate CLOSE failed for " + id, ex);
             }
         }
+    }
+
+    /** A-owned explanation for demonstrations/audits. GUI continues to use the approved SessionView balance. */
+    public synchronized ChargeBreakdown chargeDetails(UUID sessionId) {
+        ensureUsable();
+        if (pricing == null) throw new ParkingException(ErrorCode.INVALID_STATE, "No pricing configuration is connected");
+        return pricing.explain(requireSession(sessionId), clock.instant(), sessionEligibility.get(sessionId));
     }
 }

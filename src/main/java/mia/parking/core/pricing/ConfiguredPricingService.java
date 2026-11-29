@@ -9,6 +9,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Currency;
 import java.util.Objects;
+import java.util.ArrayList;
+import java.util.List;
+import mia.parking.domain.MembershipEligibility;
+import mia.parking.domain.MemberCategory;
 import mia.parking.domain.ErrorCode;
 import mia.parking.domain.ParkingSession;
 import mia.parking.domain.SessionStatus;
@@ -18,7 +22,7 @@ import mia.parking.dto.TariffOptionView;
 import mia.parking.service.ParkingException;
 import mia.parking.service.PricingService;
 
-/** Visitor package pricing. This immutable instance retains its loaded rules for all its sessions. */
+/** Version 1 packages and version 2 elapsed/member rates, fixed to the installed configuration. */
 public final class ConfiguredPricingService implements PricingService {
     private final PricingConfig config;
     private final PricingCatalogView catalog;
@@ -35,10 +39,12 @@ public final class ConfiguredPricingService implements PricingService {
 
     /** Validate selection before Core reserves any bay. Old duration inputs must match exactly one package. */
     public PricingConfig.DurationOption resolveOption(EntryRequest request) {
+        return resolveOption(request, null);
+    }
+
+    public PricingConfig.DurationOption resolveOption(EntryRequest request, MembershipEligibility eligibility) {
         Objects.requireNonNull(request, "request");
-        if (request.membershipNumber() != null)
-            throw new ParkingException(ErrorCode.INVALID_REQUEST,
-                    "Member pricing is not connected yet; no staff discount or monthly entitlement can be verified");
+        checkMembership(request.membershipNumber(), eligibility);
         if (request.selectedTariffOptionId() != null) {
             var option = config.findOption(request.selectedTariffOptionId()).orElseThrow(() ->
                     new ParkingException(ErrorCode.INVALID_REQUEST, "Unknown tariff option: " + request.selectedTariffOptionId()));
@@ -55,18 +61,29 @@ public final class ConfiguredPricingService implements PricingService {
     }
 
     @Override public BigDecimal calculateCharge(ParkingSession session, Instant asOf) {
+        return explain(session, asOf, null).total();
+    }
+
+    public BigDecimal calculateCharge(ParkingSession session, Instant asOf, MembershipEligibility eligibility) {
+        return explain(session, asOf, eligibility).total();
+    }
+
+    public ChargeBreakdown explain(ParkingSession session, Instant asOf, MembershipEligibility eligibility) {
         Objects.requireNonNull(session, "session");
         Objects.requireNonNull(asOf, "asOf");
-        if (session.membershipNumber() != null || session.registeredUserId() != null)
-            throw new ParkingException(ErrorCode.INVALID_REQUEST, "Member pricing is not connected yet");
+        checkMembership(session.membershipNumber(), eligibility);
+        if (eligibility == null ? session.registeredUserId() != null
+                : !Objects.equals(eligibility.userId(), session.registeredUserId()) || !eligibility.validAt(session.entryTime()))
+            throw new ParkingException(ErrorCode.INVALID_REQUEST, "Session has no matching entry-time member eligibility");
         if (!config.schemeId().equals(session.pricingSchemeId()) || session.selectedTariffOptionId() == null)
             throw new ParkingException(ErrorCode.INVALID_STATE, "Session is not bound to this pricing scheme");
         var option = config.findOption(session.selectedTariffOptionId()).orElseThrow(() ->
                 new ParkingException(ErrorCode.INVALID_STATE, "Session tariff option is unavailable"));
         if (!option.duration().equals(session.plannedDuration()))
             throw new ParkingException(ErrorCode.INVALID_STATE, "Session duration conflicts with its tariff option");
+        BigDecimal zero = BigDecimal.ZERO.setScale(config.billing().decimalPlaces());
         if (session.status() == SessionStatus.ASSIGNED || session.status() == SessionStatus.CANCELLED)
-            return BigDecimal.ZERO.setScale(config.billing().decimalPlaces());
+            return new ChargeBreakdown(zero, zero, zero, zero, zero, List.of());
         if (session.parkingStartTime() == null)
             throw new ParkingException(ErrorCode.INVALID_STATE, "Parking start must be confirmed before quoting");
         if ((session.status() == SessionStatus.AWAITING_EXIT || session.status() == SessionStatus.CLOSED)
@@ -83,8 +100,49 @@ public final class ConfiguredPricingService implements PricingService {
             // Preserve sub-second precision: even one nanosecond starts the next overtime hour.
             if (overtime.getSeconds() % 3600 != 0 || overtime.getNano() != 0) extraHours++;
         }
-        return option.price().add(config.billing().overtime().feePerUnit()
-                        .multiply(BigDecimal.valueOf(extraHours)))
-                .setScale(config.billing().decimalPlaces(), config.billing().roundingMode());
+        BigDecimal base = config.schemaVersion() == 1 ? option.price() : config.rates().charge(elapsed);
+        base = rounded(base);
+        BigDecimal penalty = rounded(config.billing().overtime().feePerUnit().multiply(BigDecimal.valueOf(extraHours)));
+        BigDecimal discount = zero, coverage = zero;
+        List<String> notices = new ArrayList<>();
+        if (extraHours > 0) notices.add("PLANNED_DURATION_EXCEEDED");
+        if (eligibility != null) {
+            if (eligibility.category() == MemberCategory.PROFESSIONAL_TRANSPORT) {
+                var plan = monthlyPlan(eligibility);
+                boolean withinDuration = elapsed.compareTo(plan.maximumVisitDuration()) <= 0;
+                boolean withinPeriod = eligibility.validAt(session.entryTime()) && end.isBefore(eligibility.validUntil());
+                if (!withinDuration) notices.add("MONTHLY_VISIT_LIMIT_EXCEEDED");
+                if (!withinPeriod) notices.add("MONTHLY_PERIOD_EXCEEDED");
+                if (withinDuration && withinPeriod) coverage = base;
+            } else {
+                var rule = config.discounts().stream().filter(r -> r.userType().equals(eligibility.category().name())).findFirst();
+                if (rule.isPresent()) {
+                    if (rule.get().maximumDurationExclusive() == null || elapsed.compareTo(rule.get().maximumDurationExclusive()) < 0)
+                        discount = rounded(base.multiply(rule.get().discountPercent()).movePointLeft(2));
+                    else notices.add("DISCOUNT_DURATION_LIMIT");
+                }
+            }
+        }
+        return new ChargeBreakdown(base, discount, coverage, penalty,
+                rounded(base.subtract(discount).subtract(coverage).add(penalty)), notices);
+    }
+
+    private BigDecimal rounded(BigDecimal amount) {
+        return amount.setScale(config.billing().decimalPlaces(), config.billing().roundingMode());
+    }
+
+    private void checkMembership(String number, MembershipEligibility eligibility) {
+        if (number == null) {
+            if (eligibility != null) throw new ParkingException(ErrorCode.INVALID_REQUEST, "Visitor must not carry a member entitlement");
+            return;
+        }
+        if (config.schemaVersion() != 2 || eligibility == null || !number.equals(eligibility.membershipNumber()))
+            throw new ParkingException(ErrorCode.INVALID_REQUEST, "Membership requires verified eligibility and version 2 pricing");
+        if (eligibility.category() == MemberCategory.PROFESSIONAL_TRANSPORT) monthlyPlan(eligibility);
+    }
+
+    private PricingConfig.MonthlySubscription monthlyPlan(MembershipEligibility eligibility) {
+        return config.subscriptions().stream().filter(p -> p.id().equals(eligibility.subscriptionPlanId())).findFirst()
+                .orElseThrow(() -> new ParkingException(ErrorCode.INVALID_REQUEST, "Verified membership references an unknown monthly plan"));
     }
 }
