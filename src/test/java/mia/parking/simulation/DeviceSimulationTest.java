@@ -94,7 +94,10 @@ class DeviceSimulationTest {
     void lifecycleReportsFaultAndOfflineSnapshotsAndIsIdempotent() {
         List<DeviceView> reports = new ArrayList<>();
         SimulatedEntryTerminal terminal = new SimulatedEntryTerminal("entry-2", "gate-in", CLOCK, reports::add);
+        List<DeviceEvent> events = new ArrayList<>();
+        terminal.subscribe(events::add);
 
+        assertThrows(IllegalStateException.class, () -> terminal.reportFault("Paper feed blocked"));
         terminal.start();
         terminal.start();
         terminal.reportFault("Paper feed blocked");
@@ -105,6 +108,11 @@ class DeviceSimulationTest {
         assertEquals(DeviceView.Status.ONLINE, reports.get(0).operationalStatus());
         assertEquals(DeviceView.Status.FAULT, reports.get(1).operationalStatus());
         assertEquals("Paper feed blocked", reports.get(1).lastErrorMessage());
+        assertEquals(1, events.size());
+        assertEquals(DeviceEventType.DEVICE_FAULT, events.get(0).type());
+        assertEquals("entry-2", events.get(0).deviceId());
+        assertEquals("Paper feed blocked", events.get(0).detail());
+        assertEquals(NOW, events.get(0).occurredAt());
         assertEquals(DeviceView.Status.OFFLINE, reports.get(2).operationalStatus());
         assertThrows(IllegalStateException.class, terminal::completeSelfTest);
     }
