@@ -14,6 +14,71 @@ as the first program argument. Pass a different pricing JSON path as the second 
 The loader uses Jackson. Run Maven Lifecycle → test in IntelliJ, or run mvn test from the root
 (PowerShell compile.ps1 also uses Maven on PATH). The release target is Java 25.
 
+## Run the A/B device integration
+
+Run `mia.parking.demo.DeviceSimulationDemo` with the repository root as its working directory.
+No arguments loads `files/config/airport-config.json` and `files/config/pricing-standard.json`.
+The first optional argument is an airport file and the second is a pricing file. For Flexible,
+set IntelliJ Program arguments to:
+
+```text
+files/config/airport-config.json files/config/pricing-flexible.json
+```
+
+This composition root connects Member A's pricing-enabled `EntryParkingService` to Member B's
+`DeviceSimulation` and `SimulatedSpaceSensor`. B's original device implementation is retained
+from commit `68e4f6d`. Existing `EntryDemo` and `PricingDemo` remain available. No shared domain,
+DTO, service or device interface changes are needed for this wiring.
+
+The demo performs these steps:
+
+1. Create one Core instance and one injected clock, then query Core's generated space IDs.
+2. Create a sensor per bay, using `sensor-<spaceId>` as its unique device ID and the exact
+   `spaceId` as its location. Give every sensor the same Core status reporter and clock.
+3. Register event subscriptions through `DeviceSimulation`, start the devices, and verify that
+   Core received all ONLINE status reports with the correct device type and location binding.
+4. Submit a complete visitor `EntryRequest` to Core. Use its returned session/space IDs to select
+   the sensor. Call B's `simulatePresence(sessionId, true)` after 5 minutes of simulated travel.
+5. Advance simulated time by 3 h 1 min, then call `simulatePresence(sessionId, false)`. Verify
+   OCCUPIED/PARKED becomes FREE/AWAITING_EXIT and print the actual quote.
+6. Advance another 20 minutes and verify the parking charge is unchanged. Close the simulation,
+   release its subscriptions, and verify that all devices reported OFFLINE.
+
+The driver advances the shared clock immediately; no real waiting is required. This is a
+deterministic demonstration, not the future general-purpose accelerated-time scheduler.
+The bay/device count follows the airport configuration: the committed sample has six bays;
+an editable seven-bay classroom layout works without code changes.
+
+For the bundled Standard prices, the main state lines are:
+
+```text
+Assigned: A-G01-001 RESERVED, session=ASSIGNED, due=0.00 EUR
+B sensor arrival: A-G01-001 OCCUPIED, session=PARKED, due=7.00 EUR
+B sensor departure (parked PT3H1M): A-G01-001 FREE, session=AWAITING_EXIT, due=15.00 EUR
+After 20 min exit travel: due=15.00 EUR, status=AWAITING_EXIT
+Events accepted by Core: 2; deferred (not handled): 0
+```
+
+With Flexible, the arrival quote is EUR 9.00 and the departure/frozen quote is EUR 12.00.
+Only after status and lifecycle checks succeed does the program print
+`PASS: A/B sensor wiring and parking lifecycle verified.` A failed check exits with an error.
+
+`CoreEventRouter` is a demo adapter. It forwards only SPACE_ARRIVED and SPACE_LEFT to Core,
+retains other event types in an inspectable deferred list, and records Core rejections.
+The driver checks for rejections after delivery because B's device layer isolates callback
+exceptions; successful return from `simulatePresence` alone does not prove Core accepted an event.
+The main demo assembles bay sensors only. Integration tests also exercise entry/exit event
+deferral and fault status reporting. Entry detection, physical exit handling, gate authorization
+and fault business actions remain separate milestones. `reportFault()` currently reports a
+FAULT device snapshot; it does not emit a DEVICE_FAULT event or automatically disable a bay.
+
+Run Maven `test` to verify 83 cases: the existing 73 Core/pricing cases, B's 5 device cases,
+and 5 A/B integration cases. The integration tests cover both tariffs, a changed airport layout,
+startup/shutdown reports, unhandled events and a rejected wrong-bay event.
+C can next consume the same live Core instance through `ParkingService`, `getDevices()` and
+dashboard subscriptions. Device-status changes currently require `getDevices()` refresh;
+they do not publish a separate GUI notification. Swing integration is not part of this demo.
+
 ## Pricing configuration and visitor billing
 
 Run `mia.parking.core.pricing.PricingConfigDemo` in IntelliJ with the repository root as its
