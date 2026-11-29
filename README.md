@@ -4,6 +4,25 @@
 - Team member 2 / Devices: Zhuoyan Zhu (2026248025)
 - Team member 3 / GUI: Meizhu Pan (2026248067)
 
+## Configuration, first installation and restart recovery
+
+Core now supports an explicit first installation into MySQL and later recovery from committed data.
+See [the setup and classroom demonstration guide](docs/CORE_PERSISTENCE.md) for JDBC environment
+variables, the database format and the `RecoveryDemo` commands. Existing constructors and the
+three earlier demos remain isolated in-memory examples; use `EntryParkingService.initialize(...)`
+once and `EntryParkingService.recover(...)` on subsequent application starts for durable state.
+
+`ParkingService.getGateIds()` is the approved additive shared-interface change. Configured Core
+returns immutable Gate IDs in configuration order; legacy services default to an empty list.
+No shared record or device-event signature changes are introduced by the recovery milestone.
+The Gate IDs are location bindings, not an inferred entrance/exit direction.
+
+`files/config/airport-multi-zone.json` demonstrates the same schema with 3 halls, 4 gates,
+4 zones (one empty), and 1000 bays across 3 groups. To run the existing A/B comparison with it,
+set the sole `DeviceSimulationDemo` argument to `files/config/airport-multi-zone.json`.
+The small airport sample and editable seven-bay classroom configuration remain separate.
+This verifies generation and a sample journey at that size, not 1000 simultaneous vehicles.
+
 ## Run the entry milestone
 
 Open pom.xml as a Maven project in IntelliJ, select JDK 25, and reload Maven dependencies.
@@ -93,9 +112,12 @@ deferral and fault status reporting. Entry detection, physical exit handling, ga
 and fault business actions remain separate milestones. `reportFault()` currently reports a
 FAULT device snapshot; it does not emit a DEVICE_FAULT event or automatically disable a bay.
 
-Run Maven `test` to verify 83 cases: the existing 73 Core/pricing cases, B's 5 device cases,
-and 5 A/B integration cases. The integration tests cover both tariffs, a changed airport layout,
+The original 83 cases comprise 73 Core/pricing cases, B's 5 device cases,
+and 5 A/B integration cases. They cover both tariffs, a changed airport layout,
 startup/shutdown reports, unhandled events and a rejected wrong-bay event.
+The configuration/recovery milestone adds 2 layout cases and 10 real-MySQL cases: 95 total
+when `MIA_TEST_DB_URL` is configured. MySQL cases are explicitly skipped without that variable;
+a passing default test run alone does not establish database compatibility. See the guide.
 C can next consume the same live Core instance through `ParkingService`, `getDevices()` and
 dashboard subscriptions. Device-status changes currently require `getDevices()` refresh;
 they do not publish a separate GUI notification. Swing integration is not part of this demo.
@@ -125,7 +147,9 @@ FLEXIBLE-DEMO-V1: default=H3, bays=7, parked=PT3H1M, due=12.00 EUR, after exit t
 visitor quotes in `SessionView.amountDue`. The older duration/currency constructors are retained
 for existing integration fixtures; they have no pricing catalog and keep their zero placeholders.
 Use the configured constructor for the application. Payment, physical exit confirmation, member
-eligibility/discount application, monthly entitlements, JDBC and backup/recovery remain pending.
+eligibility/discount application and monthly entitlements remain pending. JDBC restart recovery
+is available through the separate persistent bootstrap; off-server backup/restore and database-loss
+recovery remain future work.
 
 Both example files use exactly the same structure. Standard has six duration options and a
 default of H2 (2 hours, EUR 7.00), with EUR 4.00 per started overtime hour. Flexible has seven
@@ -224,7 +248,9 @@ interfaces and `SessionView` fields are unchanged. See `FIELD_REFERENCE.md` for 
    departure. The service retains its immutable loaded tariff for its lifetime; there is no
    in-place reload. Editing/reloading a file for another service does not reprice existing visits.
    Older fixtures may have both IDs null; the pricing-enabled service always populates them.
-   Persist the actual tariff evidence when JDBC is added: a scheme ID alone is only a label.
+   Persistent bootstrap saves the complete validated tariff JSON with the deployment, so recovery
+   does not depend on the original file or just its scheme ID. Changing rules for new visits
+   within an existing deployment requires a future explicit version/migration workflow.
 4. `findSession()` and `dashboard()` return the quote in `SessionView.amountDue` and `currency`.
    Before arrival it is zero. While parked, it uses the injected clock. After departure it stops
    at `leaveSpaceTime`, including during `AWAITING_EXIT`. Delayed sensor delivery uses the observed
@@ -270,7 +296,8 @@ Add a hall by adding its ID to halls and its distance to every group. Increase o
 and rerun to see seven bays. In this first layout format a zone has one floor and group capabilities
 apply to every generated bay. Group distances are shared; each bay has independent live state.
 
-GUI: construct EntryParkingService as shown in EntryDemo (type it as ParkingService).
+GUI: type the service as ParkingService. Use the EntryDemo constructor for an isolated preview,
+or initialize/recover one persistent Core as documented above and share it with the devices.
 Use halls() for the destination selector, dashboard().spaces() for the grid, groupId() to group cells,
 and enter(request) for assignment. SpaceView.hall() identifies the closest display hall;
 allocation considers all configured destinations. Hall is now an ID record: compare with equals.
@@ -283,7 +310,8 @@ returns the original assignment. Pricing-enabled Core gets default duration and 
 external tariff; arrival window and clock are injected. The demo's 2 hours, 10 minutes and EUR are
 example values. Member entry remains unavailable in pricing-enabled Core until eligibility and
 discount rules are connected. B registers a SPACE_SENSOR at its space via reportDeviceStatus, then connects its listener with sensor.subscribe(service::onDeviceEvent). SPACE_ARRIVED requires the assigned session and bay IDs and an observation time from entry through the arrival deadline (inclusive), no later than the Core clock. Successful identical replays are ignored. The GUI receives a dashboard update after both records change. Other device events, member billing,
-database persistence and timeout enforcement described below belong to later milestones.
+and timeout enforcement described below belong to later milestones. Persistent Core commits
+the state transition and replay key in one MySQL transaction before updating its cache/callbacks.
 
 ## Ownership and integration
 

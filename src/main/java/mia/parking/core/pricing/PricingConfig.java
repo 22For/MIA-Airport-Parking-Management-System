@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.nio.file.Path;
+import java.nio.file.Files;
 import java.time.Duration;
 import java.util.*;
 
@@ -41,20 +42,24 @@ public final class PricingConfig {
     private final Billing billing;
     private final List<Discount> discounts;
     private final List<MonthlySubscription> subscriptions;
+    private final String json;
 
     /** Missing/unreadable files and JSON syntax failures are IOExceptions; invalid fields are argument errors. */
     public static PricingConfig load(Path path) throws IOException {
         Objects.requireNonNull(path, "path");
+        try { return fromJson(Files.readString(path)); }
+        catch (IllegalArgumentException ex) {
+            throw new IllegalArgumentException(path + ": " + ex.getMessage(), ex);
+        }
+    }
+
+    /** Retained tariff evidence can be restored even if the deployment file changes or disappears. */
+    public static PricingConfig fromJson(String json) throws IOException {
         ObjectMapper mapper = new ObjectMapper()
                 .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
                 .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
                         DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
-        JsonNode root = mapper.readTree(path.toFile());
-        try {
-            return new PricingConfig(root);
-        } catch (IllegalArgumentException ex) {
-            throw new IllegalArgumentException(path + ": " + ex.getMessage(), ex);
-        }
+        return new PricingConfig(mapper.readTree(json));
     }
 
     private PricingConfig(JsonNode root) {
@@ -132,6 +137,7 @@ public final class PricingConfig {
                             "NO_VISIT_CHARGE_WHEN_ENTRY_AND_EXIT_WITHIN_ACTIVE_PERIOD")));
         }
         subscriptions = List.copyOf(parsedSubscriptions);
+        json = root.toString();
     }
 
     private Billing readBilling(JsonNode node) {
@@ -229,4 +235,5 @@ public final class PricingConfig {
     public Billing billing() { return billing; }
     public List<Discount> discounts() { return discounts; }
     public List<MonthlySubscription> subscriptions() { return subscriptions; }
+    public String toJson() { return json; }
 }

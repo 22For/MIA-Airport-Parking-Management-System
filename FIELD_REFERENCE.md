@@ -2,6 +2,17 @@
 
 All references are non-null unless annotated `@Nullable`. Blank required strings and null list elements are rejected. Records are immutable snapshots. Conditional lifecycle rules are Core responsibilities, not automatic record validation.
 
+Approved Gate-query addition: `ParkingService.getGateIds()` returns `List<String>`.
+Configured Core preserves all Gate IDs and their order from the airport configuration, including
+when a zone or airport has no bays. The returned list is immutable. Legacy implementations inherit
+an empty list. Devices bind a gate-related `locationId` to one of these IDs; direction/role is not
+inferred from an ID's spelling. Entry/exit roles still require a separate agreed binding design.
+
+Persistence is owned by Core (`mia.parking.core.persistence`); its storage records are not new
+GUI/device DTOs. A resumed service preserves the existing shared models, session IDs, timestamps,
+state versions and pricing selection. `getDevices()` starts empty after recovery, until devices
+report fresh status. See `docs/CORE_PERSISTENCE.md` for initialization and transaction behavior.
+
 | Field | Java type | Nullable | Contract |
 |---|---|---|---|
 | `Vehicle.plateNumber` | `String` | No | Canonical uppercase, whitespace removed by Core |

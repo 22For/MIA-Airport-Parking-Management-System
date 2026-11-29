@@ -15,6 +15,8 @@ import mia.parking.gui.*;
 import mia.parking.service.*;
 
 public interface ParkingService {
+ /** Configured Gate IDs for device binding; legacy services without a catalog return an empty list. */
+ default List<String> getGateIds() { return List.of(); }
  /** Empty for legacy services without pricing; configured Core returns its immutable catalog. */
  default Optional<PricingCatalogView> pricingCatalog() { return Optional.empty(); }
  /** Legacy GUI fixtures can derive tabs from bays; Core also includes configured empty zones. */

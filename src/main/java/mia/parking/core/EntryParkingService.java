@@ -15,12 +15,14 @@ import mia.parking.gui.ParkingViewListener;
 import mia.parking.service.*;
 import mia.parking.core.pricing.ConfiguredPricingService;
 import mia.parking.core.pricing.PricingConfig;
+import mia.parking.core.persistence.*;
 
-/** In-memory first milestone: entry, inspection and operational controls. */
+/** Core state with optional transactional persistence. Existing constructors retain isolated in-memory demos. */
 public final class EntryParkingService implements ParkingService, DeviceEventHandler, mia.parking.device.DeviceStatusReporter {
     private final Map<String, DeviceView> devices = new LinkedHashMap<>();
 
     @Override public List<ZoneView> getZones() { return layout.zones(); }
+    @Override public List<String> getGateIds() { return layout.gates(); }
 
     @Override public synchronized List<DeviceView> getDevices() { return List.copyOf(devices.values()); }
 
@@ -35,6 +37,9 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
     private final Duration exitGrace;
     private final Currency currency;
     private final ConfiguredPricingService pricing;
+    private CoreStore store;
+    private long storedRevision;
+    private boolean persistenceFailed;
     private final MembershipService memberships;
     private final Map<String,ParkingSpaceState> states = new LinkedHashMap<>();
     private final Map<UUID,ParkingSession> sessions = new LinkedHashMap<>();
@@ -79,6 +84,55 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
         }
     }
 
+    /** First installation only. Duplicate initialization fails without replacing the existing deployment. */
+    public static EntryParkingService initialize(CoreStore store, AirportLayout layout, Clock clock,
+            PricingConfig pricing, Duration arrivalWindow, Duration exitGrace) {
+        Objects.requireNonNull(store);
+        var core = new EntryParkingService(layout, clock, pricing, arrivalWindow, exitGrace, Optional.empty());
+        core.storedRevision = store.initialize(new ParkingSnapshot(ParkingSnapshot.CURRENT_VERSION,
+                layout.toJson(), pricing.toJson(), arrivalWindow, exitGrace, List.copyOf(core.states.values()),
+                List.of(), List.of(), List.of()));
+        core.store = store;
+        return core;
+    }
+
+    /** Normal/crash restart reads only committed database data, including the original tariff evidence. */
+    public static EntryParkingService recover(CoreStore store, Clock clock) {
+        var saved = Objects.requireNonNull(store).load().orElseThrow(() ->
+                new PersistenceException("No deployment exists; initialize it explicitly first"));
+        ParkingSnapshot snapshot = saved.snapshot();
+        try {
+            AirportLayout layout = AirportLayout.fromJson(snapshot.airportJson());
+            PricingConfig pricing = PricingConfig.fromJson(snapshot.pricingJson());
+            SnapshotValidator.validate(snapshot, layout, pricing);
+            var core = new EntryParkingService(layout, clock, pricing,
+                    snapshot.arrivalWindow(), snapshot.exitGrace(), Optional.empty());
+            core.states.clear();
+            snapshot.spaces().forEach(s -> core.states.put(s.spaceId(), s));
+            snapshot.sessions().forEach(s -> core.sessions.put(s.sessionId(), s));
+            snapshot.entries().forEach(e -> core.accepted.put(e.request().requestId(), new Accepted(e.request(), e.result())));
+            snapshot.events().forEach(e -> core.processedEvents.put(e.eventId(), e));
+            core.storedRevision = saved.revision();
+            core.store = store;
+            // Devices must report fresh status after reconnecting; old ONLINE reports are never restored.
+            return core;
+        } catch (Exception ex) { throw new PersistenceException("Saved deployment is invalid; no parking state was reset", ex); }
+    }
+
+    private void ensureUsable() {
+        if (persistenceFailed) throw new PersistenceException("Storage outcome requires recovery; reopen Core before continuing");
+    }
+
+    private void persist(CoreStore.Change change) {
+        if (store == null) return;
+        try { storedRevision = store.commit(storedRevision, change); }
+        catch (RuntimeException ex) {
+            // A network failure during COMMIT may have an unknown outcome. Do not guess or keep mutating a stale cache.
+            persistenceFailed = true;
+            throw ex;
+        }
+    }
+
     private static Duration positive(Duration value) {
         if (value.isZero() || value.isNegative()) throw new IllegalArgumentException("Expected positive duration");
         return value;
@@ -94,6 +148,7 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
         Objects.requireNonNull(request);
         EntryResult result;
         synchronized (this) {
+            ensureUsable();
             Accepted prior = accepted.get(request.requestId());
             if (prior != null) {
                 if (!prior.request().equals(request))
@@ -127,8 +182,10 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
                     pricing == null ? null : pricing.catalog().schemeId(), tariff == null ? null : tariff.id());
             result = new EntryResult(visit, id, "Zone " + bay.space().zone() + ", floor " + bay.space().floor()
                     + ", group " + bay.group().groupId() + ", space " + id, deadline, planned);
-            states.put(id, new ParkingSpaceState(id, OccupancyStatus.RESERVED, OperationalStatus.ENABLED,
-                    visit, states.get(id).version() + 1, now));
+            ParkingSpaceState reserved = new ParkingSpaceState(id, OccupancyStatus.RESERVED, OperationalStatus.ENABLED,
+                    visit, states.get(id).version() + 1, now);
+            persist(new CoreStore.Change(reserved, session, new ParkingSnapshot.AcceptedEntry(request, result), null));
+            states.put(id, reserved);
             sessions.put(visit, session);
             accepted.put(request.requestId(), new Accepted(request, result));
         }
@@ -139,6 +196,7 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
     @Override public void onDeviceEvent(DeviceEvent event) {
         Objects.requireNonNull(event);
         synchronized (this) {
+            ensureUsable();
             DeviceEvent prior = processedEvents.get(event.eventId());
             if (prior != null) {
                 if (prior.equals(event)) return;
@@ -177,6 +235,7 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
             ParkingSpaceState updatedBay = new ParkingSpaceState(bay.spaceId(),
                     leaving ? OccupancyStatus.FREE : OccupancyStatus.OCCUPIED, bay.operation(),
                     leaving ? null : visit.sessionId(), bay.version() + 1, now);
+            persist(new CoreStore.Change(updatedBay, updatedVisit, null, event));
             sessions.put(visit.sessionId(), updatedVisit);
             states.put(bay.spaceId(), updatedBay);
             processedEvents.put(event.eventId(), event);
@@ -193,6 +252,7 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
     }
 
     @Override public synchronized Optional<SessionView> findSession(UUID id) {
+        ensureUsable();
         Instant now = clock.instant();
         return Optional.ofNullable(sessions.get(id)).map(s -> view(s, now));
     }
@@ -204,6 +264,7 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
     }
 
     @Override public synchronized DashboardView dashboard() {
+        ensureUsable();
         Instant now = clock.instant();
         List<SpaceView> spaces = new ArrayList<>();
         for (AirportLayout.Bay b : layout.bays()) {
@@ -217,10 +278,13 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
 
     @Override public void setSpaceOperation(String id, OperationalStatus operation) {
         synchronized (this) {
+            ensureUsable();
             ParkingSpaceState s = states.get(id);
             if (s == null) throw new ParkingException(ErrorCode.NOT_FOUND, "Unknown space: " + id);
             if (s.operation() == operation) return;
-            states.put(id, new ParkingSpaceState(id, s.occupancy(), operation, s.sessionId(), s.version()+1, clock.instant()));
+            ParkingSpaceState changed = new ParkingSpaceState(id, s.occupancy(), operation, s.sessionId(), s.version()+1, clock.instant());
+            persist(new CoreStore.Change(changed, null, null, null));
+            states.put(id, changed);
         }
         publish();
     }
