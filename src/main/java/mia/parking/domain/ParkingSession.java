@@ -10,7 +10,16 @@ import java.util.*;
 import mia.parking.domain.*;
 import mia.parking.contract.*;
 /** Core snapshot; lifecycle and timestamp consistency validated by Core. */
-public record ParkingSession(UUID sessionId, Vehicle vehicle, @Nullable UUID registeredUserId, @Nullable String membershipNumber, String flightNumber, Hall hall, String airline, Duration plannedDuration, boolean chargingRequired, boolean accessibilityRequired, String spaceId, SessionStatus status, Instant entryTime, Instant arrivalDeadline, @Nullable Instant parkingStartTime, @Nullable Instant leaveSpaceTime, @Nullable Instant exitDeadline, @Nullable Instant exitTime) {
+public record ParkingSession(UUID sessionId, Vehicle vehicle, @Nullable UUID registeredUserId, @Nullable String membershipNumber, String flightNumber, Hall hall, String airline, Duration plannedDuration, boolean chargingRequired, boolean accessibilityRequired, String spaceId, SessionStatus status, Instant entryTime, Instant arrivalDeadline, @Nullable Instant parkingStartTime, @Nullable Instant leaveSpaceTime, @Nullable Instant exitDeadline, @Nullable Instant exitTime, @Nullable String pricingSchemeId, @Nullable String selectedTariffOptionId) {
+ /** Older fixtures have no tariff binding; configured pricing requires both IDs. */
+ public ParkingSession(UUID sessionId, Vehicle vehicle, UUID registeredUserId, String membershipNumber,
+         String flightNumber, Hall hall, String airline, Duration plannedDuration, boolean chargingRequired,
+         boolean accessibilityRequired, String spaceId, SessionStatus status, Instant entryTime,
+         Instant arrivalDeadline, Instant parkingStartTime, Instant leaveSpaceTime, Instant exitDeadline, Instant exitTime) {
+  this(sessionId, vehicle, registeredUserId, membershipNumber, flightNumber, hall, airline, plannedDuration,
+          chargingRequired, accessibilityRequired, spaceId, status, entryTime, arrivalDeadline,
+          parkingStartTime, leaveSpaceTime, exitDeadline, exitTime, null, null);
+ }
  public ParkingSession {
   Objects.requireNonNull(sessionId, "sessionId");
   Objects.requireNonNull(vehicle, "vehicle");
@@ -25,6 +34,10 @@ public record ParkingSession(UUID sessionId, Vehicle vehicle, @Nullable UUID reg
   Objects.requireNonNull(status, "status");
   Objects.requireNonNull(entryTime, "entryTime");
   Objects.requireNonNull(arrivalDeadline, "arrivalDeadline");
+  if ((pricingSchemeId == null) != (selectedTariffOptionId == null))
+   throw new IllegalArgumentException("pricing scheme and option must be supplied together");
+  if (pricingSchemeId != null && (pricingSchemeId.isBlank() || selectedTariffOptionId.isBlank()))
+   throw new IllegalArgumentException("pricing identifiers are blank");
  
  }
 }

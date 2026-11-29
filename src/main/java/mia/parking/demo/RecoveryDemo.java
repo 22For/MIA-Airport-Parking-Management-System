@@ -1,0 +1,88 @@
+/* Team member 1 (Core): Yanli Zhang (2026248006)
+ * Team member 2 (Devices): Zhuoyan Zhu (2026248025)
+ * Team member 3 (GUI): Meizhu Pan (2026248067)
+ */
+package mia.parking.demo;
+
+import java.nio.file.Path;
+import java.time.*;
+import java.util.*;
+import mia.parking.core.AirportLayout;
+import mia.parking.core.EntryParkingService;
+import mia.parking.core.persistence.JdbcCoreStore;
+import mia.parking.core.pricing.PricingConfig;
+import mia.parking.domain.*;
+import mia.parking.dto.*;
+import mia.parking.simulation.*;
+
+/** Run init, park, resume and leave in separate JVMs to observe database-backed recovery. */
+public final class RecoveryDemo {
+    private RecoveryDemo() {}
+
+    public static void main(String[] args) throws Exception {
+        String command = args.length == 0 ? "resume" : args[0];
+        if (!Set.of("init", "park", "resume", "leave").contains(command)
+                || (command.equals("init") ? args.length > 3 : args.length > 1))
+            throw new IllegalArgumentException("Usage: RecoveryDemo init [airport-json] [pricing-json] | park | resume | leave");
+        var store = JdbcCoreStore.fromEnvironment();
+        store.createSchema();
+        Clock clock = Clock.systemUTC();
+        EntryParkingService core;
+        if (command.equals("init")) {
+            core = EntryParkingService.initialize(store,
+                    AirportLayout.load(Path.of(args.length > 1 ? args[1] : "files/config/airport-config.json")), clock,
+                    PricingConfig.load(Path.of(args.length > 2 ? args[2] : "files/config/pricing-standard.json")),
+                    Duration.ofMinutes(10), Duration.ofMinutes(15));
+        } else core = EntryParkingService.recover(store, clock);
+
+        System.out.println("\n======================================================================");
+        System.out.println("  DATABASE RECOVERY | " + command.toUpperCase(Locale.ROOT));
+        System.out.println("======================================================================");
+        System.out.println(command.equals("init")
+                ? "  First installation: airport and tariff saved to MySQL."
+                : "  Restored from MySQL; no airport or pricing file was read.");
+        System.out.println("  Gates : " + core.getGateIds());
+        System.out.println("  Zones : " + core.getZones().stream().map(ZoneView::zoneId).toList());
+        System.out.println("  Bays  : " + core.dashboard().spaces().size());
+        System.out.println("  Tariff: " + core.pricingCatalog().orElseThrow().schemeId());
+
+        if (command.equals("park")) {
+            if (!core.dashboard().activeSessions().isEmpty())
+                throw new IllegalStateException("This classroom demo accepts one visit. Use resume or leave to inspect it.");
+            var entry = core.enter(new EntryRequest(UUID.randomUUID(), new Vehicle("RESTART-DEMO", "US"),
+                    "R1", core.halls().getFirst(), "Demo Air", null, null, false, false));
+            signal(core, entry.sessionId(), entry.spaceId(), true, clock);
+            System.out.println("\n  Arrival committed. The next run will recover this same visit.");
+        } else if (command.equals("leave")) {
+            var sessions = core.dashboard().activeSessions();
+            if (sessions.size() != 1 || sessions.getFirst().status() != SessionStatus.PARKED)
+                throw new IllegalStateException("The demo needs exactly one PARKED visit before leave");
+            var session = sessions.getFirst();
+            signal(core, session.sessionId(), session.spaceId(), false, clock);
+            System.out.println("\n  Departure committed. The bay is reusable; the visit awaits physical exit.");
+        }
+        for (var session : core.dashboard().activeSessions()) {
+            var bay = core.dashboard().spaces().stream().filter(s -> s.spaceId().equals(session.spaceId())).findFirst().orElseThrow();
+            System.out.println("\n  Session ID    : " + session.sessionId());
+            System.out.println("  Space / state : " + session.spaceId() + " / " + bay.occupancy());
+            System.out.println("  Session state : " + session.status());
+            System.out.println("  Parking start : " + session.parkingStartTime());
+            System.out.println("  Leave bay     : " + session.leaveSpaceTime());
+            System.out.println("  Amount due    : " + session.currency() + " " + session.amountDue().toPlainString());
+        }
+        System.out.println("\n  Every acknowledged state change was committed before this JVM exits.");
+        System.out.println("  Device status is refreshed on reconnection; it is not restored as ONLINE.");
+        System.out.println("  Amounts are fees due. Payment and physical exit remain pending.");
+        System.out.println("======================================================================");
+    }
+
+    private static void signal(EntryParkingService core, UUID sessionId, String spaceId, boolean present, Clock clock) {
+        var router = new CoreEventRouter(core);
+        try (var devices = new DeviceSimulation(router)) {
+            var sensor = new SimulatedSpaceSensor("sensor-" + spaceId, spaceId, clock, core);
+            devices.register(sensor); devices.startAll();
+            sensor.simulatePresence(sessionId, present); router.verifyNoRejections();
+            if (router.acceptedCount() != 1) throw new IllegalStateException("Expected one accepted sensor event");
+        }
+    }
+}

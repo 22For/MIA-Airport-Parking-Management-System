@@ -1,0 +1,171 @@
+# Core configuration and MySQL recovery
+
+This milestone distinguishes first installation from normal/crash restart. It covers the current
+visitor lifecycle (`ASSIGNED`, `PARKED`, `AWAITING_EXIT`), space enablement and replay protection.
+It does not implement payment, physical exit, membership entitlements, timeout enforcement,
+layout migration, tariff changes within a running deployment or off-server backup/restore.
+
+## First installation and restart
+
+| Path | Source | Result |
+| --- | --- | --- |
+| First installation | Validated airport/pricing JSON and configured time limits | One atomic database initialization, with FREE bays and no visits |
+| Normal/crash restart | Existing database | Same airport IDs, occupied/reserved bays, visits, deadlines, prices and replay records |
+| Repeated initialization | An already initialized database | Error; existing records are preserved |
+| Invalid stored state | Inconsistent data or unsupported format | Error; never silently reset the car park to FREE |
+
+Create exactly one live Core per deployment and share it between GUI and devices. The existing
+constructors still create in-memory fixtures. Persistent application composition uses:
+
+```java
+JdbcCoreStore store = JdbcCoreStore.fromEnvironment();
+store.createSchema(); // CREATE TABLE IF NOT EXISTS; never drops or resets data
+
+// Run once when installing into an empty application database:
+EntryParkingService core = EntryParkingService.initialize(store,
+        AirportLayout.load(airportPath), clock, PricingConfig.load(pricingPath),
+        Duration.ofMinutes(10), Duration.ofMinutes(15));
+
+// On later starts, use this instead. No original configuration file is required:
+EntryParkingService recovered = EntryParkingService.recover(store, clock);
+```
+
+The current 10/15 minute limits are demo choices. Recovery restores the saved limits. Re-reading
+a JSON file is not itself forbidden by the classroom guidance; overwriting live parking state or
+repeating initialization is the behavior to prevent. This implementation restores its saved JSON
+evidence from MySQL, then rebuilds the validated in-memory catalog.
+
+## MySQL setup
+
+Use Java 25+ and MySQL 8.4+. Maven includes Connector/J 26.10.0 and Jackson's Java-time module.
+This follows the official [Connector/J Maven installation instructions](https://dev.mysql.com/doc/connector-j/en/connector-j-installing-maven.html)
+and [driver compatibility documentation](https://dev.mysql.com/doc/connector-j/en/connector-j-versions.html).
+No Spring, ORM or database framework is used.
+
+Create a dedicated empty database using your MySQL administrator connection:
+
+```sql
+CREATE DATABASE mia_parking CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+```
+
+Provide an application account with CREATE TABLE, SELECT, INSERT and UPDATE privileges on this
+database. Keep the password outside source control. In IntelliJ's Run Configuration environment
+variables, set:
+
+```text
+MIA_DB_URL=jdbc:mysql://localhost:3306/mia_parking
+MIA_DB_USER=<your application account>
+MIA_DB_PASSWORD=<your local password>
+```
+
+The angle-bracket values are placeholders, not supplied credentials. Configure authentication and
+TLS to match your server. The JDBC URL must select the application database. MySQL must be running;
+the Java demo never starts/stops a server or resets an existing database.
+
+## Demonstrate separate process restarts in IntelliJ
+
+Run `mia.parking.demo.RecoveryDemo` with the repository root as the working directory and the same
+database environment on each run. Each row below is a separate click of Run / a separate JVM:
+
+| Program arguments | Expected observation |
+| --- | --- |
+| `init` | Save the default airport and Standard tariff once; print the configured Gate IDs, zones and bay count |
+| `park` | Restore the deployment, allocate one visitor, and let B's sensor confirm arrival; state is OCCUPIED/PARKED |
+| `resume` (or empty arguments) | Recover the identical session ID, bay ID and parking start time |
+| `leave` | B's sensor confirms departure; bay becomes FREE and the session AWAITING_EXIT |
+| `resume` | Same session remains AWAITING_EXIT; the parking fee is frozen at the observed departure time |
+
+For a different fresh deployment, `init` accepts an airport path then a pricing path:
+
+```text
+init files/config/airport-multi-zone.json files/config/pricing-flexible.json
+```
+
+Resume accepts no replacement files. Editing/deleting the original files after successful
+initialization does not alter the deployed layout or tariff. Use a separate empty database to
+demonstrate another airport. There is no reset command. The `park`/`leave` classroom driver handles
+one visit so its explanation stays clear; Core itself continues to support multiple visits.
+
+This demo uses the real UTC clock. Running park/resume/leave quickly normally shows the base
+package price (EUR 7.00 for Standard). Use `PricingDemo` or `DeviceSimulationDemo` for the existing
+accelerated 3 h 1 min comparison (EUR 15.00 vs EUR 12.00). A normal JVM exit ends each demo; the
+integration test also abruptly terminates a separate JVM after committing a parked visit.
+
+## What is stored
+
+Five InnoDB tables use the default `mia_` prefix. Runtime changes update the affected records,
+not every bay. Records contain versioned JSON payloads so existing Java records can be restored
+without losing Instant nanoseconds or Duration precision; this is a recovery-oriented schema,
+not the final reporting/payment schema.
+
+| Table | Durable information |
+| --- | --- |
+| `mia_deployment` | One installation row; format version, optimistic revision, complete validated airport/pricing JSON, arrival window and exit grace |
+| `mia_spaces` | One row per stable bay ID: occupancy, operational state, occupant session, version and update time |
+| `mia_sessions` | One row per visit, including all current timestamps and bound tariff IDs |
+| `mia_requests` | Accepted entry request and original result, keyed by request UUID |
+| `mia_events` | Accepted arrival/departure payloads, keyed by event UUID |
+
+The row-key/payload relationship and cross-record lifecycle invariants are checked on recovery.
+Database identifiers for stored bays are limited to 255 characters; an oversized ID fails the
+initialization transaction instead of creating a partial car park.
+
+Pricing continues to use immutable `PricingConfig`/`ConfiguredPricingService` objects. The full
+validated tariff JSON is retained in deployment metadata as historical evidence: an ID alone
+would not be sufficient if the source file changed. All visits in this deployment currently use
+that saved tariff version. Explicit new-version activation/migration is a later milestone.
+
+Device ONLINE/OFFLINE/FAULT observations are live connection state and are not restored as ONLINE.
+After recovery, B reconnects/re-registers each device and reports a fresh status. C initially sees
+no devices until those reports arrive. Bay/session occupancy is recovered independently of that
+device reconnection. Physical sensor reconciliation after an outage is still future work.
+
+## Transactions and failure handling
+
+Entry saves the reserved bay, session and request key together. Arrival/departure saves the bay,
+session and event key together. Enable/disable operations also commit. Core publishes a refreshed
+dashboard only after the transaction succeeds and the cache has been updated.
+
+If a write fails, MySQL rolls back the transaction. A connection failure during COMMIT can leave
+the caller uncertain whether the server committed; the affected Core stops serving mutable state
+and must be recovered before retrying. Persisted replay keys make exact retries safe after recovery.
+The exception is `PersistenceException` (an `IllegalStateException`), not a new shared ErrorCode.
+
+An optimistic deployment revision rejects writes from a stale second Core instance. It does not
+turn independent Core caches into a distributed live system. GUI and devices should share one Core.
+
+## Different airports and GUI/device contracts
+
+The original small layout remains available. `airport-multi-zone.json` is another airport using
+the same schema: 3 halls, 4 gates, 4 zones including an empty zone, 3 groups and 1000 bays. Its
+Gate names are arbitrary IDs; their spelling is not a machine-readable entry/exit role.
+
+- A exposes `halls()`, `getGateIds()`, `getZones()` and `getParkingSpaces(zoneId)` from the catalog.
+- B binds space sensors to the actual generated space IDs. The A/B demo already does this dynamically.
+  Gate/terminal roles and their assembly still need their separate agreed configuration.
+- C should use `getZones()` to keep empty configured zones visible, and query the current bays for
+  each zone. Deriving zones only from populated bays loses empty zones. The current GUI preview
+  still needs to connect to the real shared Core instead of its Mock service.
+
+## Verification
+
+For database verification, create a separate test database and set `MIA_TEST_DB_URL`,
+`MIA_TEST_DB_USER`, `MIA_TEST_DB_PASSWORD` before running `mvn test`. The test URL is a full
+`jdbc:mysql://.../<test-database>` URL. Tests create their own random `it_<uuid>_` table prefixes
+and drop only those tables afterward; the test account needs CREATE, SELECT, INSERT, UPDATE,
+DELETE and DROP permissions in the dedicated test database.
+
+With the MySQL test environment configured, 102 cases pass: 73 Core/pricing, 2 configuration,
+11 device, 6 A/B integration and 10 MySQL cases. MySQL cases are explicitly skipped when
+`MIA_TEST_DB_URL` is absent. Database tests use a dedicated database on local MySQL 8.4.13, including:
+
+- Recovery of RESERVED, OCCUPIED/PARKED and FREE/AWAITING_EXIT states, original timestamps and prices.
+- Both EUR 15.00 and EUR 12.00 quotes after restart, and frozen departure quotes after bay reassignment.
+- Missing/changed source JSON; refusal to initialize over existing data; persisted disabled bays.
+- Stale concurrent Core rejection, transaction rollback, lost COMMIT acknowledgement and replay safety.
+- Corrupt-data rejection, 1000-bay/empty-zone round trip and abrupt child-JVM termination.
+
+Generation of 1000 sensors and one sample journey also passes. This is not a benchmark of 1000
+simultaneous vehicles or a completed GUI performance test. Database-server crash/power-loss,
+off-server backups, restore after database loss and queued unacknowledged device-event delivery
+are separate future acceptance checks.
