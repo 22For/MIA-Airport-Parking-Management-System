@@ -48,9 +48,12 @@ public final class AirportLayout {
         zoneViews = config.zones().stream()
                 .map(z -> new mia.parking.dto.ZoneView(z.zoneId(), z.floor())).toList();
         Set<String> zones = new HashSet<>(), groups = new HashSet<>();
-        for (Zone zone : config.zones()) {
+        int nextTag = 1;
+        List<Zone> orderedZones = config.zones().stream().sorted(Comparator.comparing(Zone::zoneId)).toList();
+        for (Zone zone : orderedZones) {
             unique(zones, zone.zoneId(), "zone");
-            for (Group group : zone.groups()) {
+            List<Group> orderedGroups = zone.groups().stream().sorted(Comparator.comparing(Group::groupId)).toList();
+            for (Group group : orderedGroups) {
                 unique(groups, group.groupId(), "group");
                 if (group.numberOfSpaces() <= 0) throw new IllegalArgumentException("Invalid count: " + group.groupId());
                 checkDistances(group.distancesToHalls(), hallIds, group.groupId());
@@ -58,7 +61,8 @@ public final class AirportLayout {
                 // The existing SpaceView.hall field denotes the closest display hall.
                 Hall closest = halls.stream().min(Comparator.comparingInt(h -> group.distancesToHalls().get(h.id()))).orElseThrow();
                 for (int i = 0; i < group.numberOfSpaces(); i++) {
-                    String id = String.format(Locale.ROOT, "%s-%03d", group.groupId(), i + 1);
+                    if (nextTag > 10_000) throw new IllegalArgumentException("Parking layout exceeds the 10,000 supported space tags.");
+                    String id = String.format(Locale.ROOT, "X%05d", nextTag++);
                     generated.add(new Bay(new ParkingSpace(id, closest, zone.zoneId(), zone.floor(),
                             group.chargingAvailable(), group.accessible()), group));
                 }

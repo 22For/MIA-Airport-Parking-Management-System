@@ -5,6 +5,9 @@
 package mia.parking.gui;
 
 import javax.swing.*;
+import mia.parking.core.SimulationClock;
+import java.time.Clock;
+import java.time.Instant;
 
 /** Standalone demo launcher for the Swing GUI with preset data. */
 public final class ParkingDashboardApp {
@@ -13,7 +16,10 @@ public final class ParkingDashboardApp {
         SwingUtilities.invokeLater(() -> {
             try { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()); }
             catch (Exception ignored) { }
-            DashboardFrame frame = new DashboardFrame(new MockParkingService());
+            SimulationClock simulationClock = new SimulationClock(Clock.systemUTC(), Instant.now(), 60);
+            MockParkingService service = new MockParkingService(simulationClock);
+            DashboardFrame frame = new DashboardFrame(service, simulationClock);
+            frame.setExtendedState(JFrame.MAXIMIZED_BOTH);
             frame.setVisible(true);
         });
     }

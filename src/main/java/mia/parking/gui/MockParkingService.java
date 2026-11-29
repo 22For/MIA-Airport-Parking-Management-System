@@ -10,53 +10,63 @@ import mia.parking.service.*;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.Clock;
 import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /** Demo-only in-memory service used to launch the GUI before Core integration. */
 public final class MockParkingService implements ParkingService {
     private final List<ParkingSpace> spaces = new ArrayList<>();
+    private final Clock clock;
     private final Map<String, OccupancyStatus> occupancy = new HashMap<>();
     private final Map<String, OperationalStatus> operation = new HashMap<>();
-    private final Map<String, UUID> assignments = new HashMap<>();
+    private final Map<String, String> groups = new HashMap<>();
     private final Map<UUID, SessionView> sessions = new LinkedHashMap<>();
     private final List<ParkingViewListener> listeners = new CopyOnWriteArrayList<>();
     private long version;
 
-    public MockParkingService() { seedSpaces(); seedVehicles(); }
+    public MockParkingService() { this(Clock.systemUTC()); }
 
-    private void seedSpaces() {
-        for (int i = 1; i <= 20; i++) addSpace("A-X" + i, "A", Hall.NORTH, i == 2 || i == 8, i == 5);
-        for (int i = 1; i <= 20; i++) addSpace("B-X" + i, "B", Hall.SOUTH, i == 4, false);
-        occupancy.put("A-X2", OccupancyStatus.OCCUPIED); occupancy.put("A-X3", OccupancyStatus.RESERVED);
-        occupancy.put("A-X8", OccupancyStatus.OCCUPIED); occupancy.put("B-X4", OccupancyStatus.RESERVED);
-        operation.put("A-X5", OperationalStatus.DISABLED); operation.put("B-X12", OperationalStatus.DISABLED);
+    public MockParkingService(Clock clock) {
+        this.clock = Objects.requireNonNull(clock, "clock");
+        seedSpaces(); seedVehicles();
     }
 
-    private void addSpace(String id, String zone, Hall hall, boolean charger, boolean accessible) {
+    private void seedSpaces() {
+        for (int i = 1; i <= 20; i++) addSpace(i, "A", Hall.NORTH, i == 2 || i == 8, i == 5);
+        for (int i = 1; i <= 20; i++) addSpace(i + 20, "B", Hall.SOUTH, i == 4, false);
+        occupancy.put("X00002", OccupancyStatus.OCCUPIED); occupancy.put("X00003", OccupancyStatus.RESERVED);
+        occupancy.put("X00008", OccupancyStatus.OCCUPIED); occupancy.put("X00024", OccupancyStatus.RESERVED);
+        operation.put("X00005", OperationalStatus.DISABLED); operation.put("X00032", OperationalStatus.DISABLED);
+    }
+
+    private void addSpace(int number, String zone, Hall hall, boolean charger, boolean accessible) {
+        String id = String.format(Locale.ROOT, "X%05d", number);
         spaces.add(new ParkingSpace(id, hall, zone, 1, charger, accessible));
         occupancy.put(id, OccupancyStatus.FREE); operation.put(id, OperationalStatus.ENABLED);
+        int numberWithinZone = (number - 1) % 20 + 1;
+        groups.put(id, zone + "-G" + (numberWithinZone <= 10 ? "01" : "02"));
     }
 
     private void seedVehicles() {
-        Instant now = Instant.now();
-        addSession("XY123", "A-X2", SessionStatus.PARKED, now.minus(Duration.ofHours(1)), now.minus(Duration.ofMinutes(55)));
-        addSession("AB456", "A-X3", SessionStatus.ASSIGNED, now.minus(Duration.ofMinutes(2)), null);
-        addSession("JK789", "A-X8", SessionStatus.PARKED, now.minus(Duration.ofMinutes(35)), now.minus(Duration.ofMinutes(30)));
-        addSession("LM321", "B-X4", SessionStatus.ASSIGNED, now.minus(Duration.ofMinutes(1)), null);
+        Instant now = clock.instant();
+        addSession("XY123", "X00002", SessionStatus.PARKED, now.minus(Duration.ofHours(1)), now.minus(Duration.ofMinutes(55)));
+        addSession("AB456", "X00003", SessionStatus.ASSIGNED, now.minus(Duration.ofMinutes(2)), null);
+        addSession("JK789", "X00008", SessionStatus.PARKED, now.minus(Duration.ofMinutes(35)), now.minus(Duration.ofMinutes(30)));
+        addSession("LM321", "X00024", SessionStatus.ASSIGNED, now.minus(Duration.ofMinutes(1)), null);
     }
 
     private void addSession(String plate, String spaceId, SessionStatus status, Instant entered, Instant parked) {
         UUID id = UUID.randomUUID();
         SessionView view = new SessionView(id, plate, spaceId, status, entered, entered.plus(Duration.ofMinutes(5)), parked,
                 null, null, null, BigDecimal.ZERO, Currency.getInstance("EUR"));
-        sessions.put(id, view); assignments.put(spaceId, id);
+        sessions.put(id, view);
     }
 
     @Override public synchronized DashboardView dashboard() {
         List<SpaceView> spaceViews = spaces.stream().map(s -> new SpaceView(s.spaceId(), s.hall(), s.zone(), s.floor(),
-                s.chargingAvailable(), s.accessible(), occupancy.get(s.spaceId()), operation.get(s.spaceId()), version)).toList();
-        return new DashboardView(Instant.now(), spaceViews, List.copyOf(sessions.values()));
+                s.chargingAvailable(), s.accessible(), occupancy.get(s.spaceId()), operation.get(s.spaceId()), version, groups.get(s.spaceId()))).toList();
+        return new DashboardView(clock.instant(), spaceViews, List.copyOf(sessions.values()));
     }
 
     @Override public void setSpaceOperation(String spaceId, OperationalStatus status) {
@@ -74,6 +84,31 @@ public final class MockParkingService implements ParkingService {
         return () -> listeners.remove(listener);
     }
     @Override public Optional<SessionView> findSession(UUID sessionId) { return Optional.ofNullable(sessions.get(sessionId)); }
-    @Override public EntryResult enter(EntryRequest request) { throw new UnsupportedOperationException("Entry simulation is not included in this GUI preview."); }
+    @Override public EntryResult enter(EntryRequest request) {
+        Objects.requireNonNull(request, "request");
+        DashboardView snapshot;
+        EntryResult result;
+        synchronized (this) {
+            if (sessions.values().stream().anyMatch(s -> s.plateNumber().equalsIgnoreCase(request.vehicle().plateNumber())))
+                throw new ParkingException(ErrorCode.DUPLICATE_CONFLICT, "This vehicle already has an active demo session.");
+            ParkingSpace chosen = spaces.stream()
+                    .filter(s -> s.hall() == request.hall())
+                    .filter(s -> occupancy.get(s.spaceId()) == OccupancyStatus.FREE)
+                    .filter(s -> operation.get(s.spaceId()) == OperationalStatus.ENABLED)
+                    .filter(s -> !request.chargingRequired() || s.chargingAvailable())
+                    .filter(s -> !request.accessibilityRequired() || s.accessible())
+                    .findFirst().orElseThrow(() -> new ParkingException(ErrorCode.NO_SPACE_AVAILABLE, "No suitable demo space is available for this hall."));
+            Instant now = clock.instant(); UUID sessionId = UUID.randomUUID();
+            Duration duration = request.requestedDuration() == null ? Duration.ofHours(2) : request.requestedDuration();
+            sessions.put(sessionId, new SessionView(sessionId, request.vehicle().plateNumber(), chosen.spaceId(), SessionStatus.ASSIGNED,
+                    now, now.plus(Duration.ofMinutes(10)), null, null, null, null, BigDecimal.ZERO, Currency.getInstance("EUR")));
+            occupancy.put(chosen.spaceId(), OccupancyStatus.RESERVED); version++;
+            result = new EntryResult(sessionId, chosen.spaceId(), "Follow signs to Zone " + chosen.zone() + ", Hall " + chosen.hall() + ".",
+                    now.plus(Duration.ofMinutes(10)), duration);
+            snapshot = dashboard();
+        }
+        listeners.forEach(listener -> listener.onDashboardChanged(snapshot));
+        return result;
+    }
     @Override public PaymentResult pay(PaymentRequest request) { throw new UnsupportedOperationException("Payment simulation is not included in this GUI preview."); }
 }
