@@ -26,8 +26,19 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
 
     @Override public synchronized List<DeviceView> getDevices() { return List.copyOf(devices.values()); }
 
-    @Override public synchronized void reportDeviceStatus(DeviceView device) {
-        devices.put(device.deviceId(), device);
+    @Override public void reportDeviceStatus(DeviceView device) {
+        List<ParkingViewListener> observers;
+        synchronized (this) {
+            devices.put(device.deviceId(), device);
+            observers = List.copyOf(listeners);
+        }
+        for (ParkingViewListener listener : observers) {
+            try { listener.onDeviceStatusChanged(device); }
+            catch (RuntimeException ex) {
+                System.getLogger(getClass().getName()).log(System.Logger.Level.WARNING,
+                        "Device status listener failed", ex);
+            }
+        }
     }
     private record Accepted(EntryRequest request, EntryResult result) {}
     private final AirportLayout layout;
@@ -241,6 +252,13 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
             processedEvents.put(event.eventId(), event);
         }
         publish();
+        for (ParkingViewListener listener : listeners) {
+            try { listener.onDeviceEvent(event); }
+            catch (RuntimeException ex) {
+                System.getLogger(getClass().getName()).log(System.Logger.Level.WARNING,
+                        "Device event listener failed", ex);
+            }
+        }
     }
 
     private boolean available(AirportLayout.Bay bay, EntryRequest request) {

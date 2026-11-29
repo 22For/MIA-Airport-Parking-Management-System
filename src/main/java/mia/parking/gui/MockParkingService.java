@@ -33,19 +33,21 @@ public final class MockParkingService implements ParkingService {
     }
 
     private void seedSpaces() {
-        for (int i = 1; i <= 20; i++) addSpace(i, "A", Hall.NORTH, i == 2 || i == 8, i == 5);
-        for (int i = 1; i <= 20; i++) addSpace(i + 20, "B", Hall.SOUTH, i == 4, false);
+        // Seed two 50-space groups in each zone so the demo exercises the full
+        // per-area monitor instead of showing only the old 10-space sample group.
+        for (int i = 1; i <= 100; i++) addSpace(i, "A", Hall.NORTH, i == 2 || i == 8, i == 5);
+        for (int i = 1; i <= 100; i++) addSpace(i + 100, "B", Hall.SOUTH, i == 4, false);
         occupancy.put("X00002", OccupancyStatus.OCCUPIED); occupancy.put("X00003", OccupancyStatus.RESERVED);
-        occupancy.put("X00008", OccupancyStatus.OCCUPIED); occupancy.put("X00024", OccupancyStatus.RESERVED);
-        operation.put("X00005", OperationalStatus.DISABLED); operation.put("X00032", OperationalStatus.DISABLED);
+        occupancy.put("X00008", OccupancyStatus.OCCUPIED); occupancy.put("X00124", OccupancyStatus.RESERVED);
+        operation.put("X00005", OperationalStatus.DISABLED); operation.put("X00132", OperationalStatus.DISABLED);
     }
 
     private void addSpace(int number, String zone, Hall hall, boolean charger, boolean accessible) {
         String id = String.format(Locale.ROOT, "X%05d", number);
         spaces.add(new ParkingSpace(id, hall, zone, 1, charger, accessible));
         occupancy.put(id, OccupancyStatus.FREE); operation.put(id, OperationalStatus.ENABLED);
-        int numberWithinZone = (number - 1) % 20 + 1;
-        groups.put(id, zone + "-G" + (numberWithinZone <= 10 ? "01" : "02"));
+        int numberWithinZone = (number - 1) % 100 + 1;
+        groups.put(id, zone + "-G" + (numberWithinZone <= 50 ? "01" : "02"));
     }
 
     private void seedVehicles() {
@@ -53,7 +55,7 @@ public final class MockParkingService implements ParkingService {
         addSession("XY123", "X00002", SessionStatus.PARKED, now.minus(Duration.ofHours(1)), now.minus(Duration.ofMinutes(55)));
         addSession("AB456", "X00003", SessionStatus.ASSIGNED, now.minus(Duration.ofMinutes(2)), null);
         addSession("JK789", "X00008", SessionStatus.PARKED, now.minus(Duration.ofMinutes(35)), now.minus(Duration.ofMinutes(30)));
-        addSession("LM321", "X00024", SessionStatus.ASSIGNED, now.minus(Duration.ofMinutes(1)), null);
+        addSession("LM321", "X00124", SessionStatus.ASSIGNED, now.minus(Duration.ofMinutes(1)), null);
     }
 
     private void addSession(String plate, String spaceId, SessionStatus status, Instant entered, Instant parked) {
@@ -67,6 +69,37 @@ public final class MockParkingService implements ParkingService {
         List<SpaceView> spaceViews = spaces.stream().map(s -> new SpaceView(s.spaceId(), s.hall(), s.zone(), s.floor(),
                 s.chargingAvailable(), s.accessible(), occupancy.get(s.spaceId()), operation.get(s.spaceId()), version, groups.get(s.spaceId()))).toList();
         return new DashboardView(clock.instant(), spaceViews, List.copyOf(sessions.values()));
+    }
+
+    @Override public List<String> getGateIds() { return List.of("WEST", "EAST", "SOUTH"); }
+
+    @Override public List<DeviceView> getDevices() {
+        Instant checked = clock.instant();
+        return List.of(
+                new DeviceView("CAM-WEST-01", DeviceView.DeviceType.CAMERA, "WEST", DeviceView.Status.ONLINE,
+                        checked.minusSeconds(20), null),
+                new DeviceView("SNS-A-001", DeviceView.DeviceType.SPACE_SENSOR, "X00001", DeviceView.Status.ONLINE,
+                        checked.minusSeconds(12), null),
+                new DeviceView("SNS-B-024", DeviceView.DeviceType.SPACE_SENSOR, "X00124", DeviceView.Status.ONLINE,
+                        checked.minusSeconds(8), null),
+                new DeviceView("GATE-EAST-01", DeviceView.DeviceType.GATE, "EAST", DeviceView.Status.ONLINE,
+                        checked.minusSeconds(18), null),
+                new DeviceView("CAM-C-14", DeviceView.DeviceType.CAMERA, "X00030", DeviceView.Status.FAULT,
+                        checked.minusSeconds(35), "Self-test failed"),
+                new DeviceView("EXIT-SOUTH-01", DeviceView.DeviceType.EXIT_SENSOR, "SOUTH", DeviceView.Status.ONLINE,
+                        checked.minusSeconds(15), null));
+    }
+
+    @Override public Optional<PricingCatalogView> pricingCatalog() {
+        Currency eur = Currency.getInstance("EUR");
+        List<TariffOptionView> options = List.of(
+                new TariffOptionView("H1", Duration.ofHours(1), new BigDecimal("4.00")),
+                new TariffOptionView("H2", Duration.ofHours(2), new BigDecimal("7.00")),
+                new TariffOptionView("H4", Duration.ofHours(4), new BigDecimal("12.00")),
+                new TariffOptionView("HALF_DAY", Duration.ofHours(12), new BigDecimal("18.00")),
+                new TariffOptionView("DAY_1", Duration.ofHours(24), new BigDecimal("25.00")),
+                new TariffOptionView("WEEK_1", Duration.ofHours(168), new BigDecimal("100.00")));
+        return Optional.of(new PricingCatalogView("STANDARD-DEMO-V1", eur, "H2", options));
     }
 
     @Override public void setSpaceOperation(String spaceId, OperationalStatus status) {
