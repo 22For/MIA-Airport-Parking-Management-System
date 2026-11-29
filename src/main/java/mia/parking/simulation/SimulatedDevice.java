@@ -80,10 +80,14 @@ public abstract class SimulatedDevice implements ParkingDevice {
         synchronized (this) {
             if (!running) return;
             running = false;
+            resetOnStop();
             status = DeviceView.Status.OFFLINE;
         }
         reportStatus();
     }
+
+    /** Resets device-specific state under the lifecycle lock before the offline status is published. */
+    void resetOnStop() {}
 
     /** Marks a successful simulated self-test and publishes the refreshed snapshot. */
     public final void completeSelfTest() {

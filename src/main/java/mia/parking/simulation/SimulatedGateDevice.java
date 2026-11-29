@@ -19,10 +19,14 @@ public final class SimulatedGateDevice extends SimulatedDevice implements GateDe
         super(deviceId, gateId, DeviceView.DeviceType.GATE, clock, statusReporter);
     }
 
-    @Override public void command(GateCommand command) {
+    @Override public synchronized void command(GateCommand command) {
         if (operationalStatus() != DeviceView.Status.ONLINE)
             throw new IllegalStateException("Gate is not online: " + deviceId());
         open = Objects.requireNonNull(command, "command") == GateCommand.OPEN;
+    }
+
+    @Override void resetOnStop() {
+        open = false;
     }
 
     public boolean isOpen() { return open; }

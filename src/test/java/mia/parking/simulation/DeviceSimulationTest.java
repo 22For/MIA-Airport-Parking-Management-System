@@ -91,6 +91,25 @@ class DeviceSimulationTest {
     }
 
     @Test
+    void gateClosesWhenStoppedAndStaysClosedOnRestart() {
+        SimulatedGateDevice gate = new SimulatedGateDevice("gate-1", "north-gate", CLOCK, ignored -> {});
+        gate.start();
+        gate.command(GateCommand.OPEN);
+        assertTrue(gate.isOpen());
+
+        gate.stop();
+        assertEquals(DeviceView.Status.OFFLINE, gate.operationalStatus());
+        assertFalse(gate.isOpen());
+        assertThrows(IllegalStateException.class, () -> gate.command(GateCommand.OPEN));
+
+        gate.start();
+        assertEquals(DeviceView.Status.ONLINE, gate.operationalStatus());
+        assertFalse(gate.isOpen());
+        gate.command(GateCommand.OPEN);
+        assertTrue(gate.isOpen());
+    }
+
+    @Test
     void lifecycleReportsFaultAndOfflineSnapshotsAndIsIdempotent() {
         List<DeviceView> reports = new ArrayList<>();
         SimulatedEntryTerminal terminal = new SimulatedEntryTerminal("entry-2", "gate-in", CLOCK, reports::add);
