@@ -1,0 +1,38 @@
+{
+  "schemeId": "FLEXIBLE-DEMO-V1",
+  "currency": "EUR",
+  "defaultOptionId": "H3",
+  "durationOptions": [
+    { "id": "SHORT_VISIT", "unit": "HOUR", "quantity": 1, "price": 5.00 },
+    { "id": "H3", "unit": "HOUR", "quantity": 3, "price": 9.00 },
+    { "id": "HALF_DAY", "unit": "DAY", "quantity": 0.5, "price": 16.00 },
+    { "id": "DAY_1", "unit": "DAY", "quantity": 1, "price": 22.00 },
+    { "id": "DAY_2", "unit": "DAY", "quantity": 2, "price": 40.00 },
+    { "id": "DAY_3", "unit": "DAY", "quantity": 3, "price": 55.00 },
+    { "id": "WEEK_1", "unit": "WEEK", "quantity": 1, "price": 85.00 }
+  ],
+  "billing": {
+    "startField": "parkingStartTime",
+    "endField": "leaveSpaceTime",
+    "baseCharge": "SELECTED_PACKAGE_PRICE",
+    "overtime": { "unit": "STARTED_HOUR", "feePerUnit": 3.00 },
+    "discountAppliesTo": "BASE_CHARGE_ONLY",
+    "discountCombination": "HIGHEST_ELIGIBLE_ONLY",
+    "roundingMode": "HALF_UP",
+    "decimalPlaces": 2
+  },
+  "discounts": [
+    { "userType": "SUBSCRIBER", "discountPercent": 20 },
+    { "userType": "AIRPORT_EMPLOYEE", "discountPercent": 50 },
+    { "userType": "AIRLINE_STAFF", "discountPercent": 50 }
+  ],
+  "subscriptions": [
+    {
+      "id": "TRANSPORT_MONTHLY",
+      "userType": "PROFESSIONAL_TRANSPORT",
+      "period": "CALENDAR_MONTH",
+      "price": 150.00,
+      "coveredVisitRule": "NO_VISIT_CHARGE_WHEN_ENTRY_AND_EXIT_WITHIN_ACTIVE_PERIOD"
+    }
+  ]
+}

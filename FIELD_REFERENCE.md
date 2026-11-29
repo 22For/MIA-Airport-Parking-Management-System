@@ -2,6 +2,17 @@
 
 All references are non-null unless annotated `@Nullable`. Blank required strings and null list elements are rejected. Records are immutable snapshots. Conditional lifecycle rules are Core responsibilities, not automatic record validation.
 
+Approved Gate-query addition: `ParkingService.getGateIds()` returns `List<String>`.
+Configured Core preserves all Gate IDs and their order from the airport configuration, including
+when a zone or airport has no bays. The returned list is immutable. Legacy implementations inherit
+an empty list. Devices bind a gate-related `locationId` to one of these IDs; direction/role is not
+inferred from an ID's spelling. Entry/exit roles still require a separate agreed binding design.
+
+Persistence is owned by Core (`mia.parking.core.persistence`); its storage records are not new
+GUI/device DTOs. A resumed service preserves the existing shared models, session IDs, timestamps,
+state versions and pricing selection. `getDevices()` starts empty after recovery, until devices
+report fresh status. See `docs/CORE_PERSISTENCE.md` for initialization and transaction behavior.
+
 | Field | Java type | Nullable | Contract |
 |---|---|---|---|
 | `Vehicle.plateNumber` | `String` | No | Canonical uppercase, whitespace removed by Core |
@@ -29,6 +40,8 @@ All references are non-null unless annotated `@Nullable`. Blank required strings
 | `ParkingSession.hall` | `Hall` | No | Requested hall |
 | `ParkingSession.airline` | `String` | No | Airline supplied at entry |
 | `ParkingSession.plannedDuration` | `Duration` | No | Positive resolved duration; never null |
+| `ParkingSession.pricingSchemeId` | `String` | Yes | Required with selectedTariffOptionId in pricing-enabled Core; null only for older unpriced fixtures |
+| `ParkingSession.selectedTariffOptionId` | `String` | Yes | Package fixed at entry; preserved through all state transitions |
 | `ParkingSession.chargingRequired` | `boolean` | No | Entry requirement |
 | `ParkingSession.accessibilityRequired` | `boolean` | No | Entry requirement |
 | `ParkingSession.spaceId` | `String` | No | Assigned bay |
@@ -52,7 +65,8 @@ All references are non-null unless annotated `@Nullable`. Blank required strings
 | `EntryRequest.flightNumber` | `String` | No | Required flight |
 | `EntryRequest.hall` | `Hall` | No | Required hall |
 | `EntryRequest.airline` | `String` | No | Required airline |
-| `EntryRequest.requestedDuration` | `Duration` | Yes | Null means Core configured default; otherwise positive |
+| `EntryRequest.requestedDuration` | `Duration` | Yes | Legacy input; when pricing is connected it must match exactly one option, or agree with an explicit option ID |
+| `EntryRequest.selectedTariffOptionId` | `String` | Yes | Configured package ID; null with null duration means default; unknown/conflicting selection fails before allocation |
 | `EntryRequest.membershipNumber` | `String` | Yes | Optional; Core validates eligibility |
 | `EntryRequest.chargingRequired` | `boolean` | No | Only matching spaces |
 | `EntryRequest.accessibilityRequired` | `boolean` | No | Only matching spaces |
@@ -60,7 +74,14 @@ All references are non-null unless annotated `@Nullable`. Blank required strings
 | `EntryResult.spaceId` | `String` | No | Allocated bay |
 | `EntryResult.directions` | `String` | No | Human-readable route |
 | `EntryResult.arrivalDeadline` | `Instant` | No | Reach bay by this instant |
-| `EntryResult.resolvedDuration` | `Duration` | No | Core default or requested duration |
+| `EntryResult.resolvedDuration` | `Duration` | No | Selected/default package duration when pricing is connected; legacy Core resolves the duration policy |
+| `PricingCatalogView.schemeId` | `String` | No | Loaded scheme/version label |
+| `PricingCatalogView.currency` | `Currency` | No | Currency for all package prices |
+| `PricingCatalogView.defaultOptionId` | `String` | No | ID of one listed option |
+| `PricingCatalogView.options` | `List<TariffOptionView>` | No | Immutable options in configuration order, unique IDs |
+| `TariffOptionView.id` | `String` | No | ID submitted at entry |
+| `TariffOptionView.duration` | `Duration` | No | Positive included elapsed duration |
+| `TariffOptionView.price` | `BigDecimal` | No | Nonnegative undiscounted base package price |
 | `SpaceView.spaceId` | `String` | No | Bay label |
 | `SpaceView.hall` | `Hall` | No | Hall |
 | `SpaceView.zone` | `String` | No | Zone |
@@ -80,7 +101,7 @@ All references are non-null unless annotated `@Nullable`. Blank required strings
 | `SessionView.leaveSpaceTime` | `Instant` | Yes | Confirmed departure |
 | `SessionView.exitDeadline` | `Instant` | Yes | Exit deadline |
 | `SessionView.exitTime` | `Instant` | Yes | Exit |
-| `SessionView.amountDue` | `BigDecimal` | No | Nonnegative current balance |
+| `SessionView.amountDue` | `BigDecimal` | No | Current visitor quote when pricing is connected; zero before confirmed parking; frozen at departure; payment remains pending |
 | `SessionView.currency` | `Currency` | No | Balance currency |
 | `DashboardView.generatedAt` | `Instant` | No | Snapshot time |
 | `DashboardView.spaces` | `List<SpaceView>` | No | Immutable complete space list |

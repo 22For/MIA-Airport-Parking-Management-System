@@ -8,13 +8,18 @@ import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.core.JsonParser;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.nio.file.Files;
 import java.util.*;
 import mia.parking.domain.*;
 
 /** Validated static catalog. Distances in metres belong to the group, states to individual bays. */
 public final class AirportLayout {
-    public record Config(List<String> halls, List<String> gates, List<Zone> zones) {}
-    public record Zone(String zoneId, int floor, List<Group> groups) {}
+    public record Config(List<String> halls, List<String> gates, List<Zone> zones) {
+        public Config { halls = List.copyOf(halls); gates = List.copyOf(gates); zones = List.copyOf(zones); }
+    }
+    public record Zone(String zoneId, int floor, List<Group> groups) {
+        public Zone { groups = List.copyOf(groups); }
+    }
     public record Group(String groupId, int numberOfSpaces, boolean chargingAvailable,
                         boolean accessible, Map<String,Integer> distancesToHalls,
                         Map<String,Integer> distancesToGates) {
@@ -28,8 +33,14 @@ public final class AirportLayout {
     private final List<Hall> halls;
     private final List<mia.parking.dto.ZoneView> zoneViews;
     private final List<Bay> bays;
+    private final Config config;
 
     public static AirportLayout load(Path path) throws IOException {
+        return fromJson(Files.readString(path));
+    }
+
+    /** Rebuild the validated catalog from the deployment snapshot, without the original file. */
+    public static AirportLayout fromJson(String json) throws IOException {
         ObjectMapper mapper = new ObjectMapper()
             .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES,
@@ -37,10 +48,11 @@ public final class AirportLayout {
                     DeserializationFeature.FAIL_ON_NULL_CREATOR_PROPERTIES,
                     DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT);
-        return new AirportLayout(mapper.readValue(path.toFile(), Config.class));
+        return new AirportLayout(mapper.readValue(json, Config.class));
     }
 
     private AirportLayout(Config config) {
+        this.config = Objects.requireNonNull(config);
         Set<String> hallIds = ids(config.halls(), "hall");
         Set<String> gateIds = ids(config.gates(), "gate");
         halls = config.halls().stream().map(Hall::new).toList();
@@ -89,6 +101,11 @@ public final class AirportLayout {
     }
 
     public List<Hall> halls() { return halls; }
+    public List<String> gates() { return config.gates(); }
     public List<mia.parking.dto.ZoneView> zones() { return zoneViews; }
     public List<Bay> bays() { return bays; }
+    public String toJson() {
+        try { return new ObjectMapper().writeValueAsString(config); }
+        catch (com.fasterxml.jackson.core.JsonProcessingException ex) { throw new IllegalStateException(ex); }
+    }
 }

@@ -4,14 +4,292 @@
 - Team member 2 / Devices: Zhuoyan Zhu (2026248025)
 - Team member 3 / GUI: Meizhu Pan (2026248067)
 
+## Configuration, first installation and restart recovery
+
+Core now supports an explicit first installation into MySQL and later recovery from committed data.
+See [the setup and classroom demonstration guide](docs/CORE_PERSISTENCE.md) for JDBC environment
+variables, the database format and the `RecoveryDemo` commands. Existing constructors and the
+three earlier demos remain isolated in-memory examples; use `EntryParkingService.initialize(...)`
+once and `EntryParkingService.recover(...)` on subsequent application starts for durable state.
+
+`ParkingService.getGateIds()` is the approved additive shared-interface change. Configured Core
+returns immutable Gate IDs in configuration order; legacy services default to an empty list.
+No shared record or device-event signature changes are introduced by the recovery milestone.
+The Gate IDs are location bindings, not an inferred entrance/exit direction.
+
+`files/config/airport-multi-zone.json` demonstrates the same schema with 3 halls, 4 gates,
+4 zones (one empty), and 1000 bays across 3 groups. To run the existing A/B comparison with it,
+set the sole `DeviceSimulationDemo` argument to `files/config/airport-multi-zone.json`.
+The small airport sample and editable seven-bay classroom configuration remain separate.
+This verifies generation and a sample journey at that size, not 1000 simultaneous vehicles.
+
 ## Run the entry milestone
 
 Open pom.xml as a Maven project in IntelliJ, select JDK 25, and reload Maven dependencies.
 Run mia.parking.core.EntryDemo with the repository root as its working directory.
-It reads files/config/airport-config.json, reserves one space and prints the six resulting states.
-To try a different airport, pass its JSON path as the first program argument.
+It reads files/config/airport-config.json and files/config/pricing-standard.json, prints the reserved space,
+simulates arrival and departure, and shows the session quote. To try a different airport, pass its JSON path
+as the first program argument. Pass a different pricing JSON path as the second argument.
 The loader uses Jackson. Run Maven Lifecycle → test in IntelliJ, or run mvn test from the root
 (PowerShell compile.ps1 also uses Maven on PATH). The release target is Java 25.
+
+## Run the A/B device integration
+
+Run `mia.parking.demo.DeviceSimulationDemo` with the repository root as its working directory.
+Leave IntelliJ **Program arguments empty** to run both pricing examples in order: Standard,
+then Flexible, using `files/config/airport-config.json`. Each run starts with a fresh Core,
+clock and set of devices, so both configurations replay the same parking journey independently.
+The console separates the runs with headings, numbered steps and blank lines; aligned state
+tables and a final price comparison keep the amounts easy to read. Times appear as `3 h 1 min`
+instead of the ISO duration `PT3H1M`. Each charge section shows the package and overtime formula
+using the loaded JSON values; the displayed total comes from Core.
+
+The first optional argument is an airport file; supplying only that argument still compares
+both bundled tariffs. A second argument selects **one** pricing file. For Flexible only,
+set IntelliJ Program arguments to:
+
+```text
+files/config/airport-config.json files/config/pricing-flexible.json
+```
+
+This composition root connects Member A's pricing-enabled `EntryParkingService` to Member B's
+`DeviceSimulation` and `SimulatedSpaceSensor`. B's original device implementation is retained
+from commit `68e4f6d`. Existing `EntryDemo` and `PricingDemo` remain available. No shared domain,
+DTO, service or device interface changes are needed for this wiring.
+
+For each pricing configuration the demo performs these steps:
+
+1. Create one Core instance and one injected clock, then query Core's generated space IDs.
+2. Create a sensor per bay, using `sensor-<spaceId>` as its unique device ID and the exact
+   `spaceId` as its location. Give every sensor the same Core status reporter and clock.
+3. Register event subscriptions through `DeviceSimulation`, start the devices, and verify that
+   Core received all ONLINE status reports with the correct device type and location binding.
+4. Submit a complete visitor `EntryRequest` to Core. Use its returned session/space IDs to select
+   the sensor. Call B's `simulatePresence(sessionId, true)` after 5 minutes of simulated travel.
+5. Advance simulated time by 3 h 1 min, then call `simulatePresence(sessionId, false)`. Verify
+   OCCUPIED/PARKED becomes FREE/AWAITING_EXIT and print the actual quote.
+6. Advance another 20 minutes and verify the parking charge is unchanged. Close the simulation,
+   release its subscriptions, and verify that all devices reported OFFLINE.
+
+The driver advances the shared clock immediately; no real waiting is required. This is a
+deterministic demonstration, not the future general-purpose accelerated-time scheduler.
+The bay/device count follows the airport configuration: the committed sample has six bays;
+an editable seven-bay classroom layout works without code changes.
+
+For the bundled Standard prices, the parking journey table is:
+
+```text
+  Stage          Bay         Session             Amount due
+  Assigned       RESERVED    ASSIGNED               EUR 0.00
+  B: arrived     OCCUPIED    PARKED                 EUR 7.00
+  B: left bay    FREE        AWAITING_EXIT         EUR 15.00
+```
+
+With Flexible, the arrival quote is EUR 9.00 and the departure/frozen quote is EUR 12.00.
+The default run ends with this comparison of actual Core quotes:
+
+```text
+  PRICE COMPARISON | Same parking: 3 h 1 min
+
+  Pricing file               Package          Amount due
+  pricing-standard.json      H2                EUR 15.00
+  pricing-flexible.json      H3                EUR 12.00
+```
+
+Standard: EUR 7.00 for 2 hours, plus two started overtime hours at EUR 4.00.
+Flexible: EUR 9.00 for 3 hours, plus one started overtime hour at EUR 3.00.
+Another 20 minutes after leaving the bay does not increase either quote. `AWAITING_EXIT`
+means physical exit is still unconfirmed; the printed amounts are fees due, not payments.
+Only after status and lifecycle checks succeed does the program print
+`PASS: A/B sensor wiring and parking lifecycle verified.` A failed check exits with an error.
+
+`CoreEventRouter` is a demo adapter. It forwards only SPACE_ARRIVED and SPACE_LEFT to Core,
+retains other event types in an inspectable deferred list, and records Core rejections.
+The driver checks for rejections after delivery because B's device layer isolates callback
+exceptions; successful return from `simulatePresence` alone does not prove Core accepted an event.
+The main demo assembles bay sensors only. Integration tests also exercise entry/exit event
+deferral, fault delivery and gate shutdown/reconnection. A running device's `reportFault()`
+publishes a FAULT snapshot and a DEVICE_FAULT event. Core receives the status; the demo router
+retains the event as deferred. It does not automatically disable a bay. Entry detection,
+physical exit handling, gate authorization and fault business actions remain separate milestones.
+
+Stopping a simulated gate closes it before its OFFLINE report. Restarting it keeps it closed
+until a new OPEN command is accepted; an offline gate rejects commands. Opening and stopping
+use the same lifecycle lock. Device startup rollback attempts to stop every device that
+started successfully, preserving the original failure and any cleanup failures.
+
+The suite contains 102 cases: 73 Core/pricing, 2 layout, 11 device, 6 A/B integration
+and 10 real-MySQL cases. It covers both tariffs, a changed airport layout, startup/shutdown
+reports, unhandled events, rejected wrong-bay events, gate closure across shutdown/restart,
+fault delivery, listener/reporter failures and startup rollback.
+All 102 run when `MIA_TEST_DB_URL` is configured. MySQL cases are explicitly skipped without that variable;
+a passing default test run alone does not establish database compatibility. See the guide.
+C can next consume the same live Core instance through `ParkingService`, `getDevices()` and
+dashboard subscriptions. Device-status changes currently require `getDevices()` refresh;
+they do not publish a separate GUI notification. Swing integration is not part of this demo.
+
+## Pricing configuration and visitor billing
+
+Run `mia.parking.core.pricing.PricingConfigDemo` in IntelliJ with the repository root as its
+working directory. No arguments loads and lists both `files/config/pricing-standard.json`
+and `files/config/pricing-flexible.json`. To validate your own file, pass its path as a program
+argument; quote a path containing spaces. Multiple arguments validate multiple files with the
+same compiled program. Run Maven `test` for automated validation, including an independently
+constructed configuration with new IDs and a fractional duration.
+
+`PricingConfigDemo` only lists and validates data. Run `mia.parking.core.PricingDemo` to exercise
+the same 3 h 1 min visitor stay with both files through Core entry, arrival and departure events.
+No arguments compares both examples; one or more pricing paths run the same journey using those
+files. It also shows that another 20 minutes after leaving the bay does not change the parking fee.
+
+Expected output for the bundled pricing examples (bay count follows your airport file):
+
+```text
+STANDARD-DEMO-V1: default=H2, bays=7, parked=PT3H1M, due=15.00 EUR, after exit travel=15.00, status=AWAITING_EXIT
+FLEXIBLE-DEMO-V1: default=H3, bays=7, parked=PT3H1M, due=12.00 EUR, after exit travel=12.00, status=AWAITING_EXIT
+```
+
+`EntryDemo` and `PricingDemo` use the constructor accepting `PricingConfig`, enabling actual
+visitor quotes in `SessionView.amountDue`. The older duration/currency constructors are retained
+for existing integration fixtures; they have no pricing catalog and keep their zero placeholders.
+Use the configured constructor for the application. Payment, physical exit confirmation, member
+eligibility/discount application and monthly entitlements remain pending. JDBC restart recovery
+is available through the separate persistent bootstrap; off-server backup/restore and database-loss
+recovery remain future work.
+
+Both example files use exactly the same structure. Standard has six duration options and a
+default of H2 (2 hours, EUR 7.00), with EUR 4.00 per started overtime hour. Flexible has seven
+options and a default of H3 (3 hours, EUR 9.00), with EUR 3.00 per started overtime hour.
+Flexible also demonstrates `DAY` and `WEEK` units and a half-day expressed as `0.5 DAY`.
+All package prices are team-designed demonstration data, not official airport prices.
+
+### Create a configuration
+
+Copy either example to an external JSON file, change its `schemeId`, and edit its arrays and
+prices. Do not rename the JSON keys. Add or remove duration options freely, with unique IDs;
+update `defaultOptionId` to one of them. Java has no hardcoded list of package IDs, prices, or
+package counts. Keep the default duration below 24 hours, as required by the project brief.
+
+All keys shown in the examples are required, including `discounts` and `subscriptions`
+(these two arrays may be empty). No field may be null. Unknown keys, duplicate JSON keys,
+trailing JSON documents, and unsupported rule values are rejected rather than ignored.
+Names are case-sensitive. IDs must be nonblank strings without surrounding whitespace.
+
+| Field | Meaning and accepted values |
+| --- | --- |
+| `schemeId` | Identifies this configuration/version; use a new value when revising a scheme. |
+| `currency` | ISO 4217 code supported by Java, e.g. `EUR`, `USD`, `JPY`; currencies without fraction digits are rejected. |
+| `defaultOptionId` | Exact ID of an option in `durationOptions`, with a duration below 24 hours. |
+| `durationOptions[].id` | Unique package ID within this file; IDs are not inferred from duration. |
+| `durationOptions[].unit` | `HOUR`, `DAY`, or `WEEK`. A day means 24 elapsed hours and a week 7 elapsed days. |
+| `durationOptions[].quantity` | Positive JSON number, including fractions, that resolves to a whole number of seconds within Java's signed `long` range. |
+| `durationOptions[].price` | Nonnegative package price as a JSON number, not a quoted string. |
+| `billing.startField` / `endField` | Currently `parkingStartTime` / `leaveSpaceTime`: entrance-to-bay and bay-to-exit travel are excluded. |
+| `billing.baseCharge` | Currently `SELECTED_PACKAGE_PRICE`: the selected package is charged once parking is confirmed, even for a shorter or zero-duration stay. Unconfirmed/cancelled visits have no parking charge. |
+| `billing.overtime.unit` | Currently `STARTED_HOUR`: a positive fraction of an overtime hour counts as a full hour. |
+| `billing.overtime.feePerUnit` | Nonnegative overtime price in the configured currency. |
+| `billing.discountAppliesTo` | Currently `BASE_CHARGE_ONLY`; this is a demo policy pending the official-rule reconciliation below. |
+| `billing.discountCombination` | Currently `HIGHEST_ELIGIBLE_ONLY`, not a sum of discounts. Eligibility is not implemented in this milestone. |
+| `billing.roundingMode` | Java rounding mode: `UP`, `DOWN`, `CEILING`, `FLOOR`, `HALF_UP`, `HALF_DOWN`, or `HALF_EVEN`. |
+| `billing.decimalPlaces` | Integer equal to the currency's fraction digits (`2` for EUR, `0` for JPY). Prices must be exactly representable at this precision. |
+| `discounts[].userType` | `SUBSCRIBER`, `AIRPORT_EMPLOYEE`, or `AIRLINE_STAFF`; no repeated category. |
+| `discounts[].discountPercent` | JSON number in [0, 100]. `20` means a 20% reduction, not 20% of the price remaining. |
+| `subscriptions[].id` | Unique subscription ID within this array. Subscriptions are separate from visit-duration packages. |
+| `subscriptions[].userType` / `period` | Currently `PROFESSIONAL_TRANSPORT` / `CALENDAR_MONTH`. |
+| `subscriptions[].price` | Nonnegative monthly subscription price. This does not represent a per-visit charge. |
+| `subscriptions[].coveredVisitRule` | Currently `NO_VISIT_CHARGE_WHEN_ENTRY_AND_EXIT_WITHIN_ACTIVE_PERIOD`; loading this declaration does not activate or verify a subscription. |
+
+All monetary numbers are read as `BigDecimal`; invalid extra fractional cents are rejected,
+not silently rounded. `roundingMode` describes calculated totals, not corrections to
+mistyped input prices. Configuration objects and returned lists are immutable; editing a file
+does not change a previously loaded instance. Reload explicitly to use new settings.
+
+`PricingConfig.load(Path)` reports unreadable files and malformed JSON as `IOException`.
+Field validation uses `IllegalArgumentException` with the source filename and a location
+such as `$.durationOptions[0].price`. Correct the reported field and rerun. A valid schema is
+not proof that every policy matches the official project requirements.
+
+### Official requirements pending the next pricing milestone
+
+The official project description (Parking rates, pages 2-3) requires hourly rates below
+24 hours, daily rates for 1-3 days, a weekly flat rate, and combinations beyond one week
+(for example two weeks plus two days). It specifies a 20% subscriber reduction, a 50% airport
+employee reduction for stays **strictly below** 24 hours, and a 50% airline-staff reduction
+regardless of duration. Professional transport has a monthly flat plan, with each stay at most
+24 hours. The brief describes reductions from the full rate; the current `BASE_CHARGE_ONLY`
+declaration needs an agreed interpretation when separating parking fees and penalties.
+
+The preserved `STANDARD-DEMO-V1` contains demonstration discounts of 10%/20%/20%, not the
+official percentages. Flexible uses 20%/50%/50%, but **neither current file expresses the
+employee duration condition, the transport visit limit, or week/day composition**. Therefore
+neither is claimed to be a complete official tariff. Changing only the percentages is not
+enough. Do not silently treat the current monthly rule as permission for an unlimited stay.
+
+Proposed next schema changes for team review: a versioned format with a conditional discount
+duration bound, a transport maximum visit duration, and an explicit week/day/hour combination
+rule. Define how partial remaining days/hours, the selected package, overtime charges and
+security penalties interact before implementation. The brief also requires overtime/security
+alerts and penalties; the demo started-hour surcharge alone does not satisfy those features.
+
+The classroom summary mixes quoted remarks with suggested class names, sample prices and
+alternative designs. Its configurable-file and README guidance informs this milestone;
+its sample code is not treated as an instruction to rename shared models or replace `Instant`.
+
+### Shared pricing contract and GUI integration
+
+The team leader approved the following additions before implementation. B and C should recompile
+against the updated records; old constructor call sites remain source-compatible. Device event
+interfaces and `SessionView` fields are unchanged. See `FIELD_REFERENCE.md` for field contracts.
+
+1. `ParkingService.pricingCatalog()` returns `Optional<PricingCatalogView>`. A configured Core
+   returns scheme ID, currency, default option ID and an immutable list of `TariffOptionView`
+   (ID, duration, undiscounted package price). Empty means the service has no pricing connected;
+   C must not invent a fallback tariff. Existing mock implementations inherit an empty default.
+2. `EntryRequest` has a final nullable `selectedTariffOptionId` component. If both that ID and
+   `requestedDuration` are null, Core selects the configuration's default. Unknown IDs are rejected.
+   For old callers with only a requested duration, it must match exactly one package. If both
+   fields are present, they must agree. Invalid/ambiguous choices fail before reserving a bay.
+   C should send the ID and leave `requestedDuration` null; Core derives the resolved duration.
+3. `ParkingSession` records `pricingSchemeId` and `selectedTariffOptionId` through arrival and
+   departure. The service retains its immutable loaded tariff for its lifetime; there is no
+   in-place reload. Editing/reloading a file for another service does not reprice existing visits.
+   Older fixtures may have both IDs null; the pricing-enabled service always populates them.
+   Persistent bootstrap saves the complete validated tariff JSON with the deployment, so recovery
+   does not depend on the original file or just its scheme ID. Changing rules for new visits
+   within an existing deployment requires a future explicit version/migration workflow.
+4. `findSession()` and `dashboard()` return the quote in `SessionView.amountDue` and `currency`.
+   Before arrival it is zero. While parked, it uses the injected clock. After departure it stops
+   at `leaveSpaceTime`, including during `AWAITING_EXIT`. Delayed sensor delivery uses the observed
+   time, not processing time. Each dashboard snapshot uses one clock reading for all its quotes.
+
+For C, after constructing the shared service as in `EntryDemo`:
+
+```java
+PricingCatalogView catalog = service.pricingCatalog().orElseThrow();
+// Populate the selector with catalog.options(); initially select catalog.defaultOptionId().
+String selectedId = catalog.defaultOptionId(); // Replace with the user's selected option ID.
+EntryRequest request = new EntryRequest(UUID.randomUUID(), vehicle, flightNumber, hall, airline,
+        null, null, chargingRequired, accessibilityRequired, selectedId);
+EntryResult entry = service.enter(request);
+SessionView view = service.findSession(entry.sessionId()).orElseThrow();
+```
+
+State-change callbacks include the current quote. A parked quote also grows with time, so C
+should periodically query a fresh snapshot for a live display; there is no dedicated pricing
+timer/callback in Core. Marshal rendering onto Swing's event thread as with other snapshots.
+
+The visitor formula is `selected package price + started overtime hours * feePerUnit`, where
+overtime is actual occupancy beyond that package's duration. The implementation uses `BigDecimal`
+for money and preserves nanoseconds when rounding elapsed overtime upward. Integration tests cover
+exact package duration, one nanosecond over, exactly one extra hour, the next nanosecond, the
+EUR 15.00 versus EUR 12.00 comparison, delayed departure events, request replay, invalid/ambiguous
+selection, file changes and travel time exclusion. Actual payment is not performed by a quote.
+
+Member pricing requires a trusted eligibility source: the current `RegisteredUser` and
+`MembershipService` do not carry user category or subscription validity dates. Pricing-enabled
+entry explicitly rejects membership submissions for now, before any bay is reserved, instead of
+silently charging the visitor rate or assuming a staff discount. Discount and monthly rules are
+loaded/validated only. Extend the agreed membership contract and the schema before enabling them.
 
 ## Airport layout and team integration
 
@@ -24,7 +302,8 @@ Add a hall by adding its ID to halls and its distance to every group. Increase o
 and rerun to see seven bays. In this first layout format a zone has one floor and group capabilities
 apply to every generated bay. Group distances are shared; each bay has independent live state.
 
-GUI: construct EntryParkingService as shown in EntryDemo (type it as ParkingService).
+GUI: type the service as ParkingService. Use the EntryDemo constructor for an isolated preview,
+or initialize/recover one persistent Core as documented above and share it with the devices.
 Use halls() for the destination selector, dashboard().spaces() for the grid, groupId() to group cells,
 and enter(request) for assignment. SpaceView.hall() identifies the closest display hall;
 allocation considers all configured destinations. Hall is now an ID record: compare with equals.
@@ -33,10 +312,12 @@ Devices: use the returned spaceId and sessionId together when constructing futur
 Core first filters for enabled, free and matching capabilities, then chooses the shortest group-to-hall
 distance, breaking ties by space ID. Gate distances are loaded for later routing.
 Reservation, session creation and request deduplication share a single lock. A repeated request
-returns the original assignment. Default duration, arrival window, currency and clock are injected;
-the demo's 2 hours, 10 minutes and EUR are example values. A membership number requires a connected
-MembershipService. This milestone covers entry and dashboard inspection. Sensor processing, billing,
-database persistence and timeout enforcement described below belong to later milestones.
+returns the original assignment. Pricing-enabled Core gets default duration and currency from the
+external tariff; arrival window and clock are injected. The demo's 2 hours, 10 minutes and EUR are
+example values. Member entry remains unavailable in pricing-enabled Core until eligibility and
+discount rules are connected. B registers a SPACE_SENSOR at its space via reportDeviceStatus, then connects its listener with sensor.subscribe(service::onDeviceEvent). SPACE_ARRIVED requires the assigned session and bay IDs and an observation time from entry through the arrival deadline (inclusive), no later than the Core clock. Successful identical replays are ignored. The GUI receives a dashboard update after both records change. Other device events, member billing,
+and timeout enforcement described below belong to later milestones. Persistent Core commits
+the state transition and replay key in one MySQL transaction before updating its cache/callbacks.
 
 ## Ownership and integration
 
@@ -50,10 +331,10 @@ DeviceView includes deviceId, deviceType, locationId, operationalStatus, lastSel
 (null before testing) and lastErrorMessage (null when no error is reported).
 Core owns allocation, session transitions, in-memory state maps, registered-user lookup, default duration, pricing/payment policy and device-event handling. Devices owns simulations implementing device interfaces, emits immutable events, and subscribes the Core DeviceEventHandler adapter. GUI owns screens, consumes only view DTOs, calls ParkingService and marshals listener callbacks onto its UI thread (SwingUtilities.invokeLater for Swing). Shared domain/DTO/interface changes require all three members' agreement. Keep implementation packages separate: mia.parking.core, mia.parking.simulation, mia.parking.ui. Do not change interface signatures independently.
 
-All Java files begin with the team members' names and student IDs. FIELD_REFERENCE.md is the field/nullability contract. Hall IDs come from the external layout. Currency, rounding, tariff, membership discounts, default visit duration, arrival grace and exit grace are configurable Core policies; no teacher-specific numeric values were supplied.
+All Java files begin with the team members' names and student IDs. FIELD_REFERENCE.md is the field/nullability contract. Hall IDs come from the external layout. Currency, rounding, tariff, membership discounts, default visit duration, arrival grace and exit grace are configurable Core policies. Package prices and grace periods are demonstration choices; official discount percentages and duration restrictions are recorded in the pricing section above.
 
 ## Core invariants
-Every accepted visit creates a ParkingSession, including occasional visitors. An occasional visitor has registeredUserId=null and no RegisteredUser is manufactured. Membership number may exist without a registered-user association. Reject invalid supplied membership according to the agreed policy; never silently register a visitor. Null requestedDuration resolves to a positive configured default in Core. Never derive billing time from entry or planned duration; bill confirmed parking occupancy according to the agreed tariff.
+Every accepted visit creates a ParkingSession, including occasional visitors. An occasional visitor has registeredUserId=null and no RegisteredUser is manufactured. Membership number may exist without a registered-user association. Reject invalid supplied membership according to the agreed policy; never silently register a visitor. If both tariff option ID and requested duration are absent, Core resolves the positive configured default. Never derive billing time from entry or planned duration; bill confirmed parking occupancy according to the agreed tariff.
 
 ParkingSpace is static configuration. ParkingSpaceState is an immutable snapshot of a mutable in-memory map exclusively owned by Core. FREE has no session, RESERVED/OCCUPIED require a session. Operational status is independent: disabling an occupied/reserved bay preserves its occupant/assignment and prevents future allocation. Match hall and all requested capabilities; choose deterministically among suitable ENABLED/FREE bays. No matching bay rejects entry without creating a partial session.
 
@@ -71,3 +352,5 @@ Use BigDecimal exclusively for money, compare with compareTo, and round explicit
 
 ## Integration acceptance checks
 Core member: race two entries for one bay (exactly one succeeds); replay requests/events; verify null duration default, occasional visitor, mismatch rejection, deadlines and all lifecycle transitions. Devices member: verify start/stop/subscription cleanup and event payloads without touching Core maps. GUI member: verify immutable DTO rendering, error presentation and UI-thread callbacks. Together verify disable-while-occupied, payment failure/retry, space release before airport exit, and timestamp ordering with a fixed Clock. Compilation checks signatures only, not these behavioral obligations.
+
+EntryDemo also sends SPACE_LEFT from the same registered sensor. Core releases that bay, preserves its operational status, and keeps the session active as AWAITING_EXIT. The observed departure time starts the exit grace period (constructor parameter; 15 minutes in the default demo). exitTime remains null until physical exit is implemented. Event replays cannot release a new reservation.

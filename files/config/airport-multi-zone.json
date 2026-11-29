@@ -1,0 +1,34 @@
+{
+  "halls": ["NORTH_TERMINAL", "SOUTH_TERMINAL", "CARGO"],
+  "gates": ["NORTH_IN", "SOUTH_IN", "NORTH_OUT", "SERVICE"],
+  "zones": [
+    {
+      "zoneId": "NORTH", "floor": 1,
+      "groups": [{
+        "groupId": "N-PUBLIC", "numberOfSpaces": 500,
+        "chargingAvailable": false, "accessible": true,
+        "distancesToHalls": {"NORTH_TERMINAL": 60, "SOUTH_TERMINAL": 400, "CARGO": 800},
+        "distancesToGates": {"NORTH_IN": 30, "SOUTH_IN": 400, "NORTH_OUT": 50, "SERVICE": 600}
+      }]
+    },
+    {
+      "zoneId": "SOUTH", "floor": -1,
+      "groups": [{
+        "groupId": "S-CHARGE", "numberOfSpaces": 300,
+        "chargingAvailable": true, "accessible": true,
+        "distancesToHalls": {"NORTH_TERMINAL": 350, "SOUTH_TERMINAL": 50, "CARGO": 600},
+        "distancesToGates": {"NORTH_IN": 300, "SOUTH_IN": 30, "NORTH_OUT": 350, "SERVICE": 500}
+      }]
+    },
+    {
+      "zoneId": "REMOTE", "floor": 0,
+      "groups": [{
+        "groupId": "R-LONG", "numberOfSpaces": 200,
+        "chargingAvailable": false, "accessible": false,
+        "distancesToHalls": {"NORTH_TERMINAL": 900, "SOUTH_TERMINAL": 800, "CARGO": 200},
+        "distancesToGates": {"NORTH_IN": 850, "SOUTH_IN": 750, "NORTH_OUT": 900, "SERVICE": 100}
+      }]
+    },
+    {"zoneId": "FUTURE_EXTENSION", "floor": 2, "groups": []}
+  ]
+}
