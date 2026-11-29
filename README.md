@@ -17,8 +17,16 @@ The loader uses Jackson. Run Maven Lifecycle → test in IntelliJ, or run mvn te
 ## Run the A/B device integration
 
 Run `mia.parking.demo.DeviceSimulationDemo` with the repository root as its working directory.
-No arguments loads `files/config/airport-config.json` and `files/config/pricing-standard.json`.
-The first optional argument is an airport file and the second is a pricing file. For Flexible,
+Leave IntelliJ **Program arguments empty** to run both pricing examples in order: Standard,
+then Flexible, using `files/config/airport-config.json`. Each run starts with a fresh Core,
+clock and set of devices, so both configurations replay the same parking journey independently.
+The console separates the runs with headings, numbered steps and blank lines; aligned state
+tables and a final price comparison keep the amounts easy to read. Times appear as `3 h 1 min`
+instead of the ISO duration `PT3H1M`. Each charge section shows the package and overtime formula
+using the loaded JSON values; the displayed total comes from Core.
+
+The first optional argument is an airport file; supplying only that argument still compares
+both bundled tariffs. A second argument selects **one** pricing file. For Flexible only,
 set IntelliJ Program arguments to:
 
 ```text
@@ -30,7 +38,7 @@ This composition root connects Member A's pricing-enabled `EntryParkingService` 
 from commit `68e4f6d`. Existing `EntryDemo` and `PricingDemo` remain available. No shared domain,
 DTO, service or device interface changes are needed for this wiring.
 
-The demo performs these steps:
+For each pricing configuration the demo performs these steps:
 
 1. Create one Core instance and one injected clock, then query Core's generated space IDs.
 2. Create a sensor per bay, using `sensor-<spaceId>` as its unique device ID and the exact
@@ -49,17 +57,30 @@ deterministic demonstration, not the future general-purpose accelerated-time sch
 The bay/device count follows the airport configuration: the committed sample has six bays;
 an editable seven-bay classroom layout works without code changes.
 
-For the bundled Standard prices, the main state lines are:
+For the bundled Standard prices, the parking journey table is:
 
 ```text
-Assigned: A-G01-001 RESERVED, session=ASSIGNED, due=0.00 EUR
-B sensor arrival: A-G01-001 OCCUPIED, session=PARKED, due=7.00 EUR
-B sensor departure (parked PT3H1M): A-G01-001 FREE, session=AWAITING_EXIT, due=15.00 EUR
-After 20 min exit travel: due=15.00 EUR, status=AWAITING_EXIT
-Events accepted by Core: 2; deferred (not handled): 0
+  Stage          Bay         Session             Amount due
+  Assigned       RESERVED    ASSIGNED               EUR 0.00
+  B: arrived     OCCUPIED    PARKED                 EUR 7.00
+  B: left bay    FREE        AWAITING_EXIT         EUR 15.00
 ```
 
 With Flexible, the arrival quote is EUR 9.00 and the departure/frozen quote is EUR 12.00.
+The default run ends with this comparison of actual Core quotes:
+
+```text
+  PRICE COMPARISON | Same parking: 3 h 1 min
+
+  Pricing file               Package          Amount due
+  pricing-standard.json      H2                EUR 15.00
+  pricing-flexible.json      H3                EUR 12.00
+```
+
+Standard: EUR 7.00 for 2 hours, plus two started overtime hours at EUR 4.00.
+Flexible: EUR 9.00 for 3 hours, plus one started overtime hour at EUR 3.00.
+Another 20 minutes after leaving the bay does not increase either quote. `AWAITING_EXIT`
+means physical exit is still unconfirmed; the printed amounts are fees due, not payments.
 Only after status and lifecycle checks succeed does the program print
 `PASS: A/B sensor wiring and parking lifecycle verified.` A failed check exits with an error.
 
