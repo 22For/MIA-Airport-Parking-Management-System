@@ -13,6 +13,7 @@ import mia.parking.device.DeviceEvent;
 import mia.parking.device.DeviceEventListener;
 import mia.parking.device.ParkingDevice;
 import mia.parking.device.DeviceStatusReporter;
+import mia.parking.domain.DeviceEventType;
 import mia.parking.dto.DeviceView;
 import mia.parking.service.Subscription;
 
@@ -79,10 +80,14 @@ public abstract class SimulatedDevice implements ParkingDevice {
         synchronized (this) {
             if (!running) return;
             running = false;
+            resetOnStop();
             status = DeviceView.Status.OFFLINE;
         }
         reportStatus();
     }
+
+    /** Resets device-specific state under the lifecycle lock before the offline status is published. */
+    void resetOnStop() {}
 
     /** Marks a successful simulated self-test and publishes the refreshed snapshot. */
     public final void completeSelfTest() {
@@ -99,10 +104,12 @@ public abstract class SimulatedDevice implements ParkingDevice {
     public final void reportFault(String message) {
         String error = required(message, "message");
         synchronized (this) {
+            if (!running) throw new IllegalStateException("Device is not running: " + deviceId);
             status = DeviceView.Status.FAULT;
             lastErrorMessage = error;
         }
         reportStatus();
+        emit(DeviceEventType.DEVICE_FAULT, null, null, null, error);
     }
 
     protected final void emit(mia.parking.domain.DeviceEventType type, UUID sessionId,

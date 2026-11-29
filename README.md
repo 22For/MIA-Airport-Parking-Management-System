@@ -108,15 +108,21 @@ retains other event types in an inspectable deferred list, and records Core reje
 The driver checks for rejections after delivery because B's device layer isolates callback
 exceptions; successful return from `simulatePresence` alone does not prove Core accepted an event.
 The main demo assembles bay sensors only. Integration tests also exercise entry/exit event
-deferral and fault status reporting. Entry detection, physical exit handling, gate authorization
-and fault business actions remain separate milestones. `reportFault()` currently reports a
-FAULT device snapshot; it does not emit a DEVICE_FAULT event or automatically disable a bay.
+deferral, fault delivery and gate shutdown/reconnection. A running device's `reportFault()`
+publishes a FAULT snapshot and a DEVICE_FAULT event. Core receives the status; the demo router
+retains the event as deferred. It does not automatically disable a bay. Entry detection,
+physical exit handling, gate authorization and fault business actions remain separate milestones.
 
-The original 83 cases comprise 73 Core/pricing cases, B's 5 device cases,
-and 5 A/B integration cases. They cover both tariffs, a changed airport layout,
-startup/shutdown reports, unhandled events and a rejected wrong-bay event.
-The configuration/recovery milestone adds 2 layout cases and 10 real-MySQL cases: 95 total
-when `MIA_TEST_DB_URL` is configured. MySQL cases are explicitly skipped without that variable;
+Stopping a simulated gate closes it before its OFFLINE report. Restarting it keeps it closed
+until a new OPEN command is accepted; an offline gate rejects commands. Opening and stopping
+use the same lifecycle lock. Device startup rollback attempts to stop every device that
+started successfully, preserving the original failure and any cleanup failures.
+
+The suite contains 102 cases: 73 Core/pricing, 2 layout, 11 device, 6 A/B integration
+and 10 real-MySQL cases. It covers both tariffs, a changed airport layout, startup/shutdown
+reports, unhandled events, rejected wrong-bay events, gate closure across shutdown/restart,
+fault delivery, listener/reporter failures and startup rollback.
+All 102 run when `MIA_TEST_DB_URL` is configured. MySQL cases are explicitly skipped without that variable;
 a passing default test run alone does not establish database compatibility. See the guide.
 C can next consume the same live Core instance through `ParkingService`, `getDevices()` and
 dashboard subscriptions. Device-status changes currently require `getDevices()` refresh;

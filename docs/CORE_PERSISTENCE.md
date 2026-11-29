@@ -155,9 +155,9 @@ For database verification, create a separate test database and set `MIA_TEST_DB_
 and drop only those tables afterward; the test account needs CREATE, SELECT, INSERT, UPDATE,
 DELETE and DROP permissions in the dedicated test database.
 
-With the MySQL test environment configured, 95 cases pass: the previous 83, 2 configuration cases,
-and 10 MySQL cases. MySQL cases are explicitly skipped when `MIA_TEST_DB_URL` is absent.
-Verified on a separate local MySQL 8.4.13 instance, including:
+With the MySQL test environment configured, 102 cases pass: 73 Core/pricing, 2 configuration,
+11 device, 6 A/B integration and 10 MySQL cases. MySQL cases are explicitly skipped when
+`MIA_TEST_DB_URL` is absent. Database tests use a dedicated database on local MySQL 8.4.13, including:
 
 - Recovery of RESERVED, OCCUPIED/PARKED and FREE/AWAITING_EXIT states, original timestamps and prices.
 - Both EUR 15.00 and EUR 12.00 quotes after restart, and frozen departure quotes after bay reassignment.

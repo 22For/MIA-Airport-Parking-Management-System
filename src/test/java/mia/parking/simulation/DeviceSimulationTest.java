@@ -6,6 +6,7 @@ package mia.parking.simulation;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -15,13 +16,17 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
 import mia.parking.device.DeviceEvent;
+import mia.parking.device.DeviceEventListener;
+import mia.parking.device.ParkingDevice;
 import mia.parking.domain.DeviceEventType;
 import mia.parking.domain.GateCommand;
 import mia.parking.domain.Vehicle;
 import mia.parking.dto.DeviceView;
 import mia.parking.dto.EntryResult;
+import mia.parking.service.Subscription;
 
 class DeviceSimulationTest {
     private static final Instant NOW = Instant.parse("2026-11-26T12:00:00Z");
@@ -91,10 +96,32 @@ class DeviceSimulationTest {
     }
 
     @Test
+    void gateClosesWhenStoppedAndStaysClosedOnRestart() {
+        SimulatedGateDevice gate = new SimulatedGateDevice("gate-1", "north-gate", CLOCK, ignored -> {});
+        gate.start();
+        gate.command(GateCommand.OPEN);
+        assertTrue(gate.isOpen());
+
+        gate.stop();
+        assertEquals(DeviceView.Status.OFFLINE, gate.operationalStatus());
+        assertFalse(gate.isOpen());
+        assertThrows(IllegalStateException.class, () -> gate.command(GateCommand.OPEN));
+
+        gate.start();
+        assertEquals(DeviceView.Status.ONLINE, gate.operationalStatus());
+        assertFalse(gate.isOpen());
+        gate.command(GateCommand.OPEN);
+        assertTrue(gate.isOpen());
+    }
+
+    @Test
     void lifecycleReportsFaultAndOfflineSnapshotsAndIsIdempotent() {
         List<DeviceView> reports = new ArrayList<>();
         SimulatedEntryTerminal terminal = new SimulatedEntryTerminal("entry-2", "gate-in", CLOCK, reports::add);
+        List<DeviceEvent> events = new ArrayList<>();
+        terminal.subscribe(events::add);
 
+        assertThrows(IllegalStateException.class, () -> terminal.reportFault("Paper feed blocked"));
         terminal.start();
         terminal.start();
         terminal.reportFault("Paper feed blocked");
@@ -105,8 +132,120 @@ class DeviceSimulationTest {
         assertEquals(DeviceView.Status.ONLINE, reports.get(0).operationalStatus());
         assertEquals(DeviceView.Status.FAULT, reports.get(1).operationalStatus());
         assertEquals("Paper feed blocked", reports.get(1).lastErrorMessage());
+        assertEquals(1, events.size());
+        assertEquals(DeviceEventType.DEVICE_FAULT, events.get(0).type());
+        assertEquals("entry-2", events.get(0).deviceId());
+        assertEquals("Paper feed blocked", events.get(0).detail());
+        assertEquals(NOW, events.get(0).occurredAt());
         assertEquals(DeviceView.Status.OFFLINE, reports.get(2).operationalStatus());
         assertThrows(IllegalStateException.class, terminal::completeSelfTest);
+    }
+
+    @Test
+    void listenerFailureDoesNotPreventDeliveryToLaterListeners() {
+        List<DeviceEvent> firstListenerEvents = new ArrayList<>();
+        List<DeviceEvent> laterListenerEvents = new ArrayList<>();
+        SimulatedExitSensor exit = new SimulatedExitSensor("exit-1", "gate-out", CLOCK, ignored -> {});
+        exit.subscribe(event -> {
+            firstListenerEvents.add(event);
+            throw new IllegalStateException("Listener failed");
+        });
+        exit.subscribe(laterListenerEvents::add);
+        exit.start();
+
+        UUID sessionId = UUID.randomUUID();
+        exit.simulateExit(sessionId);
+
+        assertEquals(1, laterListenerEvents.size());
+        assertEquals(sessionId, laterListenerEvents.getFirst().sessionId());
+        assertEquals(firstListenerEvents, laterListenerEvents);
+    }
+
+    @Test
+    void reporterFailureDoesNotInterruptLifecycleOrFaultEventDelivery() {
+        List<DeviceView.Status> attemptedReports = new ArrayList<>();
+        List<DeviceEvent> events = new ArrayList<>();
+        SimulatedEntryTerminal terminal = new SimulatedEntryTerminal("entry-1", "gate-in", CLOCK, snapshot -> {
+            attemptedReports.add(snapshot.operationalStatus());
+            throw new IllegalStateException("Status reporter failed");
+        });
+        terminal.subscribe(events::add);
+
+        terminal.start();
+        assertEquals(DeviceView.Status.ONLINE, terminal.operationalStatus());
+        terminal.reportFault("Terminal disconnected");
+        assertEquals(DeviceView.Status.FAULT, terminal.operationalStatus());
+        terminal.completeSelfTest();
+        assertEquals(DeviceView.Status.ONLINE, terminal.operationalStatus());
+        terminal.stop();
+        assertEquals(DeviceView.Status.OFFLINE, terminal.operationalStatus());
+
+        assertEquals(List.of(DeviceView.Status.ONLINE, DeviceView.Status.FAULT,
+                DeviceView.Status.ONLINE, DeviceView.Status.OFFLINE), attemptedReports);
+        assertEquals(1, events.size());
+        assertEquals(DeviceEventType.DEVICE_FAULT, events.getFirst().type());
+        assertEquals("Terminal disconnected", events.getFirst().detail());
+    }
+
+    @Test
+    void managerRollsBackStartedDevicesAndCanRetryAfterStartFailure() {
+        SimulatedEntryTerminal first = new SimulatedEntryTerminal("entry-1", "gate-in", CLOCK, ignored -> {});
+        SimulatedExitSensor last = new SimulatedExitSensor("exit-1", "gate-out", CLOCK, ignored -> {});
+        AtomicBoolean failOnStart = new AtomicBoolean(true);
+        RuntimeException startupFailure = new IllegalStateException("Start failed");
+        try (DeviceSimulation simulation = new DeviceSimulation(ignored -> {})) {
+            simulation.register(first);
+            simulation.register(new LifecycleDevice("failing-device", () -> {
+                if (failOnStart.getAndSet(false)) throw startupFailure;
+            }, () -> {}));
+            simulation.register(last);
+
+            assertSame(startupFailure, assertThrows(IllegalStateException.class, simulation::startAll));
+            assertEquals(DeviceView.Status.OFFLINE, first.operationalStatus());
+            assertEquals(DeviceView.Status.UNKNOWN, last.operationalStatus());
+
+            simulation.startAll();
+            assertEquals(DeviceView.Status.ONLINE, first.operationalStatus());
+            assertEquals(DeviceView.Status.ONLINE, last.operationalStatus());
+        }
+    }
+
+    @Test
+    void managerContinuesRollbackWhenStoppingAStartedDeviceFails() {
+        RuntimeException startupFailure = new IllegalStateException("Start failed");
+        RuntimeException rollbackFailure = new IllegalStateException("Stop failed");
+        SimulatedExitSensor exit = new SimulatedExitSensor("exit-1", "gate-out", CLOCK, ignored -> {});
+        try (DeviceSimulation simulation = new DeviceSimulation(ignored -> {})) {
+            simulation.register(new LifecycleDevice("stop-fails", () -> {}, () -> { throw rollbackFailure; }));
+            simulation.register(exit);
+            simulation.register(new LifecycleDevice("start-fails", () -> { throw startupFailure; }, () -> {}));
+
+            assertSame(startupFailure, assertThrows(IllegalStateException.class, simulation::startAll));
+            assertEquals(List.of(rollbackFailure), List.of(startupFailure.getSuppressed()));
+            assertEquals(DeviceView.Status.OFFLINE, exit.operationalStatus());
+        }
+    }
+
+    @Test
+    void managerRejectsDuplicateDeviceIdWithoutSubscribingToTheDuplicate() {
+        List<DeviceEvent> events = new ArrayList<>();
+        SimulatedExitSensor original = new SimulatedExitSensor("exit-1", "gate-out", CLOCK, ignored -> {});
+        SimulatedExitSensor duplicate = new SimulatedExitSensor("exit-1", "other-gate", CLOCK, ignored -> {});
+        try (DeviceSimulation simulation = new DeviceSimulation(events::add)) {
+            simulation.register(original);
+            assertThrows(IllegalArgumentException.class, () -> simulation.register(duplicate));
+
+            simulation.startAll();
+            UUID originalSessionId = UUID.randomUUID();
+            original.simulateExit(originalSessionId);
+            assertEquals(DeviceView.Status.UNKNOWN, duplicate.operationalStatus());
+            duplicate.start();
+            duplicate.simulateExit(UUID.randomUUID());
+            duplicate.stop();
+
+            assertEquals(1, events.size());
+            assertEquals(originalSessionId, events.getFirst().sessionId());
+        }
     }
 
     @Test
@@ -121,9 +260,17 @@ class DeviceSimulationTest {
         simulation.close();
         simulation.close();
 
+        assertEquals(DeviceView.Status.OFFLINE, terminal.operationalStatus());
+        assertThrows(IllegalStateException.class, simulation::startAll);
+        assertThrows(IllegalStateException.class, () -> simulation.register(terminal));
         terminal.start();
         terminal.simulateVehicleDetected(new Vehicle("TEST789", "US"));
         assertEquals(1, events.size());
-        assertThrows(IllegalStateException.class, simulation::startAll);
+    }
+
+    private record LifecycleDevice(String deviceId, Runnable onStart, Runnable onStop) implements ParkingDevice {
+        @Override public Subscription subscribe(DeviceEventListener listener) { return () -> {}; }
+        @Override public void start() { onStart.run(); }
+        @Override public void stop() { onStop.run(); }
     }
 }

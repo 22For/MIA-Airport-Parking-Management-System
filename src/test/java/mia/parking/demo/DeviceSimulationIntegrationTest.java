@@ -80,9 +80,7 @@ class DeviceSimulationIntegrationTest {
             var status = core.getDevices().stream().filter(d -> d.deviceId().equals(entry.deviceId())).findFirst().orElseThrow();
             assertEquals(DeviceView.Status.FAULT, status.operationalStatus());
             assertEquals("Simulated camera fault", status.lastErrorMessage());
-            // The current reportFault() publishes status only. A future fault event follows the same deferred route.
-            router.onEvent(new DeviceEvent(UUID.randomUUID(), entry.deviceId(), DeviceEventType.DEVICE_FAULT,
-                    CLOCK.instant(), null, null, null, "Simulated camera fault"));
+            // B publishes the fault event itself; the router retains it without claiming Core handled it.
             router.verifyNoRejections();
             assertEquals(0, router.acceptedCount());
             assertEquals(List.of(DeviceEventType.ENTRY_DETECTED, DeviceEventType.EXIT_DETECTED, DeviceEventType.DEVICE_FAULT),
@@ -91,6 +89,33 @@ class DeviceSimulationIntegrationTest {
             assertTrue(core.dashboard().activeSessions().isEmpty());
         }
         assertTrue(core.getDevices().stream().allMatch(d -> d.operationalStatus() == DeviceView.Status.OFFLINE));
+    }
+
+    @Test void simulationShutdownAndReconnectKeepGateClosedAndUpdateCore() throws Exception {
+        var core = core();
+        var router = new CoreEventRouter(core);
+        var gate = new SimulatedGateDevice("gate-WEST", core.getGateIds().getFirst(), CLOCK, core);
+        try (var simulation = new DeviceSimulation(router)) {
+            simulation.register(gate);
+            simulation.startAll();
+            gate.command(GateCommand.OPEN);
+            assertTrue(gate.isOpen());
+            assertEquals(DeviceView.Status.ONLINE, core.getDevices().getFirst().operationalStatus());
+        }
+        assertFalse(gate.isOpen());
+        assertEquals(DeviceView.Status.OFFLINE, core.getDevices().getFirst().operationalStatus());
+        assertThrows(IllegalStateException.class, () -> gate.command(GateCommand.OPEN));
+
+        try (var restarted = new DeviceSimulation(router)) {
+            restarted.register(gate);
+            restarted.startAll();
+            assertFalse(gate.isOpen());
+            assertEquals(DeviceView.Status.ONLINE, core.getDevices().getFirst().operationalStatus());
+            gate.command(GateCommand.OPEN);
+            assertTrue(gate.isOpen());
+        }
+        assertFalse(gate.isOpen());
+        assertEquals(DeviceView.Status.OFFLINE, core.getDevices().getFirst().operationalStatus());
     }
 
     @Test void aCoreRejectionCannotLookLikeSuccessfulDeviceDelivery() throws Exception {
