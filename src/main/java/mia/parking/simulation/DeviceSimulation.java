@@ -4,7 +4,9 @@
  */
 package mia.parking.simulation;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import mia.parking.device.DeviceEventListener;
@@ -35,16 +37,23 @@ public final class DeviceSimulation implements AutoCloseable {
     public synchronized void startAll() {
         ensureOpen();
         if (running) return;
-        Map<String, RegisteredDevice> started = new LinkedHashMap<>();
+        List<ParkingDevice> started = new ArrayList<>();
         try {
-            for (Map.Entry<String, RegisteredDevice> entry : devices.entrySet()) {
-                entry.getValue().device().start();
-                started.put(entry.getKey(), entry.getValue());
+            for (RegisteredDevice registered : devices.values()) {
+                ParkingDevice device = registered.device();
+                device.start();
+                started.add(device);
             }
             running = true;
-        } catch (RuntimeException exception) {
-            started.values().forEach(registered -> registered.device().stop());
-            throw exception;
+        } catch (RuntimeException startupFailure) {
+            for (ParkingDevice device : started) {
+                try {
+                    device.stop();
+                } catch (RuntimeException rollbackFailure) {
+                    if (rollbackFailure != startupFailure) startupFailure.addSuppressed(rollbackFailure);
+                }
+            }
+            throw startupFailure;
         }
     }
 
