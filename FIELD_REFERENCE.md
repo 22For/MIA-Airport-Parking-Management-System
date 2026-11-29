@@ -101,16 +101,16 @@ report fresh status. See `docs/CORE_PERSISTENCE.md` for initialization and trans
 | `SessionView.leaveSpaceTime` | `Instant` | Yes | Confirmed departure |
 | `SessionView.exitDeadline` | `Instant` | Yes | Exit deadline |
 | `SessionView.exitTime` | `Instant` | Yes | Exit |
-| `SessionView.amountDue` | `BigDecimal` | No | Current visitor quote when pricing is connected; zero before confirmed parking; frozen at departure; payment remains pending |
+| `SessionView.amountDue` | `BigDecimal` | No | Unpaid balance: gross quote minus PAID amounts; zero before parking and after full settlement; gross parking fee freezes at bay departure |
 | `SessionView.currency` | `Currency` | No | Balance currency |
 | `DashboardView.generatedAt` | `Instant` | No | Snapshot time |
 | `DashboardView.spaces` | `List<SpaceView>` | No | Immutable complete space list |
 | `DashboardView.activeSessions` | `List<SessionView>` | No | Immutable nonterminal visit list |
 | `PaymentRequest.requestId` | `UUID` | No | Idempotency key |
 | `PaymentRequest.sessionId` | `UUID` | No | Visit to pay |
-| `PaymentRequest.amount` | `BigDecimal` | No | Exact quoted amount; Core rechecks |
+| `PaymentRequest.amount` | `BigDecimal` | No | Exact current unpaid balance after leaving the bay; Core rechecks |
 | `PaymentRequest.currency` | `Currency` | No | Must match quote |
-| `PaymentRequest.method` | `PaymentMethod` | No | Selected channel |
+| `PaymentRequest.method` | `PaymentMethod` | No | Current visitor simulator supports CARD; CASH and unverified MEMBERSHIP are rejected |
 | `PaymentResult.paymentId` | `UUID` | No | Payment ID |
 | `PaymentResult.status` | `PaymentStatus` | No | Outcome |
 | `PaymentResult.remainingDue` | `BigDecimal` | No | Balance after operation |

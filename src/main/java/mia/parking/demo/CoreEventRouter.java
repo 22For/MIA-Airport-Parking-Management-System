@@ -24,7 +24,7 @@ final class CoreEventRouter implements DeviceEventListener {
     @Override public void onEvent(DeviceEvent event) {
         Objects.requireNonNull(event, "event");
         switch (event.type()) {
-            case SPACE_ARRIVED, SPACE_LEFT -> {
+            case SPACE_ARRIVED, SPACE_LEFT, EXIT_DETECTED -> {
                 try {
                     core.onDeviceEvent(event);
                     accepted.incrementAndGet();

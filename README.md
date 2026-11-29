@@ -4,6 +4,20 @@
 - Team member 2 / Devices: Zhuoyan Zhu (2026248025)
 - Team member 3 / GUI: Meizhu Pan (2026248067)
 
+## Ordinary-visitor payment and physical exit
+
+Run `mia.parking.demo.PaymentExitDemo` with empty Program arguments and the repository root as
+the working directory. It runs both pricing files with B's bay sensors, exit sensor and gate.
+Seven numbered sections show parking, an unpaid opening rejection, a declined card, a successful
+retry, gate opening and physical crossing. The final comparison is EUR 15.00 / EUR 12.00 in
+simulated payments, zero unpaid balance, and `CLOSED` for both visits. The earlier A/B comparison
+remains available in `DeviceSimulationDemo`; it intentionally stops before payment/exit.
+
+This is a local CARD simulator: no bank connection, card details or real money movement.
+See [the payment/exit integration guide](docs/PAYMENT_EXIT.md) for C's approved API, explicit exit
+bindings, failure policies and separate-JVM MySQL demonstrations. The user's editable seven-bay
+layout and both original pricing files are preserved.
+
 ## Configuration, first installation and restart recovery
 
 Core now supports an explicit first installation into MySQL and later recovery from committed data.
@@ -103,26 +117,26 @@ means physical exit is still unconfirmed; the printed amounts are fees due, not 
 Only after status and lifecycle checks succeed does the program print
 `PASS: A/B sensor wiring and parking lifecycle verified.` A failed check exits with an error.
 
-`CoreEventRouter` is a demo adapter. It forwards only SPACE_ARRIVED and SPACE_LEFT to Core,
+`CoreEventRouter` is a demo adapter. It forwards SPACE_ARRIVED, SPACE_LEFT and EXIT_DETECTED to Core,
 retains other event types in an inspectable deferred list, and records Core rejections.
 The driver checks for rejections after delivery because B's device layer isolates callback
 exceptions; successful return from `simulatePresence` alone does not prove Core accepted an event.
-The main demo assembles bay sensors only. Integration tests also exercise entry/exit event
-deferral, fault delivery and gate shutdown/reconnection. A running device's `reportFault()`
+The earlier A/B demo assembles bay sensors only. Integration tests also exercise entry event
+deferral, physical exit, fault delivery and gate shutdown/reconnection. A running device's `reportFault()`
 publishes a FAULT snapshot and a DEVICE_FAULT event. Core receives the status; the demo router
-retains the event as deferred. It does not automatically disable a bay. Entry detection,
-physical exit handling, gate authorization and fault business actions remain separate milestones.
+retains the event as deferred. It does not automatically disable a bay. Entry detection and
+fault business actions remain separate milestones; the payment demo now exercises physical exit and gate authorization.
 
 Stopping a simulated gate closes it before its OFFLINE report. Restarting it keeps it closed
 until a new OPEN command is accepted; an offline gate rejects commands. Opening and stopping
 use the same lifecycle lock. Device startup rollback attempts to stop every device that
 started successfully, preserving the original failure and any cleanup failures.
 
-The suite contains 102 cases: 73 Core/pricing, 2 layout, 11 device, 6 A/B integration
-and 10 real-MySQL cases. It covers both tariffs, a changed airport layout, startup/shutdown
+The suite includes Core/pricing, layout, device, A/B integration and real-MySQL cases.
+It covers both tariffs, a changed airport layout, startup/shutdown
 reports, unhandled events, rejected wrong-bay events, gate closure across shutdown/restart,
 fault delivery, listener/reporter failures and startup rollback.
-All 102 run when `MIA_TEST_DB_URL` is configured. MySQL cases are explicitly skipped without that variable;
+All database cases run when `MIA_TEST_DB_URL` is configured. They are explicitly skipped without that variable;
 a passing default test run alone does not establish database compatibility. See the guide.
 C can next consume the same live Core instance through `ParkingService`, `getDevices()` and
 dashboard subscriptions. Device-status changes currently require `getDevices()` refresh;
@@ -152,8 +166,8 @@ FLEXIBLE-DEMO-V1: default=H3, bays=7, parked=PT3H1M, due=12.00 EUR, after exit t
 `EntryDemo` and `PricingDemo` use the constructor accepting `PricingConfig`, enabling actual
 visitor quotes in `SessionView.amountDue`. The older duration/currency constructors are retained
 for existing integration fixtures; they have no pricing catalog and keep their zero placeholders.
-Use the configured constructor for the application. Payment, physical exit confirmation, member
-eligibility/discount application and monthly entitlements remain pending. JDBC restart recovery
+Use the configured constructor for the application. Simulated CARD payment and physical exit are
+implemented; member eligibility/discount application and monthly entitlements remain pending. JDBC restart recovery
 is available through the separate persistent bootstrap; off-server backup/restore and database-loss
 recovery remain future work.
 
@@ -315,8 +329,8 @@ Reservation, session creation and request deduplication share a single lock. A r
 returns the original assignment. Pricing-enabled Core gets default duration and currency from the
 external tariff; arrival window and clock are injected. The demo's 2 hours, 10 minutes and EUR are
 example values. Member entry remains unavailable in pricing-enabled Core until eligibility and
-discount rules are connected. B registers a SPACE_SENSOR at its space via reportDeviceStatus, then connects its listener with sensor.subscribe(service::onDeviceEvent). SPACE_ARRIVED requires the assigned session and bay IDs and an observation time from entry through the arrival deadline (inclusive), no later than the Core clock. Successful identical replays are ignored. The GUI receives a dashboard update after both records change. Other device events, member billing,
-and timeout enforcement described below belong to later milestones. Persistent Core commits
+discount rules are connected. B registers a SPACE_SENSOR at its space via reportDeviceStatus, then connects its listener with sensor.subscribe(service::onDeviceEvent). SPACE_ARRIVED requires the assigned session and bay IDs and an observation time from entry through the arrival deadline (inclusive), no later than the Core clock. Successful identical replays are ignored. The GUI receives a dashboard update after both records change. ENTRY_DETECTED, DEVICE_FAULT business handling, member billing,
+and periodic timeout enforcement described below belong to later milestones. Persistent Core commits
 the state transition and replay key in one MySQL transaction before updating its cache/callbacks.
 
 ## Ownership and integration
@@ -348,9 +362,9 @@ Only ASSIGNED can be cancelled after its arrival deadline: release its reservati
 ## Device protocol and payment
 Devices never allocate bays or mutate sessions. ENTRY_DETECTED requires vehicle; it prompts entry capture but cannot itself create a session because flight/hall/airline may be missing. SPACE_ARRIVED and SPACE_LEFT require sessionId and spaceId; EXIT_DETECTED requires sessionId; DEVICE_FAULT requires detail. Core validates configured device identity, bay binding, timestamp skew, payload and lifecycle. Deduplicate eventId and requestId: exact replay returns the prior result/no-op, conflicting reuse is rejected. Reject out-of-order events without corruption and surface diagnostics. Keep idempotency records for the session lifetime at minimum.
 
-Use BigDecimal exclusively for money, compare with compareTo, and round explicitly using configured Currency and RoundingMode. PricingService returns nonnegative charges. Core rechecks PaymentRequest against the current quote; stale/wrong-currency/negative amounts fail without mutation. Pay is idempotent by requestId and uses a distinct paymentId. PAID is recorded only after payment succeeds. A failed payment never unlocks exit. The starter defines boundaries only; a real payment provider is outside the project scope.
+Use BigDecimal exclusively for money, compare with compareTo, and round explicitly using configured Currency and RoundingMode. PricingService returns nonnegative charges. Core rechecks PaymentRequest against the current quote; stale/wrong-currency/negative amounts fail without mutation. Pay is idempotent by requestId and uses a distinct paymentId. PAID is recorded only after payment succeeds. A failed payment never unlocks exit. The visitor CARD simulator implements these boundaries without a real payment provider.
 
 ## Integration acceptance checks
 Core member: race two entries for one bay (exactly one succeeds); replay requests/events; verify null duration default, occasional visitor, mismatch rejection, deadlines and all lifecycle transitions. Devices member: verify start/stop/subscription cleanup and event payloads without touching Core maps. GUI member: verify immutable DTO rendering, error presentation and UI-thread callbacks. Together verify disable-while-occupied, payment failure/retry, space release before airport exit, and timestamp ordering with a fixed Clock. Compilation checks signatures only, not these behavioral obligations.
 
-EntryDemo also sends SPACE_LEFT from the same registered sensor. Core releases that bay, preserves its operational status, and keeps the session active as AWAITING_EXIT. The observed departure time starts the exit grace period (constructor parameter; 15 minutes in the default demo). exitTime remains null until physical exit is implemented. Event replays cannot release a new reservation.
+EntryDemo also sends SPACE_LEFT from the same registered sensor. Core releases that bay, preserves its operational status, and keeps the session active as AWAITING_EXIT. The observed departure time starts the exit grace period (constructor parameter; 15 minutes in the default demo). exitTime remains null in this earlier demo; PaymentExitDemo now completes physical exit. Event replays cannot release a new reservation.
