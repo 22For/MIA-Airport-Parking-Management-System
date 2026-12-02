@@ -19,6 +19,7 @@ import mia.parking.simulation.*;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PaymentExitTest {
@@ -213,6 +214,106 @@ class PaymentExitTest {
         core.requestExit(first.sessionId(), "EAST");
         rejects(ErrorCode.INVALID_STATE, () -> core.requestExit(second.sessionId(), "EAST"));
         core.onDeviceEvent(exitEvent(first)); core.requestExit(second.sessionId(), "EAST"); assertTrue(gate.isOpen());
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void expiredAuthorizationReleasesGateAfterConfirmedClose(boolean restartGate) throws Exception {
+        setup("standard"); var first = settledShortStay(); core.requestExit(first.sessionId(), "EAST");
+        if (restartGate) { gate.stop(); gate.start(); assertFalse(gate.isOpen()); }
+        var second = enter(); arrive(second);
+        time.set(time.get().plus(Duration.ofMinutes(5))); leave(second); core.pay(payment(second));
+        time.set(visit(first).exitDeadline().plusNanos(1));
+
+        core.requestExit(second.sessionId(), "EAST");
+
+        assertTrue(gate.isOpen()); assertEquals(SessionStatus.AWAITING_EXIT, visit(first).status());
+        assertNull(visit(first).exitTime()); assertTrue(core.exitObservation(first.sessionId()).isEmpty());
+        assertEquals(1, core.getPayments(first.sessionId()).size());
+        rejects(ErrorCode.DEADLINE_EXCEEDED, () -> core.requestExit(first.sessionId(), "EAST"));
+        core.onDeviceEvent(exitEvent(second)); assertEquals(SessionStatus.CLOSED, visit(second).status());
+        assertFalse(gate.isOpen());
+    }
+
+    @Test void reconnectRetainsUnexpiredAuthorizationIncludingItsExactDeadline() throws Exception {
+        setup("standard"); var first = settledShortStay(); var second = settledShortStay();
+        core.requestExit(first.sessionId(), "EAST"); gate.stop(); gate.start(); assertFalse(gate.isOpen());
+        rejects(ErrorCode.INVALID_STATE, () -> core.requestExit(second.sessionId(), "EAST"));
+        time.set(visit(first).exitDeadline());
+        rejects(ErrorCode.INVALID_STATE, () -> core.requestExit(second.sessionId(), "EAST"));
+        core.requestExit(first.sessionId(), "EAST"); assertTrue(gate.isOpen());
+        core.onDeviceEvent(exitEvent(first));
+        core.requestExit(second.sessionId(), "EAST"); assertTrue(gate.isOpen());
+    }
+
+    @Test void differentVehicleCrossingKeepsPendingAuthorization() throws Exception {
+        setup("standard"); var first = settledShortStay(); var second = enter(); arrive(second); leave(second);
+        var third = settledShortStay(); core.requestExit(first.sessionId(), "EAST");
+        var physical = exitEvent(second); core.onDeviceEvent(physical); core.onDeviceEvent(physical);
+
+        assertEquals(SessionStatus.CLOSED, visit(second).status()); assertFalse(gate.isOpen());
+        assertEquals(new BigDecimal("7.00"), core.exitObservation(second.sessionId()).orElseThrow().unpaidAtExit());
+        assertEquals(SessionStatus.AWAITING_EXIT, visit(first).status());
+        assertNull(visit(first).exitTime()); assertTrue(core.exitObservation(first.sessionId()).isEmpty());
+        rejects(ErrorCode.INVALID_STATE, () -> core.requestExit(third.sessionId(), "EAST"));
+        core.requestExit(first.sessionId(), "EAST"); assertTrue(gate.isOpen());
+        core.onDeviceEvent(exitEvent(first));
+        core.requestExit(third.sessionId(), "EAST"); assertTrue(gate.isOpen());
+        // A replay of the earlier, different crossing cannot revoke the new owner's authorization.
+        core.onDeviceEvent(physical); assertTrue(gate.isOpen());
+    }
+
+    @Test void crossingElsewhereReleasesOnlyTheObservedVisitsAuthorizations() throws Exception {
+        setup("standard"); var first = settledShortStay(); var second = settledShortStay(); var third = settledShortStay();
+        var westGate = new SimulatedGateDevice("gate-WEST", "WEST", clock, core);
+        var westExit = new SimulatedExitSensor("exit-WEST", "WEST", clock, core);
+        devices.add(westGate); devices.add(westExit); core.bindExitGate("WEST", westGate, westExit);
+        westGate.start(); westExit.start();
+        core.requestExit(first.sessionId(), "EAST"); core.requestExit(second.sessionId(), "WEST");
+
+        core.onDeviceEvent(new DeviceEvent(UUID.randomUUID(), westExit.deviceId(), DeviceEventType.EXIT_DETECTED,
+                clock.instant(), first.sessionId(), null, null, null));
+
+        assertEquals(SessionStatus.CLOSED, visit(first).status());
+        assertEquals(SessionStatus.AWAITING_EXIT, visit(second).status());
+        assertFalse(gate.isOpen()); assertFalse(westGate.isOpen());
+        assertEquals("WEST", core.exitObservation(first.sessionId()).orElseThrow().gateId());
+        rejects(ErrorCode.INVALID_STATE, () -> core.requestExit(third.sessionId(), "WEST"));
+        core.requestExit(third.sessionId(), "EAST"); assertTrue(gate.isOpen());
+        core.requestExit(second.sessionId(), "WEST"); assertTrue(westGate.isOpen());
+    }
+
+    @Test void failedCloseKeepsExpiredAuthorizationUntilAConfirmedRetry() throws Exception {
+        setup("standard"); AtomicBoolean failClose = new AtomicBoolean(true);
+        var hardware = new SimulatedGateDevice("gate-WEST", "WEST", clock, core);
+        GateDevice flaky = new GateDevice() {
+            @Override public String deviceId() { return hardware.deviceId(); }
+            @Override public mia.parking.service.Subscription subscribe(DeviceEventListener listener) { return hardware.subscribe(listener); }
+            @Override public void start() { hardware.start(); }
+            @Override public void stop() { hardware.stop(); }
+            @Override public void command(GateCommand command) {
+                if (command == GateCommand.CLOSE && failClose.get()) throw new IllegalStateException("Injected close failure");
+                hardware.command(command);
+            }
+        };
+        var westExit = new SimulatedExitSensor("exit-WEST", "WEST", clock, core);
+        devices.add(flaky); devices.add(westExit); core.bindExitGate("WEST", flaky, westExit); flaky.start(); westExit.start();
+        var first = settledShortStay(); core.requestExit(first.sessionId(), "WEST");
+        var second = enter(); arrive(second);
+        time.set(time.get().plus(Duration.ofMinutes(5))); leave(second); core.pay(payment(second));
+        time.set(visit(first).exitDeadline().plusNanos(1));
+
+        rejects(ErrorCode.DEVICE_FAILURE, () -> core.requestExit(second.sessionId(), "WEST"));
+        rejects(ErrorCode.DEVICE_FAILURE, () -> core.requestExit(second.sessionId(), "WEST"));
+        assertTrue(hardware.isOpen()); assertTrue(core.exitObservation(first.sessionId()).isEmpty());
+        assertEquals(SessionStatus.AWAITING_EXIT, visit(second).status());
+        failClose.set(false); core.requestExit(second.sessionId(), "WEST"); assertTrue(hardware.isOpen());
+        core.onDeviceEvent(new DeviceEvent(UUID.randomUUID(), westExit.deviceId(), DeviceEventType.EXIT_DETECTED,
+                clock.instant(), second.sessionId(), null, null, null));
+        assertFalse(hardware.isOpen()); assertEquals(SessionStatus.AWAITING_EXIT, visit(first).status());
+    }
+
+    private EntryResult settledShortStay() {
+        var entry = enter(); arrive(entry); leave(entry); core.pay(payment(entry)); return entry;
     }
 
     @Test void aPhysicalCrossingElsewhereAlsoClosesTheVisitsPreviouslyAuthorizedGate() throws Exception {

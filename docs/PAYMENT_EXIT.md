@@ -79,9 +79,24 @@ service.requestExit(sessionId, selectedGateId);
 ## Opening permission versus physical evidence
 
 An unpaid balance blocks opening. A paid visit after exitDeadline also blocks automatic opening;
-the exact deadline is inclusive. One gate cannot authorize another car until its pending crossing
-is observed. A visit cannot obtain two simultaneous gate openings. Offline/faulty devices block
-authorization. No new travel penalty is invented by this milestone.
+the exact deadline is inclusive. One gate keeps its pending authorization until that vehicle's
+crossing is observed or its permission expires. A visit cannot obtain two simultaneous gate
+openings. Offline/faulty devices block authorization. No new travel penalty is invented here.
+
+At the next otherwise-eligible request for that gate, Core checks the pending owner's exit deadline.
+Strictly after the deadline, Core commands CLOSE first; only a successful return releases the old
+authorization and permits the new OPEN. Failed CLOSE returns DEVICE_FAILURE and keeps the reservation
+for retry. This is cleanup during an exit request, not a background timeout scanner. It does not
+close the old visit, change its payment, or manufacture an exit time. The overdue owner still needs
+the separate overdue-handling workflow to request opening for itself.
+
+Device stop/start alone does not revoke a still-valid authorization. The same owner can request
+OPEN again after fresh ONLINE reports; other cars remain blocked through the exact deadline.
+If a different vehicle physically crosses that gate, Core preserves its observed exit and closes
+the barrier, but removes only authorizations belonging to the observed session. The original
+owner's still-valid permission remains reserved, including when it must retry OPEN. Crossing at
+another exit also closes/releases the observed vehicle's previously authorized gate without
+clearing a different vehicle's reservation at the exit it actually used.
 
 A registered, explicitly bound exit sensor may still report a vehicle that actually crossed
 unpaid or late. Core records CLOSED and exitTime, keeps any debt, and stores exit evidence with
@@ -136,7 +151,10 @@ snapshot tool; member eligibility adds two further tables described in CORE_PERS
 ## Verification for this milestone
 
 The initial payment milestone passed 126 tests, including 18 real-MySQL cases. The extended
-member/backup suite now passes 192, including 27 real-MySQL cases, with no skips when enabled.
+member/backup suite and gate-review regressions now pass 198, including 27 real-MySQL cases,
+with no skips when enabled. The six added gate cases cover expiry with/without device restart,
+the inclusive deadline, a different vehicle's crossing, crossing at another gate and failed CLOSE
+followed by retry. The review's two reported failures were reproduced before the fix.
 The seven-bay payment demo produces EUR 15.00 and EUR 12.00, each followed by zero balance and
 CLOSED. Eight separate JVM executions (`init`, `park`, `resume`, `leave`, `pay`, `resume`, `exit`,
 `resume`) also passed in a fresh temporary database. The user's existing application database

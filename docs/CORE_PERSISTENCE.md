@@ -177,7 +177,7 @@ For database verification, create a separate test database and set `MIA_TEST_DB_
 and drop only those tables afterward; the test account needs CREATE, SELECT, INSERT, UPDATE,
 DELETE and DROP permissions in the dedicated test database.
 
-The full suite passes 192 tests, including 27 real-MySQL cases, with the test environment enabled.
+The full suite passes 198 tests, including 27 real-MySQL cases, with the test environment enabled.
 It includes configuration, pricing, devices, payment/exit, MySQL recovery and backup restoration.
 MySQL cases are explicitly skipped when
 `MIA_TEST_DB_URL` is absent. Database tests use a dedicated database on local MySQL 8.4.13, including:

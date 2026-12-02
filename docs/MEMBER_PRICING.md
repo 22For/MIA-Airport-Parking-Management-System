@@ -192,6 +192,6 @@ monthly prices, not receipts for collected money. A member registration/admin GU
 - The previously approved payment contract remains: successful payment clears the unpaid balance;
   requestExit authorizes the explicitly bound gate; only observed EXIT_DETECTED closes the visit.
 
-The full suite passes 192 tests, including 27 real-MySQL cases. Member tests cover exact and
+The full suite passes 198 tests, including 27 real-MySQL cases. Member tests cover exact and
 sub-second boundaries, both configurations, invalid credentials, immutable visit eligibility,
 long stays, monthly expiry, rollback, historical payments and backup restoration.

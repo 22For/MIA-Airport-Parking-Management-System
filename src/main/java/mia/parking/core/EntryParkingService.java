@@ -436,6 +436,16 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
         requireDevice(binding.gate().deviceId(), DeviceView.DeviceType.GATE, gateId, true);
         requireDevice(binding.sensor().deviceId(), DeviceView.DeviceType.EXIT_SENSOR, gateId, true);
         UUID inProgress = openPassages.get(gateId);
+        if (inProgress != null && now.isAfter(requireSession(inProgress).exitDeadline())) {
+            // Reconnection is not an exit observation. Retire expired permission only after CLOSE succeeds.
+            try { binding.gate().command(GateCommand.CLOSE); }
+            catch (RuntimeException ex) {
+                throw new ParkingException(ErrorCode.DEVICE_FAILURE,
+                        "Cannot release expired authorization: exit gate rejected CLOSE: " + binding.gate().deviceId());
+            }
+            openPassages.remove(gateId, inProgress);
+            inProgress = null;
+        }
         if (inProgress != null && !inProgress.equals(sessionId))
             throw new ParkingException(ErrorCode.INVALID_STATE, "Another passage is already awaiting confirmation at this gate");
         if (openPassages.entrySet().stream().anyMatch(e -> !e.getKey().equals(gateId) && e.getValue().equals(sessionId)))
@@ -513,7 +523,8 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
         closeGates.add(gateId);
         openPassages.forEach((id, pendingVisit) -> { if (pendingVisit.equals(visit.sessionId())) closeGates.add(id); });
         for (String id : closeGates) {
-            openPassages.remove(id);
+            // Close the observed gate, but a different vehicle's crossing does not revoke its owner's permission.
+            openPassages.remove(id, visit.sessionId());
             try { exitBindings.get(id).gate().command(GateCommand.CLOSE); }
             catch (RuntimeException ex) {
                 // Physical evidence is durable even if the hardware cannot acknowledge closure.
