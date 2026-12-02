@@ -101,16 +101,25 @@ set IntelliJ Program arguments to:
 files/config/airport-config.json files/config/pricing-flexible.json
 ```
 
+A third argument selects the demo's exit gate. With two or fewer arguments, the demo uses
+the first gate ID in the configured order. The exit sensor uses the selected gate's location.
+To select `NORTH_OUT` in the multi-zone airport, use these arguments.
+
+```text
+files/config/airport-multi-zone.json files/config/pricing-standard.json NORTH_OUT
+```
+
 This composition root connects Member A's pricing-enabled `EntryParkingService` to Member B's
-`DeviceSimulation` and `SimulatedSpaceSensor`. B's original device implementation is retained
-from commit `68e4f6d`. Existing `EntryDemo` and `PricingDemo` remain available. No shared domain,
+`DeviceSimulation`, `SimulatedSpaceSensor`, `SimulatedGateDevice` and `SimulatedExitSensor`.
+Existing `EntryDemo` and `PricingDemo` remain available. No shared domain,
 DTO, service or device interface changes are needed for this wiring.
 
 For each pricing configuration the demo performs these steps:
 
 1. Create one Core instance and one injected clock, then query Core's generated space IDs.
 2. Create a sensor per bay, using `sensor-<spaceId>` as its unique device ID and the exact
-   `spaceId` as its location. Give every sensor the same Core status reporter and clock.
+   `spaceId` as its location. Register one `gate-<gateId>` per ID from `getGateIds()` and an
+   `exit-<gateId>` sensor at the selected gate. All devices share the Core status reporter and clock.
 3. Register event subscriptions through `DeviceSimulation`, start the devices, and verify that
    Core received all ONLINE status reports with the correct device type and location binding.
 4. Submit a complete visitor `EntryRequest` to Core. Use its returned session/space IDs to select
@@ -122,8 +131,8 @@ For each pricing configuration the demo performs these steps:
 
 The driver advances the shared clock immediately; no real waiting is required. This is a
 deterministic demonstration, not the future general-purpose accelerated-time scheduler.
-The bay/device count follows the airport configuration: the committed sample has six bays;
-an editable seven-bay classroom layout works without code changes.
+The six-bay test layout has six space sensors, two gates and one exit sensor.
+An editable seven-bay classroom layout works without code changes.
 
 For the bundled Standard prices, the parking journey table is:
 
@@ -150,14 +159,15 @@ Flexible: EUR 9.00 for 3 hours, plus one started overtime hour at EUR 3.00.
 Another 20 minutes after leaving the bay does not increase either quote. `AWAITING_EXIT`
 means physical exit is still unconfirmed; the printed amounts are fees due, not payments.
 Only after status and lifecycle checks succeed does the program print
-`PASS: A/B sensor wiring and parking lifecycle verified.` A failed check exits with an error.
+`PASS: A/B device wiring and parking lifecycle verified.` A failed check exits with an error.
 
 `CoreEventRouter` is a demo adapter. It forwards SPACE_ARRIVED, SPACE_LEFT, EXIT_DETECTED and DEVICE_FAULT to Core,
 retains other event types in an inspectable deferred list, and records Core rejections.
 The driver checks for rejections after delivery because B's device layer isolates callback
 exceptions; successful return from `simulatePresence` alone does not prove Core accepted an event.
-The earlier A/B demo assembles bay sensors only. Integration tests also exercise entry event
-deferral, physical exit, fault delivery and gate shutdown/reconnection. A running device's `reportFault()`
+The A/B demo verifies startup and shutdown reports for the configured gates and the selected
+exit sensor. Integration tests also exercise entry event deferral, physical exit, fault delivery
+and gate shutdown/reconnection. A running device's `reportFault()`
 publishes a FAULT snapshot and a DEVICE_FAULT event. Core records one active incident for the
 device episode and disables a bound bay while retaining its occupancy. Entry detection is still
 deferred for entry capture; the payment demo exercises physical exit and gate authorization.
@@ -168,7 +178,7 @@ use the same lifecycle lock. Device startup rollback attempts to stop every devi
 started successfully, preserving the original failure and any cleanup failures.
 
 The suite includes Core/pricing, layout, device, A/B integration and real-MySQL cases.
-It covers both tariffs, a changed airport layout, startup/shutdown
+It covers both tariffs, custom device bindings, startup/shutdown
 reports, unhandled events, rejected wrong-bay events, gate closure across shutdown/restart,
 fault delivery, listener/reporter failures and startup rollback.
 All database cases run when `MIA_TEST_DB_URL` is configured. They are explicitly skipped without that variable;
