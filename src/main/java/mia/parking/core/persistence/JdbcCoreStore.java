@@ -13,9 +13,11 @@ import java.util.*;
 import mia.parking.device.DeviceEvent;
 import mia.parking.domain.ParkingSession;
 import mia.parking.domain.ParkingSpaceState;
+import mia.parking.core.membership.MemberDirectory;
 
 /** Plain JDBC/MySQL persistence. Each transition and its replay key commit in one InnoDB transaction. */
 public final class JdbcCoreStore implements CoreStore {
+    private static final List<String> DATA_TABLES = List.of("spaces", "sessions", "requests", "events", "payments", "exits", "members", "visit_memberships");
     @FunctionalInterface public interface Connections { Connection open() throws SQLException; }
     private final Connections connections;
     private final String prefix;
@@ -50,7 +52,7 @@ public final class JdbcCoreStore implements CoreStore {
                     + "id INT PRIMARY KEY, revision BIGINT NOT NULL, format_version INT NOT NULL, "
                     + "airport_json LONGTEXT NOT NULL, pricing_json LONGTEXT NOT NULL, "
                     + "arrival_window VARCHAR(64) NOT NULL, exit_grace VARCHAR(64) NOT NULL) ENGINE=InnoDB");
-            for (String table : List.of("spaces", "sessions", "requests", "events"))
+            for (String table : DATA_TABLES)
                 s.executeUpdate("CREATE TABLE IF NOT EXISTS " + prefix + table
                         + " (id VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin PRIMARY KEY, "
                         + "payload LONGTEXT NOT NULL) ENGINE=InnoDB");
@@ -63,7 +65,7 @@ public final class JdbcCoreStore implements CoreStore {
             c.setAutoCommit(false);
             try (Statement s = c.createStatement(); ResultSet r = s.executeQuery("SELECT * FROM " + prefix + "deployment WHERE id=1")) {
                 if (!r.next()) {
-                    for (String table : List.of("spaces", "sessions", "requests", "events"))
+                    for (String table : DATA_TABLES)
                         if (!read(c, table, Object.class).isEmpty()) throw new PersistenceException("Orphaned data without deployment metadata");
                     c.commit();
                     return Optional.empty();
@@ -73,7 +75,9 @@ public final class JdbcCoreStore implements CoreStore {
                         r.getString("airport_json"), r.getString("pricing_json"),
                         Duration.parse(r.getString("arrival_window")), Duration.parse(r.getString("exit_grace")),
                         read(c, "spaces", ParkingSpaceState.class), read(c, "sessions", ParkingSession.class),
-                        read(c, "requests", ParkingSnapshot.AcceptedEntry.class), read(c, "events", DeviceEvent.class));
+                        read(c, "requests", ParkingSnapshot.AcceptedEntry.class), read(c, "events", DeviceEvent.class),
+                        read(c, "payments", ParkingSnapshot.AcceptedPayment.class), read(c, "exits", ParkingSnapshot.ObservedExit.class),
+                        read(c, "members", MemberDirectory.Profile.class), read(c, "visit_memberships", ParkingSnapshot.SessionEligibility.class));
                 c.commit();
                 return Optional.of(new Stored(revision, snapshot));
             } catch (Exception ex) { rollback(c, ex); throw failure("Cannot restore deployment", ex); }
@@ -90,7 +94,7 @@ public final class JdbcCoreStore implements CoreStore {
                     s.setString(3, snapshot.pricingJson()); s.setString(4, snapshot.arrivalWindow().toString());
                     s.setString(5, snapshot.exitGrace().toString()); s.executeUpdate();
                 }
-                for (String table : List.of("spaces", "sessions", "requests", "events")) {
+                for (String table : DATA_TABLES) {
                     try (Statement s = c.createStatement(); ResultSet rows = s.executeQuery("SELECT COUNT(*) FROM " + prefix + table)) {
                         rows.next();
                         if (rows.getLong(1) != 0) throw new PersistenceException("Initialization requires empty data tables");
@@ -100,6 +104,10 @@ public final class JdbcCoreStore implements CoreStore {
                 for (var session : snapshot.sessions()) insert(c, "sessions", session.sessionId().toString(), session);
                 for (var entry : snapshot.entries()) insert(c, "requests", entry.request().requestId().toString(), entry);
                 for (var event : snapshot.events()) insert(c, "events", event.eventId().toString(), event);
+                for (var payment : snapshot.payments()) insert(c, "payments", payment.request().requestId().toString(), payment);
+                for (var exit : snapshot.exits()) insert(c, "exits", exit.eventId().toString(), exit);
+                for (var member : snapshot.members()) insert(c, "members", member.eligibility().membershipNumber(), member);
+                for (var eligible : snapshot.sessionEligibility()) insert(c, "visit_memberships", eligible.sessionId().toString(), eligible);
                 c.commit();
                 return 0;
             } catch (Exception ex) { rollback(c, ex); throw failure("Initialization failed; an existing deployment must be resumed", ex); }
@@ -111,11 +119,12 @@ public final class JdbcCoreStore implements CoreStore {
             c.setAutoCommit(false);
             try {
                 try (PreparedStatement s = c.prepareStatement("UPDATE " + prefix
-                        + "deployment SET revision=revision+1 WHERE id=1 AND revision=? AND format_version=?")) {
-                    s.setLong(1, expectedRevision); s.setInt(2, ParkingSnapshot.CURRENT_VERSION);
+                        + "deployment SET revision=revision+1,format_version=? WHERE id=1 AND revision=? AND format_version IN (1,2,?)")) {
+                    s.setInt(1, ParkingSnapshot.CURRENT_VERSION); s.setLong(2, expectedRevision);
+                    s.setInt(3, ParkingSnapshot.CURRENT_VERSION);
                     if (s.executeUpdate() != 1) throw new PersistenceException("Stored revision changed; recover a fresh Core before continuing");
                 }
-                if (update(c, "spaces", change.space().spaceId(), change.space()) != 1)
+                if (change.space() != null && update(c, "spaces", change.space().spaceId(), change.space()) != 1)
                     throw new PersistenceException("Stored space is missing: " + change.space().spaceId());
                 if (change.session() != null) {
                     var session = change.session();
@@ -125,6 +134,9 @@ public final class JdbcCoreStore implements CoreStore {
                 }
                 if (change.entry() != null) insert(c, "requests", change.entry().request().requestId().toString(), change.entry());
                 if (change.event() != null) insert(c, "events", change.event().eventId().toString(), change.event());
+                if (change.payment() != null) insert(c, "payments", change.payment().request().requestId().toString(), change.payment());
+                if (change.exit() != null) insert(c, "exits", change.exit().eventId().toString(), change.exit());
+                if (change.eligibility() != null) insert(c, "visit_memberships", change.eligibility().sessionId().toString(), change.eligibility());
                 c.commit();
                 return Math.incrementExact(expectedRevision);
             } catch (Exception ex) { rollback(c, ex); throw failure("Parking change was not acknowledged; recover before retrying", ex); }
@@ -141,6 +153,10 @@ public final class JdbcCoreStore implements CoreStore {
                     case ParkingSession session -> session.sessionId().toString();
                     case ParkingSnapshot.AcceptedEntry entry -> entry.request().requestId().toString();
                     case DeviceEvent event -> event.eventId().toString();
+                    case ParkingSnapshot.AcceptedPayment payment -> payment.request().requestId().toString();
+                    case ParkingSnapshot.ObservedExit exit -> exit.eventId().toString();
+                    case MemberDirectory.Profile member -> member.eligibility().membershipNumber();
+                    case ParkingSnapshot.SessionEligibility eligible -> eligible.sessionId().toString();
                     default -> r.getString(1);
                 };
                 if (!r.getString(1).equals(id)) throw new PersistenceException("Stored key/payload mismatch in " + table);

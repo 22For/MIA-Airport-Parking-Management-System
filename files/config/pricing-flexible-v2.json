@@ -1,0 +1,132 @@
+{
+  "schemaVersion": 2,
+  "schemeId": "FLEXIBLE-MEMBER-V2",
+  "currency": "EUR",
+  "defaultOptionId": "H3",
+  "durationOptions": [
+    {
+      "id": "SHORT_VISIT",
+      "unit": "HOUR",
+      "quantity": 1,
+      "price": 5.0
+    },
+    {
+      "id": "H3",
+      "unit": "HOUR",
+      "quantity": 3,
+      "price": 9.0
+    },
+    {
+      "id": "HALF_DAY",
+      "unit": "DAY",
+      "quantity": 0.5,
+      "price": 16.0
+    },
+    {
+      "id": "DAY_1",
+      "unit": "DAY",
+      "quantity": 1,
+      "price": 22.0
+    },
+    {
+      "id": "DAY_2",
+      "unit": "DAY",
+      "quantity": 2,
+      "price": 40.0
+    },
+    {
+      "id": "DAY_3",
+      "unit": "DAY",
+      "quantity": 3,
+      "price": 55.0
+    },
+    {
+      "id": "WEEK_1",
+      "unit": "WEEK",
+      "quantity": 1,
+      "price": 85.0
+    },
+    {
+      "id": "DAYS_16",
+      "unit": "DAY",
+      "quantity": 16,
+      "price": 210
+    }
+  ],
+  "billing": {
+    "startField": "parkingStartTime",
+    "endField": "leaveSpaceTime",
+    "baseCharge": "ELAPSED_WEEK_DAY_HOUR",
+    "overtime": {
+      "unit": "STARTED_HOUR",
+      "feePerUnit": 3.0
+    },
+    "discountAppliesTo": "PARKING_FEE_ONLY",
+    "discountCombination": "HIGHEST_ELIGIBLE_ONLY",
+    "roundingMode": "HALF_UP",
+    "decimalPlaces": 2
+  },
+  "discounts": [
+    {
+      "userType": "SUBSCRIBER",
+      "discountPercent": 20,
+      "maximumHoursExclusive": null
+    },
+    {
+      "userType": "AIRPORT_EMPLOYEE",
+      "discountPercent": 50,
+      "maximumHoursExclusive": 24
+    },
+    {
+      "userType": "AIRLINE_STAFF",
+      "discountPercent": 50,
+      "maximumHoursExclusive": null
+    }
+  ],
+  "subscriptions": [
+    {
+      "id": "TRANSPORT_MONTHLY",
+      "userType": "PROFESSIONAL_TRANSPORT",
+      "period": "CALENDAR_MONTH",
+      "price": 150.0,
+      "coveredVisitRule": "ENTRY_AND_PARKING_END_WITHIN_ACTIVE_PERIOD",
+      "maximumVisitHours": 24
+    }
+  ],
+  "rates": {
+    "hourly": [
+      {
+        "upToHours": 1,
+        "price": 5
+      },
+      {
+        "upToHours": 3,
+        "price": 9
+      },
+      {
+        "upToHours": 12,
+        "price": 16
+      },
+      {
+        "upToHours": 24,
+        "price": 22
+      }
+    ],
+    "daily": [
+      {
+        "days": 1,
+        "price": 22
+      },
+      {
+        "days": 2,
+        "price": 40
+      },
+      {
+        "days": 3,
+        "price": 55
+      }
+    ],
+    "weeklyPrice": 85,
+    "composition": "FULL_WEEKS_THEN_EXACT_DAYS_THEN_HOURLY_BAND"
+  }
+}

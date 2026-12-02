@@ -8,7 +8,7 @@ import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.Objects;
 
-/** Package selector data; price is the undiscounted base price in the catalog's currency. */
+/** Planned-duration selector: V1 package price or V2 undiscounted reference at that duration. Read actual balance from SessionView. */
 public record TariffOptionView(String id, Duration duration, BigDecimal price) {
     public TariffOptionView {
         Objects.requireNonNull(id, "id");

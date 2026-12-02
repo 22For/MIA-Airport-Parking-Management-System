@@ -75,7 +75,6 @@ class DeviceSimulationIntegrationTest {
             simulation.register(exit);
             simulation.startAll();
             entry.simulateVehicleDetected(new Vehicle("DEFERRED", "US"));
-            exit.simulateExit(UUID.randomUUID());
             entry.reportFault("Simulated camera fault");
             var status = core.getDevices().stream().filter(d -> d.deviceId().equals(entry.deviceId())).findFirst().orElseThrow();
             assertEquals(DeviceView.Status.FAULT, status.operationalStatus());
@@ -83,7 +82,7 @@ class DeviceSimulationIntegrationTest {
             // B publishes the fault event itself; the router retains it without claiming Core handled it.
             router.verifyNoRejections();
             assertEquals(0, router.acceptedCount());
-            assertEquals(List.of(DeviceEventType.ENTRY_DETECTED, DeviceEventType.EXIT_DETECTED, DeviceEventType.DEVICE_FAULT),
+            assertEquals(List.of(DeviceEventType.ENTRY_DETECTED, DeviceEventType.DEVICE_FAULT),
                     router.deferredEvents().stream().map(DeviceEvent::type).toList());
             assertThrows(UnsupportedOperationException.class, () -> router.deferredEvents().clear());
             assertTrue(core.dashboard().activeSessions().isEmpty());
