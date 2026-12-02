@@ -17,11 +17,12 @@ import mia.parking.core.membership.MemberDirectory;
 import mia.parking.core.membership.MembershipRecords;
 import mia.parking.dto.AlertView;
 import mia.parking.dto.MemberAccountView;
+import mia.parking.dto.CoreRecord;
 
 /** Plain JDBC/MySQL persistence. Each transition and its replay key commit in one InnoDB transaction. */
 public final class JdbcCoreStore implements CoreStore {
     private static final List<String> DATA_TABLES = List.of("spaces", "sessions", "requests", "events", "payments", "exits", "members", "visit_memberships",
-            "alerts", "member_accounts", "member_updates", "subscription_purchases");
+            "alerts", "member_accounts", "member_updates", "subscription_purchases", "operations_log");
     @FunctionalInterface public interface Connections { Connection open() throws SQLException; }
     private final Connections connections;
     private final String prefix;
@@ -83,7 +84,8 @@ public final class JdbcCoreStore implements CoreStore {
                         read(c, "payments", ParkingSnapshot.AcceptedPayment.class), read(c, "exits", ParkingSnapshot.ObservedExit.class),
                         read(c, "members", MemberDirectory.Profile.class), read(c, "visit_memberships", ParkingSnapshot.SessionEligibility.class),
                         new OperationsSnapshot(read(c, "alerts", AlertView.class), read(c, "member_accounts", MemberAccountView.class),
-                                read(c, "member_updates", MembershipRecords.Update.class), read(c, "subscription_purchases", MembershipRecords.Purchase.class)));
+                                read(c, "member_updates", MembershipRecords.Update.class), read(c, "subscription_purchases", MembershipRecords.Purchase.class),
+                                read(c, "operations_log", CoreRecord.class)));
                 c.commit();
                 return Optional.of(new Stored(revision, snapshot));
             } catch (Exception ex) { rollback(c, ex); throw failure("Cannot restore deployment", ex); }
@@ -118,6 +120,7 @@ public final class JdbcCoreStore implements CoreStore {
                 for (var account : snapshot.operations().accounts()) insert(c, "member_accounts", account.membershipNumber(), account);
                 for (var update : snapshot.operations().updates()) insert(c, "member_updates", update.request().requestId().toString(), update);
                 for (var purchase : snapshot.operations().purchases()) insert(c, "subscription_purchases", purchase.request().requestId().toString(), purchase);
+                for (var record : snapshot.operations().journal()) insert(c, "operations_log", record.id().toString(), record);
                 c.commit();
                 return 0;
             } catch (Exception ex) { rollback(c, ex); throw failure("Initialization failed; an existing deployment must be resumed", ex); }
@@ -129,7 +132,7 @@ public final class JdbcCoreStore implements CoreStore {
             c.setAutoCommit(false);
             try {
                 try (PreparedStatement s = c.prepareStatement("UPDATE " + prefix
-                        + "deployment SET revision=revision+1,format_version=? WHERE id=1 AND revision=? AND format_version IN (1,2,3,?)")) {
+                        + "deployment SET revision=revision+1,format_version=? WHERE id=1 AND revision=? AND format_version IN (1,2,3,4,?)")) {
                     s.setInt(1, ParkingSnapshot.CURRENT_VERSION); s.setLong(2, expectedRevision);
                     s.setInt(3, ParkingSnapshot.CURRENT_VERSION);
                     if (s.executeUpdate() != 1) throw new PersistenceException("Stored revision changed; recover a fresh Core before continuing");
@@ -152,6 +155,7 @@ public final class JdbcCoreStore implements CoreStore {
                 if (operations.account() != null) upsert(c, "member_accounts", operations.account().membershipNumber(), operations.account());
                 if (operations.update() != null) insert(c, "member_updates", operations.update().request().requestId().toString(), operations.update());
                 if (operations.purchase() != null) insert(c, "subscription_purchases", operations.purchase().request().requestId().toString(), operations.purchase());
+                for (var record : operations.journal()) insert(c, "operations_log", record.id().toString(), record);
                 c.commit();
                 return Math.incrementExact(expectedRevision);
             } catch (Exception ex) { rollback(c, ex); throw failure("Parking change was not acknowledged; recover before retrying", ex); }
@@ -176,6 +180,7 @@ public final class JdbcCoreStore implements CoreStore {
                     case MemberAccountView account -> account.membershipNumber();
                     case MembershipRecords.Update update -> update.request().requestId().toString();
                     case MembershipRecords.Purchase purchase -> purchase.request().requestId().toString();
+                    case CoreRecord record -> record.id().toString();
                     default -> r.getString(1);
                 };
                 if (!r.getString(1).equals(id)) throw new PersistenceException("Stored key/payload mismatch in " + table);

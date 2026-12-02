@@ -38,7 +38,11 @@ public interface CoreStore {
         }
         public Change withAlerts(List<AlertView> alerts) {
             return new Change(space, session, entry, event, payment, exit, eligibility,
-                    new OperationsChange(alerts, operations.account(), operations.update(), operations.purchase()));
+                    new OperationsChange(alerts, operations.account(), operations.update(), operations.purchase(), operations.journal()));
+        }
+        public Change withJournal(List<CoreRecord> records) {
+            return new Change(space, session, entry, event, payment, exit, eligibility,
+                    new OperationsChange(operations.alerts(), operations.account(), operations.update(), operations.purchase(), records));
         }
         public static Change membership(MemberAccountView account, MembershipRecords.Update update, MembershipRecords.Purchase purchase) {
             return new Change(null, null, null, null, null, null, null,
@@ -47,8 +51,12 @@ public interface CoreStore {
     }
 
     record OperationsChange(List<AlertView> alerts, MemberAccountView account,
-                            MembershipRecords.Update update, MembershipRecords.Purchase purchase) {
-        public OperationsChange { alerts = List.copyOf(alerts); }
+                            MembershipRecords.Update update, MembershipRecords.Purchase purchase, List<CoreRecord> journal) {
+        public OperationsChange(List<AlertView> alerts, MemberAccountView account,
+                MembershipRecords.Update update, MembershipRecords.Purchase purchase) {
+            this(alerts, account, update, purchase, List.of());
+        }
+        public OperationsChange { alerts = List.copyOf(alerts); journal = List.copyOf(journal); }
         public static OperationsChange empty() { return new OperationsChange(List.of(), null, null, null); }
     }
 

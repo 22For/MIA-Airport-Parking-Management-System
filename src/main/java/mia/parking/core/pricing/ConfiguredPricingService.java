@@ -82,7 +82,8 @@ public final class ConfiguredPricingService implements PricingService {
         if (!option.duration().equals(session.plannedDuration()))
             throw new ParkingException(ErrorCode.INVALID_STATE, "Session duration conflicts with its tariff option");
         BigDecimal zero = BigDecimal.ZERO.setScale(config.billing().decimalPlaces());
-        if (session.status() == SessionStatus.ASSIGNED || session.status() == SessionStatus.CANCELLED)
+        if (session.status() == SessionStatus.ASSIGNED || session.status() == SessionStatus.CANCELLED
+                || (session.status() == SessionStatus.CLOSED && session.parkingStartTime() == null && session.leaveSpaceTime() == null))
             return new ChargeBreakdown(zero, zero, zero, zero, zero, List.of());
         if (session.parkingStartTime() == null)
             throw new ParkingException(ErrorCode.INVALID_STATE, "Parking start must be confirmed before quoting");

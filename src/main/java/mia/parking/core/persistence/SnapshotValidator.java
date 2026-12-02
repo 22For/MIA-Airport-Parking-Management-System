@@ -10,6 +10,8 @@ import java.time.Clock;
 import mia.parking.core.membership.MemberDirectory;
 import mia.parking.core.membership.MemberRegistry;
 import mia.parking.dto.AlertView;
+import mia.parking.dto.CoreRecord;
+import mia.parking.core.CoreJournal;
 import mia.parking.core.AirportLayout;
 import mia.parking.core.pricing.ConfiguredPricingService;
 import mia.parking.core.pricing.PricingConfig;
@@ -33,15 +35,29 @@ public final class SnapshotValidator {
         layout.bays().forEach(b -> expected.add(b.space().spaceId()));
         require(expected.equals(spaces.keySet()), "Stored spaces do not match the deployment layout");
         Map<UUID, ParkingSession> sessions = new HashMap<>();
+        Map<UUID, mia.parking.dto.EntryRequest> entryRequests = new HashMap<>();
+        snapshot.entries().forEach(e -> entryRequests.put(e.result().sessionId(), e.request()));
         for (var session : snapshot.sessions()) {
             require(sessions.put(session.sessionId(), session) == null, "Duplicate stored session");
             require(spaces.containsKey(session.spaceId()), "Session references an unknown space");
             require(layout.halls().contains(session.hall()), "Session references an unknown hall");
-            require(session.arrivalDeadline().equals(session.entryTime().plus(snapshot.arrivalWindow())), "Invalid arrival deadline");
+            var request = entryRequests.get(session.sessionId());
+            require(request != null, "Missing entry request");
+            var bay = layout.bays().stream().filter(b -> b.space().spaceId().equals(session.spaceId())).findFirst().orElseThrow();
+            var crossing = operations.journal().stream().filter(CoreRecord.Traffic.class::isInstance).map(CoreRecord.Traffic.class::cast)
+                    .filter(t -> t.arrivalDeadlineAdjusted() && session.sessionId().equals(t.sessionId())).findFirst().orElse(null);
+            var expectedDeadline = crossing == null ? session.entryTime().plus(layout.operations().arrivalWindow(bay, request.entranceGateId(), snapshot.arrivalWindow()))
+                    : crossing.occurredAt().plus(layout.operations().arrivalWindow(bay, crossing.gateId(), snapshot.arrivalWindow()));
+            require(session.arrivalDeadline().equals(expectedDeadline), "Invalid arrival deadline");
             switch (session.status()) {
                 case ASSIGNED, CANCELLED -> require(session.parkingStartTime() == null && session.leaveSpaceTime() == null
                         && session.exitDeadline() == null && session.exitTime() == null, "Assigned session has parking timestamps");
                 case PARKED, AWAITING_EXIT, CLOSED -> {
+                    if (session.status() == SessionStatus.CLOSED && session.parkingStartTime() == null) {
+                        require(snapshot.formatVersion() >= 5 && session.leaveSpaceTime() == null && session.exitTime() != null
+                                && !session.exitTime().isBefore(session.entryTime()) && session.arrivalDeadline().equals(session.exitDeadline()), "Invalid unparked physical exit");
+                        break;
+                    }
                     require(session.parkingStartTime() != null && !session.parkingStartTime().isBefore(session.entryTime())
                             && !session.parkingStartTime().isAfter(session.arrivalDeadline()), "Invalid parking start");
                     if (session.status() == SessionStatus.CLOSED)
@@ -77,11 +93,13 @@ public final class SnapshotValidator {
             var request = accepted.request(); var result = accepted.result();
             require(requestIds.add(request.requestId()) && assignedSessions.add(result.sessionId()), "Duplicate accepted request/session");
             var session = sessions.get(result.sessionId());
+            var destination = layout.operations().destination(request, layout, session.entryTime());
             require(session != null && session.spaceId().equals(result.spaceId())
-                    && session.arrivalDeadline().equals(result.arrivalDeadline())
+                    && result.arrivalDeadline().equals(session.entryTime().plus(layout.operations().arrivalWindow(
+                            layout.bays().stream().filter(b -> b.space().spaceId().equals(session.spaceId())).findFirst().orElseThrow(), request.entranceGateId(), snapshot.arrivalWindow())))
                     && session.plannedDuration().equals(result.resolvedDuration()), "Accepted result/session mismatch");
-            require(session.vehicle().equals(request.vehicle()) && session.hall().equals(request.hall())
-                    && session.flightNumber().equals(request.flightNumber()) && session.airline().equals(request.airline())
+            require(session.vehicle().equals(request.vehicle()) && session.hall().equals(destination.hall())
+                    && Objects.equals(session.flightNumber(), destination.flightNumber()) && Objects.equals(session.airline(), destination.airline())
                     && session.chargingRequired() == request.chargingRequired()
                     && session.accessibilityRequired() == request.accessibilityRequired()
                     && Objects.equals(session.membershipNumber(), request.membershipNumber())
@@ -91,6 +109,7 @@ public final class SnapshotValidator {
         require(assignedSessions.equals(sessions.keySet()), "Missing accepted entry replay data");
         Set<UUID> eventIds = new HashSet<>(), arrived = new HashSet<>(), left = new HashSet<>(), exited = new HashSet<>();
         Map<UUID, mia.parking.device.DeviceEvent> exitEvents = new HashMap<>();
+        CoreJournal journal = new CoreJournal(operations.journal());
         for (var event : snapshot.events()) {
             require(eventIds.add(event.eventId()), "Duplicate stored event");
             if (event.type() == DeviceEventType.DEVICE_FAULT) {
@@ -98,6 +117,10 @@ public final class SnapshotValidator {
                         && event.detail() != null && !event.detail().isBlank()
                         && operations.alerts().stream().anyMatch(a -> a.type() == AlertView.Type.DEVICE_FAULT
                             && event.deviceId().equals(a.deviceId())), "Invalid fault replay evidence");
+                continue;
+            }
+            if (event.type() == DeviceEventType.ENTRY_DETECTED || event.type() == DeviceEventType.ENTRY_PASSED) {
+                require(journal.of(CoreRecord.Traffic.class).stream().anyMatch(t -> t.eventId().equals(event.eventId())), "Missing entrance evidence");
                 continue;
             }
             var session = sessions.get(event.sessionId());
@@ -108,7 +131,14 @@ public final class SnapshotValidator {
                 exitEvents.put(event.eventId(), event);
                 continue;
             }
-            require(session.spaceId().equals(event.spaceId()), "Stored event/session mismatch");
+            if (!session.spaceId().equals(event.spaceId())) {
+                require((event.type() == DeviceEventType.SPACE_ARRIVED || event.type() == DeviceEventType.SPACE_LEFT)
+                        && journal.of(CoreRecord.Incident.class).stream().anyMatch(i -> CoreJournal.physical(i.type()) && Objects.equals(i.sessionId(), event.sessionId())
+                                && Objects.equals(i.spaceId(), event.spaceId()) && !i.at().isAfter(event.occurredAt())), "Missing wrong-bay evidence");
+                if (event.type() == DeviceEventType.SPACE_LEFT) require(journal.of(CoreRecord.Decision.class).stream().anyMatch(d ->
+                        d.action() == CoreRecord.Action.CLEAR && d.operator().equals("SENSOR:" + event.deviceId()) && d.at().equals(event.occurredAt())), "Missing intrusion departure decision");
+                continue;
+            }
             if (event.type() == DeviceEventType.SPACE_ARRIVED)
                 require(arrived.add(session.sessionId()) && event.occurredAt().equals(session.parkingStartTime()), "Invalid arrival replay data");
             else if (event.type() == DeviceEventType.SPACE_LEFT)
@@ -116,14 +146,14 @@ public final class SnapshotValidator {
             else throw new PersistenceException("Unsupported stored device event");
         }
         for (var session : sessions.values()) {
-            require(arrived.contains(session.sessionId()) == (session.status() != SessionStatus.ASSIGNED
-                    && session.status() != SessionStatus.CANCELLED), "Missing/extra arrival event");
-            require(left.contains(session.sessionId()) == (session.status() == SessionStatus.AWAITING_EXIT || session.status() == SessionStatus.CLOSED),
+            require(arrived.contains(session.sessionId()) == (session.parkingStartTime() != null), "Missing/extra arrival event");
+            require(left.contains(session.sessionId()) == (session.leaveSpaceTime() != null),
                     "Missing/extra departure event");
             require(exited.contains(session.sessionId()) == (session.status() == SessionStatus.CLOSED), "Missing/extra exit event");
         }
         validatePaymentsAndExits(snapshot, sessions, exitEvents, layout, quote, pricing, eligibility);
         validateAlerts(snapshot, sessions, spaces);
+        JournalValidator.validate(snapshot, layout, pricing, sessions, eligibility);
     }
 
     private static void validateAlerts(ParkingSnapshot snapshot, Map<UUID, ParkingSession> sessions, Map<String, ParkingSpaceState> spaces) {
@@ -143,7 +173,7 @@ public final class SnapshotValidator {
             var visit = sessions.get(alert.sessionId());
             require(visit != null && !alert.raisedAt().isBefore(visit.entryTime()), "Alert references missing/future visit");
             if (alert.type() == AlertView.Type.GATE_FAILURE) {
-                require(visit.status() == SessionStatus.AWAITING_EXIT || visit.status() == SessionStatus.CLOSED, "Gate failure has no departing visit");
+                require(visit.status() == SessionStatus.AWAITING_EXIT || visit.status() == SessionStatus.CLOSED || visit.status() == SessionStatus.CANCELLED, "Gate failure has no departing visit");
                 if (alert.active()) require(gateFailures.add(alert.sessionId() + "/" + alert.deviceId()), "Duplicate active gate failure");
                 continue;
             }
@@ -151,8 +181,9 @@ public final class SnapshotValidator {
                     && alert.deviceId() == null, "Invalid/duplicate timeout source");
             switch (alert.type()) {
                 case ARRIVAL_TIMEOUT -> {
-                    require(snapshot.formatVersion() >= 4 && visit.status() == SessionStatus.CANCELLED
-                            && alert.raisedAt().isAfter(visit.arrivalDeadline()) && alert.active(), "Invalid cancellation evidence");
+                    require(snapshot.formatVersion() >= 4 && (visit.status() == SessionStatus.CANCELLED
+                            || (visit.status() == SessionStatus.CLOSED && visit.parkingStartTime() == null))
+                            && alert.raisedAt().isAfter(visit.arrivalDeadline()) && alert.active() == (visit.status() == SessionStatus.CANCELLED), "Invalid cancellation evidence");
                     cancelled.add(visit.sessionId());
                 }
                 case PARKING_OVERTIME -> require(visit.parkingStartTime() != null
@@ -163,7 +194,8 @@ public final class SnapshotValidator {
                 default -> throw new PersistenceException("Unsupported timeout alert");
             }
         }
-        for (var visit : sessions.values()) require(cancelled.contains(visit.sessionId()) == (visit.status() == SessionStatus.CANCELLED),
+        for (var visit : sessions.values()) require(cancelled.contains(visit.sessionId()) == (visit.status() == SessionStatus.CANCELLED
+                || (visit.status() == SessionStatus.CLOSED && visit.parkingStartTime() == null)),
                 "Missing/extra no-show cancellation evidence");
     }
 
@@ -172,26 +204,29 @@ public final class SnapshotValidator {
             ConfiguredPricingService quote, PricingConfig pricing, Map<UUID, MembershipEligibility> eligibility) {
         Set<UUID> requestIds = new HashSet<>(), paymentIds = new HashSet<>();
         Set<Long> sequences = new HashSet<>();
-        Map<UUID, Payment> paid = new HashMap<>();
-        Map<UUID, Long> paidSequence = new HashMap<>();
-        for (var accepted : snapshot.payments()) {
+        CoreJournal journal = new CoreJournal(snapshot.operations().journal());
+        for (var record : journal.records()) require(sequences.add(record.sequence()), "Duplicate operational sequence");
+        Map<UUID, BigDecimal> paid = new HashMap<>();
+        for (var accepted : snapshot.payments().stream().sorted(Comparator.comparingLong(ParkingSnapshot.AcceptedPayment::sequence)).toList()) {
             var request = accepted.request(); var payment = accepted.payment(); var result = accepted.result();
             require(requestIds.add(request.requestId()) && paymentIds.add(payment.paymentId())
                     && sequences.add(accepted.sequence()), "Duplicate payment replay data");
             var visit = sessions.get(payment.sessionId());
-            require(visit != null && visit.leaveSpaceTime() != null, "Payment precedes parking completion");
-            BigDecimal fee = quote.calculateCharge(visit, visit.leaveSpaceTime(), eligibility.get(visit.sessionId()));
+            require(visit != null && (visit.leaveSpaceTime() != null || visit.status() == SessionStatus.CANCELLED || visit.status() == SessionStatus.CLOSED), "Payment precedes parking completion");
+            BigDecimal fee = quote.calculateCharge(visit, visit.leaveSpaceTime() == null ? visit.entryTime() : visit.leaveSpaceTime(), eligibility.get(visit.sessionId()))
+                    .add(journal.fines(visit.sessionId(), accepted.sequence(), accepted.attemptedAt()))
+                    .subtract(journal.credit(visit.sessionId(), accepted.sequence(), accepted.attemptedAt()))
+                    .subtract(paid.getOrDefault(visit.sessionId(), BigDecimal.ZERO));
             require(request.sessionId().equals(payment.sessionId()) && request.amount().compareTo(fee) == 0
                     && payment.amount().compareTo(fee) == 0 && fee.signum() > 0
                     && request.currency().equals(pricing.currency()) && payment.currency().equals(pricing.currency())
                     && request.method() == PaymentMethod.CARD && payment.method() == PaymentMethod.CARD
-                    && !accepted.attemptedAt().isBefore(visit.leaveSpaceTime()), "Invalid payment request/evidence");
+                    && !accepted.attemptedAt().isBefore(visit.leaveSpaceTime() == null ? visit.arrivalDeadline() : visit.leaveSpaceTime()), "Invalid payment request/evidence");
             require(payment.status() == PaymentStatus.PAID || payment.status() == PaymentStatus.FAILED, "Invalid payment outcome");
             boolean success = payment.status() == PaymentStatus.PAID;
             if (success) {
-                require(paid.put(visit.sessionId(), payment) == null
-                        && accepted.attemptedAt().equals(payment.paidAt()), "Duplicate settlement/invalid payment time");
-                paidSequence.put(visit.sessionId(), accepted.sequence());
+                require(accepted.attemptedAt().equals(payment.paidAt()), "Invalid payment time");
+                paid.merge(visit.sessionId(), payment.amount(), BigDecimal::add);
             }
             require(payment.paymentId().equals(result.paymentId()) && payment.status() == result.status()
                     && result.currency().equals(pricing.currency())
@@ -199,21 +234,17 @@ public final class SnapshotValidator {
                     && (success ? result.receipt() != null && !result.receipt().isBlank() : result.receipt() == null),
                     "Payment result/evidence mismatch");
         }
-        for (var accepted : snapshot.payments()) {
-            Payment settled = paid.get(accepted.payment().sessionId());
-            if (settled != null && accepted.payment().status() == PaymentStatus.FAILED)
-                require(accepted.sequence() < paidSequence.get(settled.sessionId()), "Failed attempt after settlement");
-        }
         Set<UUID> observations = new HashSet<>();
         for (var exit : snapshot.exits()) {
             var event = exitEvents.get(exit.eventId());
             require(event != null && observations.add(exit.eventId()) && sequences.add(exit.sequence()) && event.sessionId().equals(exit.sessionId())
                     && layout.gates().contains(exit.gateId()) && exit.currency().equals(pricing.currency()), "Invalid exit evidence binding");
             var visit = sessions.get(exit.sessionId());
-            BigDecimal fee = quote.calculateCharge(visit, visit.leaveSpaceTime(), eligibility.get(visit.sessionId()));
-            Payment settled = paid.get(exit.sessionId());
-            BigDecimal paidAtExit = settled != null && paidSequence.get(visit.sessionId()) < exit.sequence()
-                    && !settled.paidAt().isAfter(visit.exitTime()) ? settled.amount() : BigDecimal.ZERO;
+            BigDecimal fee = quote.calculateCharge(visit, visit.leaveSpaceTime() == null ? visit.entryTime() : visit.leaveSpaceTime(), eligibility.get(visit.sessionId()))
+                    .add(journal.fines(visit.sessionId(), exit.sequence(), visit.exitTime())).subtract(journal.credit(visit.sessionId(), exit.sequence(), visit.exitTime()));
+            BigDecimal paidAtExit = snapshot.payments().stream().filter(p -> p.sequence() < exit.sequence() && p.payment().sessionId().equals(visit.sessionId())
+                    && p.payment().status() == PaymentStatus.PAID && !p.payment().paidAt().isAfter(visit.exitTime()))
+                    .map(p -> p.payment().amount()).reduce(BigDecimal.ZERO, BigDecimal::add);
             require(exit.unpaidAtExit().compareTo(fee.subtract(paidAtExit)) == 0
                     && exit.afterDeadline() == visit.exitTime().isAfter(visit.exitDeadline()), "Invalid exit balance/deadline evidence");
         }

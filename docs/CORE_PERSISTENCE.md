@@ -4,8 +4,9 @@ This milestone distinguishes first installation from normal/crash restart. It co
 visitor lifecycle (`ASSIGNED`, `PARKED`, `AWAITING_EXIT`, `CLOSED`), simulated CARD payments,
 verified member eligibility, space enablement and replay protection. See [payment/exit integration](PAYMENT_EXIT.md),
 [member pricing](MEMBER_PRICING.md) and [backup/restore](BACKUP_RESTORE.md).
-Periodic timeout enforcement, layout migration, tariff activation in a running deployment and
-automatic offsite backup scheduling remain pending.
+Periodic timeout/billing enforcement and local snapshot backups are owned by `PersistentCoreRuntime`;
+see [Core operations](CORE_COMPLETION.md). Layout migration, live tariff activation and offsite backup
+transport are separate deployment concerns.
 
 ## First installation and restart
 
@@ -125,10 +126,11 @@ not the final reporting schema.
 | `mia_member_accounts` | Operator-managed overrides and current paid coverage, keyed by member number |
 | `mia_member_updates` | Exact update requests, original results, time and operation sequence |
 | `mia_subscription_purchases` | Monthly purchase/renewal request, simulated outcome, paid interval and operation sequence |
+| `mia_operations_log` | Append-only traffic, security, fines, accruals, invoices, simulated settlements and zone transition journal |
 
-Stored versions 1, 2 and 3 remain readable after createSchema adds any missing empty tables. The
-first successful mutation upgrades metadata to version 4 in the same transaction. Existing data
-is never reinitialized or repriced. An older binary that does not understand version 4 cannot
+Stored versions 1, 2, 3 and 4 remain readable after createSchema adds any missing empty tables. The
+first successful mutation upgrades metadata to version 5 in the same transaction. Existing data
+is never reinitialized or repriced. An older binary that does not understand version 5 cannot
 read the upgraded deployment. The archive format version is separate from this storage version.
 
 The row-key/payload relationship and cross-record lifecycle invariants are checked on recovery.
@@ -171,7 +173,8 @@ Gate names are arbitrary IDs; their spelling is not a machine-readable entry/exi
 
 - A exposes `halls()`, `getGateIds()`, `getZones()` and `getParkingSpaces(zoneId)` from the catalog.
 - B binds space sensors to the actual generated space IDs. The A/B demo already does this dynamically.
-  Exit sensor/gate roles use the explicit binding file described in PAYMENT_EXIT.md; entry-terminal capture remains pending.
+  Exit sensor/gate roles use the explicit binding file described in PAYMENT_EXIT.md. Entry detection,
+  explicit entrance binding and actual crossing use the additive contract in CORE_COMPLETION.md.
 - C should use `getZones()` to keep empty configured zones visible, and query the current bays for
   each zone. Deriving zones only from populated bays loses empty zones. The current GUI preview
   must connect to the real shared Core for billing; a Mock service preview is not an A/B/C integration test.

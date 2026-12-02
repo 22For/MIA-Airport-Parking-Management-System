@@ -28,7 +28,7 @@ public record ParkingSnapshot(int formatVersion, String airportJson, String pric
         List<ParkingSession> sessions, List<AcceptedEntry> entries, List<DeviceEvent> events,
         List<AcceptedPayment> payments, List<ObservedExit> exits,
         List<MemberDirectory.Profile> members, List<SessionEligibility> sessionEligibility, OperationsSnapshot operations) {
-    public static final int CURRENT_VERSION = 4;
+    public static final int CURRENT_VERSION = 5;
     public record SessionEligibility(UUID sessionId, MembershipEligibility eligibility) {
         public SessionEligibility { Objects.requireNonNull(sessionId); Objects.requireNonNull(eligibility); }
     }
@@ -88,6 +88,8 @@ public record ParkingSnapshot(int formatVersion, String airportJson, String pric
         sessionEligibility = List.copyOf(sessionEligibility == null && formatVersion < 3 ? List.of() : sessionEligibility);
         if (operations == null && formatVersion < 4) operations = OperationsSnapshot.empty();
         Objects.requireNonNull(operations);
+        if (formatVersion < 5 && !operations.journal().isEmpty())
+            throw new IllegalArgumentException("Older snapshots cannot contain the operational journal");
         if (formatVersion < 4 && !operations.equals(OperationsSnapshot.empty()))
             throw new IllegalArgumentException("Older snapshots cannot contain operations records");
         if (formatVersion == 1 && (!payments.isEmpty() || !exits.isEmpty()))

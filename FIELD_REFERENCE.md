@@ -11,8 +11,9 @@ inferred from an ID's spelling. Explicit exit binding is documented in `docs/PAY
 Leader-approved membership addition: `MembershipService.findEligibility(String, Instant)` returns
 `Optional<MembershipEligibility>`; legacy implementations inherit Optional.empty(). Core requires
 verified entry-time eligibility for member billing. Its later pricing uses the saved copy, not
-an untrusted category from a customer or a fresh lookup that could rewrite history. The shared
-EntryRequest and SessionView components are unchanged. See `docs/MEMBER_PRICING.md`.
+an untrusted category from a customer or a fresh lookup that could rewrite history. See
+`docs/MEMBER_PRICING.md` for that earlier milestone. The later approved operations additions
+are documented in `docs/CORE_COMPLETION.md`; old source constructors remain available.
 
 Persistence is owned by Core (`mia.parking.core.persistence`); its storage records are not new
 GUI/device DTOs. A resumed service preserves the existing shared models, session IDs, timestamps,
@@ -21,8 +22,9 @@ report fresh status. See `docs/CORE_PERSISTENCE.md` for initialization and trans
 
 | Field | Java type | Nullable | Contract |
 |---|---|---|---|
-| `Vehicle.plateNumber` | `String` | No | Canonical uppercase, whitespace removed by Core |
+| `Vehicle.plateNumber` | `String` | No | Nonblank identity supplied by the entry/device flow; comparisons are exact |
 | `Vehicle.countryCode` | `String` | No | ISO country code |
+| `Vehicle.kind` | `VehicleKind` | No | CAR, MOTORCYCLE or COMMERCIAL; old two-argument constructor defaults to CAR |
 | `RegisteredUser.userId` | `UUID` | No | Stable registered user ID |
 | `RegisteredUser.displayName` | `String` | No | Nonblank name |
 | `RegisteredUser.membershipNumber` | `String` | Yes | Unique when supplied |
@@ -48,9 +50,9 @@ report fresh status. See `docs/CORE_PERSISTENCE.md` for initialization and trans
 | `ParkingSession.vehicle` | `Vehicle` | No | Vehicle visiting |
 | `ParkingSession.registeredUserId` | `UUID` | Yes | Null for occasional visitors |
 | `ParkingSession.membershipNumber` | `String` | Yes | Validated membership if provided; independent of user registration |
-| `ParkingSession.flightNumber` | `String` | No | Flight supplied at entry |
+| `ParkingSession.flightNumber` | `String` | Yes | Resolved flight; may be absent for hall-only input |
 | `ParkingSession.hall` | `Hall` | No | Requested hall |
-| `ParkingSession.airline` | `String` | No | Airline supplied at entry |
+| `ParkingSession.airline` | `String` | Yes | Resolved airline; may be absent for hall-only input |
 | `ParkingSession.plannedDuration` | `Duration` | No | Positive resolved duration; never null |
 | `ParkingSession.pricingSchemeId` | `String` | Yes | Required with selectedTariffOptionId in pricing-enabled Core; null only for older unpriced fixtures |
 | `ParkingSession.selectedTariffOptionId` | `String` | Yes | Package fixed at entry; preserved through all state transitions |
@@ -62,7 +64,7 @@ report fresh status. See `docs/CORE_PERSISTENCE.md` for initialization and trans
 | `ParkingSession.arrivalDeadline` | `Instant` | No | Deadline to reach assigned bay |
 | `ParkingSession.parkingStartTime` | `Instant` | Yes | Set only on confirmed space arrival |
 | `ParkingSession.leaveSpaceTime` | `Instant` | Yes | Set on confirmed space departure |
-| `ParkingSession.exitDeadline` | `Instant` | Yes | Set together with leaveSpaceTime |
+| `ParkingSession.exitDeadline` | `Instant` | Yes | Normally set with leaveSpaceTime; a CLOSED unparked no-show retains its arrival deadline as the original overdue boundary |
 | `ParkingSession.exitTime` | `Instant` | Yes | Set on confirmed airport exit |
 | `Payment.paymentId` | `UUID` | No | Stable ID |
 | `Payment.sessionId` | `UUID` | No | Charged visit |
@@ -74,9 +76,10 @@ report fresh status. See `docs/CORE_PERSISTENCE.md` for initialization and trans
 | `Payment.reference` | `String` | Yes | Provider or receipt reference |
 | `EntryRequest.requestId` | `UUID` | No | Idempotency key |
 | `EntryRequest.vehicle` | `Vehicle` | No | Required vehicle |
-| `EntryRequest.flightNumber` | `String` | No | Required flight |
-| `EntryRequest.hall` | `Hall` | No | Required hall |
-| `EntryRequest.airline` | `String` | No | Required airline |
+| `EntryRequest.flightNumber` | `String` | Yes | At least one of flightNumber, hall, airline is required; known flight resolves its destination |
+| `EntryRequest.hall` | `Hall` | Yes | Configured destination hall; must agree with a supplied catalog flight |
+| `EntryRequest.airline` | `String` | Yes | Airline-only input selects its earliest upcoming configured flight |
+| `EntryRequest.entranceGateId` | `String` | Yes | Configured Gate ID used for the initial travel budget; old constructors default null |
 | `EntryRequest.requestedDuration` | `Duration` | Yes | Legacy input; when pricing is connected it must match exactly one option, or agree with an explicit option ID |
 | `EntryRequest.selectedTariffOptionId` | `String` | Yes | Configured package ID; null with null duration means default; unknown/conflicting selection fails before allocation |
 | `EntryRequest.membershipNumber` | `String` | Yes | Optional; Core validates eligibility |
@@ -113,7 +116,7 @@ report fresh status. See `docs/CORE_PERSISTENCE.md` for initialization and trans
 | `SessionView.leaveSpaceTime` | `Instant` | Yes | Confirmed departure |
 | `SessionView.exitDeadline` | `Instant` | Yes | Exit deadline |
 | `SessionView.exitTime` | `Instant` | Yes | Exit |
-| `SessionView.amountDue` | `BigDecimal` | No | Unpaid balance: gross quote minus PAID amounts; zero before parking and after full settlement; gross parking fee freezes at bay departure |
+| `SessionView.amountDue` | `BigDecimal` | No | Immediate balance: parking plus confirmed fines minus paid/automatic-settled/deferred amounts; unpaid monthly debt is queried separately; parking fee freezes at bay departure |
 | `SessionView.currency` | `Currency` | No | Balance currency |
 | `DashboardView.generatedAt` | `Instant` | No | Snapshot time |
 | `DashboardView.spaces` | `List<SpaceView>` | No | Immutable complete space list |
@@ -132,9 +135,9 @@ report fresh status. See `docs/CORE_PERSISTENCE.md` for initialization and trans
 | `DeviceEvent.deviceId` | `String` | No | Configured emitting device |
 | `DeviceEvent.type` | `DeviceEventType` | No | Event discriminator |
 | `DeviceEvent.occurredAt` | `Instant` | No | Device observation; Core checks clock skew |
-| `DeviceEvent.sessionId` | `UUID` | Yes | Required for arrival, departure and exit |
+| `DeviceEvent.sessionId` | `UUID` | Yes | Required for bay arrival/departure and exit; null for detection; optional only for an unidentified physical ENTRY_PASSED |
 | `DeviceEvent.spaceId` | `String` | Yes | Required for space arrival/departure |
-| `DeviceEvent.vehicle` | `Vehicle` | Yes | Required for entry detection |
+| `DeviceEvent.vehicle` | `Vehicle` | Yes | Required for ENTRY_DETECTED and ENTRY_PASSED; if supplied for a known visit it must match |
 | `DeviceEvent.detail` | `String` | Yes | Required for device fault; optional diagnostic otherwise |
 
 Entry milestone additions: Hall.id is a nonblank configured identifier. SpaceView.groupId is populated for all configured bays and may be null in older GUI fixtures. ParkingSpace.hall and SpaceView.hall describe the closest hall; EntryRequest.hall and ParkingSession.hall describe the requested destination. Group distance maps use whole metres. See README for the airport JSON schema.
@@ -142,7 +145,9 @@ Entry milestone additions: Hall.id is a nonblank configured identifier. SpaceVie
 ## Approved operational and membership additions
 
 See [operation rules and GUI/device integration](docs/OPERATIONS_MEMBERSHIP.md) for examples.
-Existing EntryRequest, SessionView, Payment and DeviceEvent components remain unchanged.
+That milestone retained EntryRequest, SessionView, Payment and DeviceEvent components. The later
+operations extension adds EntryRequest.entranceGateId and nullable destination alternatives;
+SessionView, Payment and DeviceEvent component lists are still unchanged.
 
 | Record / fields | Meaning |
 | --- | --- |

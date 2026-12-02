@@ -1,0 +1,24 @@
+/* Team member 1 (Core): Yanli Zhang (2026248006)
+ * Team member 2 (Devices): Zhuoyan Zhu (2026248025)
+ * Team member 3 (GUI): Meizhu Pan (2026248067)
+ */
+package mia.parking.service;
+
+import java.time.*;
+import java.util.*;
+import mia.parking.dto.*;
+
+/** Additive A/B/C contract: obtain it from the same EntryParkingService instance as ParkingService. */
+public interface CoreOperationsService {
+    List<FlightView> getFlights();
+    List<CoreOperationsView.SpacePolicy> getSpacePolicies();
+    List<CoreOperationsView.ZoneCapacity> getZoneCapacity();
+    List<CoreOperationsView.IncidentStatus> getIncidents();
+    CoreRecord.Decision resolveIncident(IncidentResolutionRequest request);
+    List<CoreOperationsView.InvoiceStatus> getInvoices(String membershipNumber);
+    CoreRecord.Settlement settleInvoice(UUID requestId, UUID invoiceId);
+    List<CoreRecord> getOperationalRecords();
+    List<CoreOperationsView.VisitDetails> getVisitHistory(Instant fromInclusive, Instant toExclusive);
+    CoreOperationsView.Statistics statistics(Instant fromInclusive, Instant toExclusive, Duration sampleInterval);
+    void requestEntrance(UUID sessionId, String gateId);
+}

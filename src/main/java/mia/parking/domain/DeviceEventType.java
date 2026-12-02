@@ -4,4 +4,4 @@
  */
 package mia.parking.domain;
 
-public enum DeviceEventType { ENTRY_DETECTED, SPACE_ARRIVED, SPACE_LEFT, EXIT_DETECTED, DEVICE_FAULT }
+public enum DeviceEventType { ENTRY_DETECTED, ENTRY_PASSED, SPACE_ARRIVED, SPACE_LEFT, EXIT_DETECTED, DEVICE_FAULT }
