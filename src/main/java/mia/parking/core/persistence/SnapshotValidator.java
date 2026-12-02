@@ -8,6 +8,8 @@ import java.util.*;
 import java.math.BigDecimal;
 import java.time.Clock;
 import mia.parking.core.membership.MemberDirectory;
+import mia.parking.core.membership.MemberRegistry;
+import mia.parking.dto.AlertView;
 import mia.parking.core.AirportLayout;
 import mia.parking.core.pricing.ConfiguredPricingService;
 import mia.parking.core.pricing.PricingConfig;
@@ -20,6 +22,8 @@ public final class SnapshotValidator {
     public static void validate(ParkingSnapshot snapshot, AirportLayout layout, PricingConfig pricing) {
         var quote = new ConfiguredPricingService(pricing);
         new MemberDirectory(snapshot.members(), Clock.systemUTC()).validateAgainst(pricing);
+        var operations = snapshot.operations();
+        MemberRegistry.restore(snapshot.members(), pricing, Clock.systemUTC(), operations.accounts(), operations.updates(), operations.purchases());
         Map<UUID, MembershipEligibility> eligibility = new HashMap<>();
         for (var evidence : snapshot.sessionEligibility())
             require(eligibility.put(evidence.sessionId(), evidence.eligibility()) == null, "Duplicate visit eligibility");
@@ -35,7 +39,7 @@ public final class SnapshotValidator {
             require(layout.halls().contains(session.hall()), "Session references an unknown hall");
             require(session.arrivalDeadline().equals(session.entryTime().plus(snapshot.arrivalWindow())), "Invalid arrival deadline");
             switch (session.status()) {
-                case ASSIGNED -> require(session.parkingStartTime() == null && session.leaveSpaceTime() == null
+                case ASSIGNED, CANCELLED -> require(session.parkingStartTime() == null && session.leaveSpaceTime() == null
                         && session.exitDeadline() == null && session.exitTime() == null, "Assigned session has parking timestamps");
                 case PARKED, AWAITING_EXIT, CLOSED -> {
                     require(session.parkingStartTime() != null && !session.parkingStartTime().isBefore(session.entryTime())
@@ -89,6 +93,13 @@ public final class SnapshotValidator {
         Map<UUID, mia.parking.device.DeviceEvent> exitEvents = new HashMap<>();
         for (var event : snapshot.events()) {
             require(eventIds.add(event.eventId()), "Duplicate stored event");
+            if (event.type() == DeviceEventType.DEVICE_FAULT) {
+                require(snapshot.formatVersion() >= 4 && event.sessionId() == null && event.spaceId() == null && event.vehicle() == null
+                        && event.detail() != null && !event.detail().isBlank()
+                        && operations.alerts().stream().anyMatch(a -> a.type() == AlertView.Type.DEVICE_FAULT
+                            && event.deviceId().equals(a.deviceId())), "Invalid fault replay evidence");
+                continue;
+            }
             var session = sessions.get(event.sessionId());
             require(session != null, "Stored event references a missing session");
             if (event.type() == DeviceEventType.EXIT_DETECTED) {
@@ -105,12 +116,55 @@ public final class SnapshotValidator {
             else throw new PersistenceException("Unsupported stored device event");
         }
         for (var session : sessions.values()) {
-            require(arrived.contains(session.sessionId()) == (session.status() != SessionStatus.ASSIGNED), "Missing/extra arrival event");
+            require(arrived.contains(session.sessionId()) == (session.status() != SessionStatus.ASSIGNED
+                    && session.status() != SessionStatus.CANCELLED), "Missing/extra arrival event");
             require(left.contains(session.sessionId()) == (session.status() == SessionStatus.AWAITING_EXIT || session.status() == SessionStatus.CLOSED),
                     "Missing/extra departure event");
             require(exited.contains(session.sessionId()) == (session.status() == SessionStatus.CLOSED), "Missing/extra exit event");
         }
         validatePaymentsAndExits(snapshot, sessions, exitEvents, layout, quote, pricing, eligibility);
+        validateAlerts(snapshot, sessions, spaces);
+    }
+
+    private static void validateAlerts(ParkingSnapshot snapshot, Map<UUID, ParkingSession> sessions, Map<String, ParkingSpaceState> spaces) {
+        Set<UUID> ids = new HashSet<>(), cancelled = new HashSet<>();
+        Set<String> timeouts = new HashSet<>(), activeFaults = new HashSet<>(), gateFailures = new HashSet<>();
+        for (var alert : snapshot.operations().alerts()) {
+            require(ids.add(alert.alertId()), "Duplicate alert ID");
+            require(alert.spaceId() == null || spaces.containsKey(alert.spaceId()), "Alert references an unknown bay");
+            if (alert.type() == AlertView.Type.DEVICE_FAULT) {
+                if (alert.active()) {
+                    require(activeFaults.add(alert.deviceId()), "Duplicate active device fault");
+                    require(alert.spaceId() == null || spaces.get(alert.spaceId()).operation() == OperationalStatus.DISABLED,
+                            "Active bay fault requires a disabled space");
+                }
+                continue;
+            }
+            var visit = sessions.get(alert.sessionId());
+            require(visit != null && !alert.raisedAt().isBefore(visit.entryTime()), "Alert references missing/future visit");
+            if (alert.type() == AlertView.Type.GATE_FAILURE) {
+                require(visit.status() == SessionStatus.AWAITING_EXIT || visit.status() == SessionStatus.CLOSED, "Gate failure has no departing visit");
+                if (alert.active()) require(gateFailures.add(alert.sessionId() + "/" + alert.deviceId()), "Duplicate active gate failure");
+                continue;
+            }
+            require(timeouts.add(alert.type() + "/" + alert.sessionId()) && visit.spaceId().equals(alert.spaceId())
+                    && alert.deviceId() == null, "Invalid/duplicate timeout source");
+            switch (alert.type()) {
+                case ARRIVAL_TIMEOUT -> {
+                    require(snapshot.formatVersion() >= 4 && visit.status() == SessionStatus.CANCELLED
+                            && alert.raisedAt().isAfter(visit.arrivalDeadline()) && alert.active(), "Invalid cancellation evidence");
+                    cancelled.add(visit.sessionId());
+                }
+                case PARKING_OVERTIME -> require(visit.parkingStartTime() != null
+                        && alert.raisedAt().isAfter(visit.parkingStartTime().plus(visit.plannedDuration()))
+                        && alert.active() == (visit.status() == SessionStatus.PARKED), "Invalid parking-overtime evidence");
+                case EXIT_TIMEOUT -> require(visit.exitDeadline() != null && alert.raisedAt().isAfter(visit.exitDeadline())
+                        && alert.active() == (visit.status() == SessionStatus.AWAITING_EXIT), "Invalid exit-timeout evidence");
+                default -> throw new PersistenceException("Unsupported timeout alert");
+            }
+        }
+        for (var visit : sessions.values()) require(cancelled.contains(visit.sessionId()) == (visit.status() == SessionStatus.CANCELLED),
+                "Missing/extra no-show cancellation evidence");
     }
 
     private static void validatePaymentsAndExits(ParkingSnapshot snapshot, Map<UUID, ParkingSession> sessions,

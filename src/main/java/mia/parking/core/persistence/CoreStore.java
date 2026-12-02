@@ -5,6 +5,9 @@
 package mia.parking.core.persistence;
 
 import java.util.Optional;
+import java.util.List;
+import mia.parking.dto.*;
+import mia.parking.core.membership.MembershipRecords;
 import mia.parking.device.DeviceEvent;
 import mia.parking.domain.ParkingSession;
 import mia.parking.domain.ParkingSpaceState;
@@ -17,7 +20,13 @@ public interface CoreStore {
     record Change(ParkingSpaceState space, ParkingSession session,
                   ParkingSnapshot.AcceptedEntry entry, DeviceEvent event,
                   ParkingSnapshot.AcceptedPayment payment, ParkingSnapshot.ObservedExit exit,
-                  ParkingSnapshot.SessionEligibility eligibility) {
+                  ParkingSnapshot.SessionEligibility eligibility, OperationsChange operations) {
+        public Change(ParkingSpaceState space, ParkingSession session,
+                      ParkingSnapshot.AcceptedEntry entry, DeviceEvent event,
+                      ParkingSnapshot.AcceptedPayment payment, ParkingSnapshot.ObservedExit exit,
+                      ParkingSnapshot.SessionEligibility eligibility) {
+            this(space, session, entry, event, payment, exit, eligibility, OperationsChange.empty());
+        }
         public Change(ParkingSpaceState space, ParkingSession session,
                       ParkingSnapshot.AcceptedEntry entry, DeviceEvent event) {
             this(space, session, entry, event, null, null);
@@ -27,6 +36,20 @@ public interface CoreStore {
                       ParkingSnapshot.AcceptedPayment payment, ParkingSnapshot.ObservedExit exit) {
             this(space, session, entry, event, payment, exit, null);
         }
+        public Change withAlerts(List<AlertView> alerts) {
+            return new Change(space, session, entry, event, payment, exit, eligibility,
+                    new OperationsChange(alerts, operations.account(), operations.update(), operations.purchase()));
+        }
+        public static Change membership(MemberAccountView account, MembershipRecords.Update update, MembershipRecords.Purchase purchase) {
+            return new Change(null, null, null, null, null, null, null,
+                    new OperationsChange(List.of(), account, update, purchase));
+        }
+    }
+
+    record OperationsChange(List<AlertView> alerts, MemberAccountView account,
+                            MembershipRecords.Update update, MembershipRecords.Purchase purchase) {
+        public OperationsChange { alerts = List.copyOf(alerts); }
+        public static OperationsChange empty() { return new OperationsChange(List.of(), null, null, null); }
     }
 
     Optional<Stored> load();

@@ -105,7 +105,7 @@ integration test also abruptly terminates a separate JVM after committing a park
 
 ## What is stored
 
-Nine InnoDB tables use the default `mia_` prefix. Runtime changes update the affected records,
+Thirteen InnoDB tables use the default `mia_` prefix. Runtime changes update the affected records,
 not every bay. Records contain versioned JSON payloads so existing Java records can be restored
 without losing Instant nanoseconds or Duration precision; this is a recovery-oriented schema,
 not the final reporting schema.
@@ -116,15 +116,19 @@ not the final reporting schema.
 | `mia_spaces` | One row per stable bay ID: occupancy, operational state, occupant session, version and update time |
 | `mia_sessions` | One row per visit, including all current timestamps and bound tariff IDs |
 | `mia_requests` | Accepted entry request and original result, keyed by request UUID |
-| `mia_events` | Accepted arrival/departure/physical-exit payloads, keyed by event UUID |
+| `mia_events` | Accepted arrival/departure/physical-exit/fault payloads, keyed by event UUID |
 | `mia_payments` | Exact payment request, original result and simulated payment evidence, keyed by request UUID |
 | `mia_exits` | Physical exit gate, unpaid balance at observation, overdue flag and audit order, keyed by event UUID |
 | `mia_members` | Verified registered-user/eligibility profile, keyed by membership number |
 | `mia_visit_memberships` | Immutable entry-time eligibility, keyed by visit UUID |
+| `mia_alerts` | Active/resolved incidents, keyed by alert UUID |
+| `mia_member_accounts` | Operator-managed overrides and current paid coverage, keyed by member number |
+| `mia_member_updates` | Exact update requests, original results, time and operation sequence |
+| `mia_subscription_purchases` | Monthly purchase/renewal request, simulated outcome, paid interval and operation sequence |
 
-Stored versions 1 and 2 remain readable after createSchema adds any missing empty tables. The
-first successful mutation upgrades metadata to version 3 in the same transaction. Existing data
-is never reinitialized or repriced. An older binary that does not understand version 3 cannot
+Stored versions 1, 2 and 3 remain readable after createSchema adds any missing empty tables. The
+first successful mutation upgrades metadata to version 4 in the same transaction. Existing data
+is never reinitialized or repriced. An older binary that does not understand version 4 cannot
 read the upgraded deployment. The archive format version is separate from this storage version.
 
 The row-key/payload relationship and cross-record lifecycle invariants are checked on recovery.
@@ -137,6 +141,9 @@ would not be sufficient if the source file changed. All visits in this deploymen
 that saved tariff version. Explicit new-version activation/migration is a later milestone.
 
 Device ONLINE/OFFLINE/FAULT observations are live connection state and are not restored as ONLINE.
+Fault incidents and disabled bay state are durable, independently of that live status. No-show
+cancellation commits with bay release and its alert; managed member changes and monthly coverage
+commit with their replay/audit records. Recovery validates both account and incident evidence.
 After recovery, B reconnects/re-registers each device and reports a fresh status. C initially sees
 no devices until those reports arrive. Bay/session occupancy is recovered independently of that
 device reconnection. Physical sensor reconciliation after an outage is still future work.
@@ -177,7 +184,7 @@ For database verification, create a separate test database and set `MIA_TEST_DB_
 and drop only those tables afterward; the test account needs CREATE, SELECT, INSERT, UPDATE,
 DELETE and DROP permissions in the dedicated test database.
 
-The full suite passes 198 tests, including 27 real-MySQL cases, with the test environment enabled.
+The full suite passes 238 tests, including 40 real-MySQL cases, with the test environment enabled.
 It includes configuration, pricing, devices, payment/exit, MySQL recovery and backup restoration.
 MySQL cases are explicitly skipped when
 `MIA_TEST_DB_URL` is absent. Database tests use a dedicated database on local MySQL 8.4.13, including:
@@ -191,6 +198,9 @@ MySQL cases are explicitly skipped when
 - Non-destructive version 1/2 upgrades, payment/exit transaction rollback and lost payment COMMIT acknowledgement.
 - Saved member eligibility, discount/monthly quotes, member payment/exit history and entry rollback.
 - Backup export, loss of temporary source tables, restoration, tamper rejection and restore rollback.
+- Atomic no-show cancellation/alerts, fault disablement/recovery, managed accounts and monthly
+  purchase replay, declined outcomes, lost monthly COMMIT acknowledgement, format 3 -> 4 migration,
+  old archives without an operations field and new operations-backup rollback/restore.
 
 Generation of 1000 sensors and one sample journey also passes. This is not a benchmark of 1000
 simultaneous vehicles or a completed GUI performance test. Database-server crash/power-loss,

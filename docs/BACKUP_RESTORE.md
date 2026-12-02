@@ -53,6 +53,8 @@ snapshot text and the snapshot itself. It includes:
 - Entry request and sensor event replay records.
 - Payment requests, results and simulated receipts, plus physical exit audit evidence.
 - Verified member directory and each visit's entry-time eligibility snapshot.
+- Active/resolved incidents, managed member accounts, exact profile-change requests and monthly
+  purchase/renewal history (storage format 4). Recovery validates the account ledger and cancellation evidence.
 
 Database credentials, JDBC passwords, live device ONLINE reports and gate openings are excluded.
 Backups still contain application data such as vehicle identifiers and member records; share a

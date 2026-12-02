@@ -83,10 +83,10 @@ the exact deadline is inclusive. One gate keeps its pending authorization until 
 crossing is observed or its permission expires. A visit cannot obtain two simultaneous gate
 openings. Offline/faulty devices block authorization. No new travel penalty is invented here.
 
-At the next otherwise-eligible request for that gate, Core checks the pending owner's exit deadline.
+On a CoreMonitor tick or the next otherwise-eligible request, Core checks the pending owner's exit deadline.
 Strictly after the deadline, Core commands CLOSE first; only a successful return releases the old
 authorization and permits the new OPEN. Failed CLOSE returns DEVICE_FAILURE and keeps the reservation
-for retry. This is cleanup during an exit request, not a background timeout scanner. It does not
+for retry. The monitor records a GATE_FAILURE and retries; an exit request reports DEVICE_FAILURE. Cleanup does not
 close the old visit, change its payment, or manufacture an exit time. The overdue owner still needs
 the separate overdue-handling workflow to request opening for itself.
 
@@ -119,7 +119,7 @@ and are reused unchanged. Member billing is now covered by [MEMBER_PRICING.md](M
 Use the existing environment settings from [CORE_PERSISTENCE.md](CORE_PERSISTENCE.md). On an
 already initialized database, do **not** run init again. `createSchema()` only adds missing tables.
 Version 1/2 deployments keep their original configuration, bays, visits and replay keys; the first
-successful mutation atomically changes the stored format to version 3. Downgrading to an older
+successful mutation atomically changes the stored format to version 4. Downgrading to an older
 application after this change is unsupported. Live device status and gate openings are not restored.
 
 Run each command separately, finishing leave/pay/exit within the configured exit grace:
@@ -151,7 +151,7 @@ snapshot tool; member eligibility adds two further tables described in CORE_PERS
 ## Verification for this milestone
 
 The initial payment milestone passed 126 tests, including 18 real-MySQL cases. The extended
-member/backup suite and gate-review regressions now pass 198, including 27 real-MySQL cases,
+member/backup suite and gate-review regressions passed 198, including 27 real-MySQL cases,
 with no skips when enabled. The six added gate cases cover expiry with/without device restart,
 the inclusive deadline, a different vehicle's crossing, crossing at another gate and failed CLOSE
 followed by retry. The review's two reported failures were reproduced before the fix.

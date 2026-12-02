@@ -19,11 +19,13 @@ import mia.parking.core.pricing.ConfiguredPricingService;
 import mia.parking.core.pricing.PricingConfig;
 import mia.parking.core.pricing.ChargeBreakdown;
 import mia.parking.core.membership.MemberDirectory;
+import mia.parking.core.membership.MemberRegistry;
 import mia.parking.core.persistence.*;
 import mia.parking.core.payment.CardPaymentSimulator;
+import mia.parking.core.payment.SubscriptionPaymentSimulator;
 
 /** Core state with optional transactional persistence. Existing constructors retain isolated in-memory demos. */
-public final class EntryParkingService implements ParkingService, DeviceEventHandler, mia.parking.device.DeviceStatusReporter {
+public final class EntryParkingService implements ParkingService, MembershipManagementService, DeviceEventHandler, mia.parking.device.DeviceStatusReporter {
     private final Map<String, DeviceView> devices = new LinkedHashMap<>();
 
     @Override public List<ZoneView> getZones() { return layout.zones(); }
@@ -31,8 +33,19 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
 
     @Override public synchronized List<DeviceView> getDevices() { return List.copyOf(devices.values()); }
 
-    @Override public synchronized void reportDeviceStatus(DeviceView device) {
-        devices.put(device.deviceId(), device);
+    @Override public void reportDeviceStatus(DeviceView device) {
+        Objects.requireNonNull(device);
+        boolean notify = false;
+        synchronized (this) {
+            ensureUsable();
+            if (device.operationalStatus() == DeviceView.Status.FAULT) { applyFault(device, null); notify = true; }
+            else if (device.operationalStatus() == DeviceView.Status.ONLINE) {
+                var resolved = resolveAlerts(AlertView.Type.DEVICE_FAULT, null, device.deviceId(), clock.instant());
+                if (!resolved.isEmpty()) { saveAlerts(resolved); notify = true; }
+            }
+            devices.put(device.deviceId(), device);
+        }
+        if (notify) publish();
     }
     private record Accepted(EntryRequest request, EntryResult result) {}
     private final AirportLayout layout;
@@ -42,10 +55,14 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
     private final Duration exitGrace;
     private final Currency currency;
     private final ConfiguredPricingService pricing;
+    private final PricingConfig pricingConfig;
     private CoreStore store;
     private long storedRevision;
     private boolean persistenceFailed;
-    private final MembershipService memberships;
+    private MembershipService memberships;
+    private MemberRegistry memberRegistry;
+    private SubscriptionPaymentSimulator subscriptionSimulator = SubscriptionPaymentSimulator.approving();
+    private final Map<UUID, AlertView> alerts = new LinkedHashMap<>();
     private final Map<String,ParkingSpaceState> states = new LinkedHashMap<>();
     private final Map<UUID,ParkingSession> sessions = new LinkedHashMap<>();
     private final Map<UUID, MembershipEligibility> sessionEligibility = new LinkedHashMap<>();
@@ -89,7 +106,12 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
         this.arrivalWindow = positive(arrivalWindow);
         this.currency = Objects.requireNonNull(currency);
         this.pricing = pricingConfig == null ? null : new ConfiguredPricingService(pricingConfig);
+        this.pricingConfig = pricingConfig;
         this.memberships = memberships.orElse(null);
+        if (pricingConfig != null && (this.memberships == null || this.memberships instanceof MemberDirectory)) {
+            this.memberRegistry = new MemberRegistry(this.memberships instanceof MemberDirectory d ? d.profiles() : List.of(), pricingConfig, clock);
+            this.memberships = memberRegistry;
+        }
         for (AirportLayout.Bay bay : layout.bays()) {
             String id = bay.space().spaceId();
             states.put(id, new ParkingSpaceState(id, OccupancyStatus.FREE,
@@ -135,6 +157,10 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
             snapshot.events().forEach(e -> core.processedEvents.put(e.eventId(), e));
             snapshot.payments().forEach(p -> core.payments.put(p.request().requestId(), p));
             snapshot.exits().forEach(e -> core.exits.put(e.sessionId(), e));
+            var ops = snapshot.operations();
+            core.memberRegistry = MemberRegistry.restore(snapshot.members(), pricing, clock, ops.accounts(), ops.updates(), ops.purchases());
+            core.memberships = core.memberRegistry;
+            ops.alerts().forEach(a -> core.alerts.put(a.alertId(), a));
             core.financialSequence = Math.max(snapshot.payments().stream().mapToLong(ParkingSnapshot.AcceptedPayment::sequence).max().orElse(0),
                     snapshot.exits().stream().mapToLong(ParkingSnapshot.ObservedExit::sequence).max().orElse(0));
             core.storedRevision = saved.revision();
@@ -244,6 +270,13 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
             }
             if (event.type() == DeviceEventType.EXIT_DETECTED) {
                 applyPhysicalExit(event);
+            } else if (event.type() == DeviceEventType.DEVICE_FAULT) {
+                DeviceView device = devices.get(event.deviceId());
+                if (device == null || device.operationalStatus() != DeviceView.Status.FAULT || event.sessionId() != null
+                        || event.spaceId() != null || event.vehicle() != null || event.occurredAt().isAfter(clock.instant())
+                        || event.detail() == null || event.detail().isBlank())
+                    throw new ParkingException(ErrorCode.INVALID_REQUEST, "Fault event requires a registered FAULT device and no visit payload");
+                applyFault(device, event);
             } else applyBayEvent(event);
         }
         publish();
@@ -283,7 +316,10 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
         ParkingSpaceState updatedBay = new ParkingSpaceState(bay.spaceId(),
                 leaving ? OccupancyStatus.FREE : OccupancyStatus.OCCUPIED, bay.operation(),
                 leaving ? null : visit.sessionId(), bay.version() + 1, now);
-        persist(new CoreStore.Change(updatedBay, updatedVisit, null, event));
+        var resolved = leaving ? finishVisitAlert(AlertView.Type.PARKING_OVERTIME, visit,
+                observed.isAfter(visit.parkingStartTime().plus(visit.plannedDuration())), now) : List.<AlertView>of();
+        persist(new CoreStore.Change(updatedBay, updatedVisit, null, event).withAlerts(resolved));
+        applyAlerts(resolved);
         sessions.put(visit.sessionId(), updatedVisit);
         states.put(bay.spaceId(), updatedBay);
         processedEvents.put(event.eventId(), event);
@@ -329,6 +365,10 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
             ensureUsable();
             ParkingSpaceState s = states.get(id);
             if (s == null) throw new ParkingException(ErrorCode.NOT_FOUND, "Unknown space: " + id);
+            Objects.requireNonNull(operation);
+            if (operation == OperationalStatus.ENABLED && alerts.values().stream().anyMatch(a ->
+                    a.active() && a.type() == AlertView.Type.DEVICE_FAULT && id.equals(a.spaceId())))
+                throw new ParkingException(ErrorCode.DEVICE_FAILURE, "Repair and report ONLINE before re-enabling this space");
             if (s.operation() == operation) return;
             ParkingSpaceState changed = new ParkingSpaceState(id, s.occupancy(), operation, s.sessionId(), s.version()+1, clock.instant());
             persist(new CoreStore.Change(changed, null, null, null));
@@ -419,7 +459,12 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
         exitBindings.put(gateId, new ExitBinding(gate, sensor));
     }
 
-    @Override public synchronized void requestExit(UUID sessionId, String gateId) {
+    @Override public void requestExit(UUID sessionId, String gateId) {
+        try { synchronized (this) { requestExitLocked(sessionId, gateId); } }
+        finally { if (!persistenceFailed) publish(); }
+    }
+
+    private void requestExitLocked(UUID sessionId, String gateId) {
         ensureUsable();
         ParkingSession visit = requireSession(sessionId);
         if (pricing == null || visit.status() != SessionStatus.AWAITING_EXIT)
@@ -440,10 +485,12 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
             // Reconnection is not an exit observation. Retire expired permission only after CLOSE succeeds.
             try { binding.gate().command(GateCommand.CLOSE); }
             catch (RuntimeException ex) {
+                recordGateFailure(inProgress, binding.gate().deviceId(), "Cannot CLOSE expired exit authorization");
                 throw new ParkingException(ErrorCode.DEVICE_FAILURE,
                         "Cannot release expired authorization: exit gate rejected CLOSE: " + binding.gate().deviceId());
             }
             openPassages.remove(gateId, inProgress);
+            saveAlerts(resolveAlerts(AlertView.Type.GATE_FAILURE, inProgress, binding.gate().deviceId(), now));
             inProgress = null;
         }
         if (inProgress != null && !inProgress.equals(sessionId))
@@ -452,9 +499,11 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
             throw new ParkingException(ErrorCode.INVALID_STATE, "This visit already has an open passage at another gate");
         try { binding.gate().command(GateCommand.OPEN); }
         catch (RuntimeException ex) {
+            recordGateFailure(sessionId, binding.gate().deviceId(), "Exit gate rejected OPEN");
             throw new ParkingException(ErrorCode.DEVICE_FAILURE, "Exit gate rejected OPEN: " + binding.gate().deviceId());
         }
         openPassages.put(gateId, sessionId);
+        saveAlerts(resolveAlerts(AlertView.Type.GATE_FAILURE, sessionId, binding.gate().deviceId(), now));
         // Opening is permission, not evidence that a vehicle actually crossed the exit.
     }
 
@@ -514,7 +563,9 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
         var evidence = new ParkingSnapshot.ObservedExit(event.eventId(), visit.sessionId(), gateId,
                 fee.subtract(paidAtObservation), currency, observed.isAfter(visit.exitDeadline()), Math.incrementExact(financialSequence));
         // Never rewrite the freed bay: it may already belong to a different vehicle.
-        persist(new CoreStore.Change(null, closed, null, event, null, evidence));
+        var resolved = finishVisitAlert(AlertView.Type.EXIT_TIMEOUT, visit, observed.isAfter(visit.exitDeadline()), clock.instant());
+        persist(new CoreStore.Change(null, closed, null, event, null, evidence).withAlerts(resolved));
+        applyAlerts(resolved);
         sessions.put(visit.sessionId(), closed);
         processedEvents.put(event.eventId(), event);
         exits.put(visit.sessionId(), evidence);
@@ -525,13 +576,177 @@ public final class EntryParkingService implements ParkingService, DeviceEventHan
         for (String id : closeGates) {
             // Close the observed gate, but a different vehicle's crossing does not revoke its owner's permission.
             openPassages.remove(id, visit.sessionId());
-            try { exitBindings.get(id).gate().command(GateCommand.CLOSE); }
+            try {
+                exitBindings.get(id).gate().command(GateCommand.CLOSE);
+                saveAlerts(resolveAlerts(AlertView.Type.GATE_FAILURE, visit.sessionId(), exitBindings.get(id).gate().deviceId(), clock.instant()));
+            }
             catch (RuntimeException ex) {
+                ensureUsable();
+                recordGateFailure(visit.sessionId(), exitBindings.get(id).gate().deviceId(), "Physical exit recorded but gate CLOSE failed");
                 // Physical evidence is durable even if the hardware cannot acknowledge closure.
                 System.getLogger(getClass().getName()).log(System.Logger.Level.WARNING,
                         "Exit recorded, but gate CLOSE failed for " + id, ex);
             }
         }
+    }
+
+    @Override public synchronized List<AlertView> getAlerts() {
+        ensureUsable();
+        return alerts.values().stream().sorted(Comparator.comparing(AlertView::raisedAt).thenComparing(AlertView::alertId)).toList();
+    }
+
+    private AlertView newAlert(AlertView.Type type, ParkingSession visit, String deviceId, String spaceId, String message, Instant now) {
+        return new AlertView(UUID.randomUUID(), type, now, null, visit == null ? null : visit.sessionId(), spaceId, deviceId, message);
+    }
+    private AlertView resolved(AlertView alert, Instant now) {
+        return new AlertView(alert.alertId(), alert.type(), alert.raisedAt(), now.isBefore(alert.raisedAt()) ? alert.raisedAt() : now,
+                alert.sessionId(), alert.spaceId(), alert.deviceId(), alert.message());
+    }
+    private List<AlertView> resolveAlerts(AlertView.Type type, UUID sessionId, String deviceId, Instant now) {
+        return alerts.values().stream().filter(a -> a.active() && a.type() == type
+                && Objects.equals(a.sessionId(), sessionId) && Objects.equals(a.deviceId(), deviceId))
+                .map(a -> resolved(a, now)).toList();
+    }
+    private void applyAlerts(List<AlertView> changed) { changed.forEach(a -> alerts.put(a.alertId(), a)); }
+    private void saveAlerts(List<AlertView> changed) {
+        if (changed.isEmpty()) return;
+        persist(new CoreStore.Change(null, null, null, null).withAlerts(changed)); applyAlerts(changed);
+    }
+    private boolean hasVisitAlert(AlertView.Type type, UUID visit) {
+        return alerts.values().stream().anyMatch(a -> a.type() == type && visit.equals(a.sessionId()));
+    }
+    private String timeoutMessage(AlertView.Type type) {
+        return switch (type) {
+            case ARRIVAL_TIMEOUT -> "Arrival deadline passed; reservation cancelled, vehicle exit remains unobserved";
+            case PARKING_OVERTIME -> "Planned parking duration exceeded; bay remains occupied and configured overtime applies";
+            case EXIT_TIMEOUT -> "Exit deadline passed; automatic opening blocked, parking fee is unchanged";
+            default -> throw new IllegalArgumentException("Not a timeout type");
+        };
+    }
+    private List<AlertView> finishVisitAlert(AlertView.Type type, ParkingSession visit, boolean overdue, Instant now) {
+        var changed = resolveAlerts(type, visit.sessionId(), null, now);
+        if (!changed.isEmpty() || !overdue || hasVisitAlert(type, visit.sessionId())) return changed;
+        return List.of(resolved(newAlert(type, visit, null, visit.spaceId(), timeoutMessage(type), now), now));
+    }
+    private void recordGateFailure(UUID sessionId, String deviceId, String message) {
+        if (alerts.values().stream().anyMatch(a -> a.active() && a.type() == AlertView.Type.GATE_FAILURE
+                && sessionId.equals(a.sessionId()) && deviceId.equals(a.deviceId()))) return;
+        saveAlerts(List.of(newAlert(AlertView.Type.GATE_FAILURE, requireSession(sessionId), deviceId, null, message, clock.instant())));
+    }
+    private void applyFault(DeviceView device, DeviceEvent event) {
+        Instant now = clock.instant();
+        boolean bayDevice = device.deviceType() == DeviceView.DeviceType.SPACE_SENSOR || device.deviceType() == DeviceView.DeviceType.CAMERA;
+        ParkingSpaceState bay = bayDevice ? states.get(device.locationId()) : null;
+        ParkingSpaceState disabled = bay == null || bay.operation() == OperationalStatus.DISABLED ? null
+                : new ParkingSpaceState(bay.spaceId(), bay.occupancy(), OperationalStatus.DISABLED, bay.sessionId(), bay.version() + 1, now);
+        boolean knownFault = alerts.values().stream().anyMatch(a -> a.active() && a.type() == AlertView.Type.DEVICE_FAULT
+                && device.deviceId().equals(a.deviceId()));
+        String message = device.lastErrorMessage();
+        if (message == null || message.isBlank()) message = "Device reported FAULT";
+        var raised = knownFault ? List.<AlertView>of() : List.of(newAlert(AlertView.Type.DEVICE_FAULT, null, device.deviceId(),
+                bay == null ? null : bay.spaceId(), message, now));
+        if (disabled == null && raised.isEmpty() && event == null) return;
+        persist(new CoreStore.Change(disabled, null, null, event).withAlerts(raised));
+        if (disabled != null) states.put(disabled.spaceId(), disabled);
+        if (event != null) processedEvents.put(event.eventId(), event);
+        applyAlerts(raised);
+    }
+
+    /** A-owned scheduler hook. Exact deadlines are valid; timeouts start strictly after them. */
+    public void checkTimeouts() {
+        boolean changed = false;
+        synchronized (this) {
+            ensureUsable(); Instant now = clock.instant();
+            for (ParkingSession visit : List.copyOf(sessions.values())) {
+                AlertView.Type type;
+                if (visit.status() == SessionStatus.ASSIGNED && now.isAfter(visit.arrivalDeadline())) type = AlertView.Type.ARRIVAL_TIMEOUT;
+                else if (visit.status() == SessionStatus.PARKED && now.isAfter(visit.parkingStartTime().plus(visit.plannedDuration()))) type = AlertView.Type.PARKING_OVERTIME;
+                else if (visit.status() == SessionStatus.AWAITING_EXIT && now.isAfter(visit.exitDeadline())) type = AlertView.Type.EXIT_TIMEOUT;
+                else continue;
+                if (hasVisitAlert(type, visit.sessionId())) continue;
+                ParkingSpaceState free = null; ParkingSession cancelled = null;
+                if (type == AlertView.Type.ARRIVAL_TIMEOUT) {
+                    var bay = states.get(visit.spaceId());
+                    free = new ParkingSpaceState(bay.spaceId(), OccupancyStatus.FREE, bay.operation(), null, bay.version() + 1, now);
+                    cancelled = new ParkingSession(visit.sessionId(), visit.vehicle(), visit.registeredUserId(), visit.membershipNumber(),
+                            visit.flightNumber(), visit.hall(), visit.airline(), visit.plannedDuration(), visit.chargingRequired(),
+                            visit.accessibilityRequired(), visit.spaceId(), SessionStatus.CANCELLED, visit.entryTime(), visit.arrivalDeadline(),
+                            null, null, null, null, visit.pricingSchemeId(), visit.selectedTariffOptionId());
+                }
+                var raised = List.of(newAlert(type, visit, null, visit.spaceId(), timeoutMessage(type), now));
+                persist(new CoreStore.Change(free, cancelled, null, null).withAlerts(raised));
+                if (free != null) states.put(free.spaceId(), free);
+                if (cancelled != null) sessions.put(cancelled.sessionId(), cancelled);
+                applyAlerts(raised); changed = true;
+            }
+            for (var passage : List.copyOf(openPassages.entrySet())) {
+                var visit = requireSession(passage.getValue());
+                if (!now.isAfter(visit.exitDeadline())) continue;
+                var gate = exitBindings.get(passage.getKey()).gate();
+                try {
+                    gate.command(GateCommand.CLOSE);
+                    openPassages.remove(passage.getKey(), passage.getValue());
+                    saveAlerts(resolveAlerts(AlertView.Type.GATE_FAILURE, visit.sessionId(), gate.deviceId(), now));
+                } catch (RuntimeException ex) {
+                    ensureUsable();
+                    recordGateFailure(visit.sessionId(), gate.deviceId(), "Expired authorization could not CLOSE; owner retained for retry");
+                }
+                changed = true;
+            }
+            // A failed CLOSE after an already-observed exit is retried only when no other visit owns this gate.
+            for (var alert : List.copyOf(alerts.values())) {
+                if (!alert.active() || alert.type() != AlertView.Type.GATE_FAILURE
+                        || requireSession(alert.sessionId()).status() != SessionStatus.CLOSED) continue;
+                var binding = exitBindings.entrySet().stream().filter(e -> e.getValue().gate().deviceId().equals(alert.deviceId())
+                        && !openPassages.containsKey(e.getKey())).findFirst();
+                if (binding.isEmpty()) continue;
+                try { binding.get().getValue().gate().command(GateCommand.CLOSE); }
+                catch (RuntimeException ex) { continue; }
+                saveAlerts(List.of(resolved(alert, now))); changed = true;
+            }
+        }
+        if (changed) publish();
+    }
+
+    private MemberRegistry managedMembers() {
+        ensureUsable();
+        if (memberRegistry == null || pricingConfig.schemaVersion() != 2)
+            throw new ParkingException(ErrorCode.INVALID_STATE, "Member administration requires the Core registry and V2 pricing");
+        return memberRegistry;
+    }
+    @Override public synchronized List<MemberAccountView> getMembers() { return managedMembers().accounts(); }
+    @Override public synchronized Optional<MemberAccountView> findMember(String number) { return managedMembers().find(Objects.requireNonNull(number)); }
+    @Override public synchronized List<MonthlyPlanView> monthlyPlans() { return managedMembers().plans(); }
+    @Override public synchronized List<SubscriptionPurchaseResult> getSubscriptionPurchases(String number) {
+        return managedMembers().purchases(Objects.requireNonNull(number));
+    }
+    @Override public MemberAccountView updateMember(MemberUpdateRequest request) {
+        Objects.requireNonNull(request); MemberAccountView result;
+        synchronized (this) {
+            var registry = managedMembers(); var prior = registry.replay(request);
+            if (prior.isPresent()) return prior.get();
+            var update = registry.prepare(request, clock.instant());
+            persist(CoreStore.Change.membership(update.result(), update, null));
+            registry.apply(update); result = update.result();
+        }
+        publish(); return result;
+    }
+    @Override public SubscriptionPurchaseResult purchaseOrRenew(SubscriptionPurchaseRequest request) {
+        Objects.requireNonNull(request); SubscriptionPurchaseResult result;
+        synchronized (this) {
+            var registry = managedMembers(); var prior = registry.replay(request);
+            if (prior.isPresent()) return prior.get();
+            Instant now = clock.instant(); var plan = registry.prepare(request, now);
+            boolean approved = subscriptionSimulator.approve(request);
+            var purchase = registry.record(request, now, plan, UUID.randomUUID(), approved);
+            persist(CoreStore.Change.membership(approved ? plan.after() : null, null, purchase));
+            registry.apply(purchase, plan); result = purchase.result();
+        }
+        publish(); return result;
+    }
+    /** Local classroom simulation only; no bank account or external charge is involved. */
+    public synchronized void setSubscriptionPaymentSimulator(SubscriptionPaymentSimulator simulator) {
+        ensureUsable(); subscriptionSimulator = Objects.requireNonNull(simulator);
     }
 
     /** A-owned explanation for demonstrations/audits. GUI continues to use the approved SessionView balance. */

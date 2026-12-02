@@ -138,3 +138,31 @@ report fresh status. See `docs/CORE_PERSISTENCE.md` for initialization and trans
 | `DeviceEvent.detail` | `String` | Yes | Required for device fault; optional diagnostic otherwise |
 
 Entry milestone additions: Hall.id is a nonblank configured identifier. SpaceView.groupId is populated for all configured bays and may be null in older GUI fixtures. ParkingSpace.hall and SpaceView.hall describe the closest hall; EntryRequest.hall and ParkingSession.hall describe the requested destination. Group distance maps use whole metres. See README for the airport JSON schema.
+
+## Approved operational and membership additions
+
+See [operation rules and GUI/device integration](docs/OPERATIONS_MEMBERSHIP.md) for examples.
+Existing EntryRequest, SessionView, Payment and DeviceEvent components remain unchanged.
+
+| Record / fields | Meaning |
+| --- | --- |
+| AlertView.alertId / type / raisedAt | Stable incident UUID, incident kind, Core detection time |
+| AlertView.resolvedAt | Nullable resolution time; absent means active, distinct from manual acknowledgement |
+| AlertView.sessionId / spaceId / deviceId | Nullable context; visit timeouts bind a visit and bay; device faults bind device and optional bay |
+| AlertView.message | Nonblank diagnostic |
+| MemberAccountView.membershipNumber / user / category | Verified number, optional RegisteredUser and operator-assigned category |
+| MemberAccountView.validFrom / validUntil / enabled / version | Qualification interval `[start,end)`, access switch and optimistic version |
+| MemberAccountView.monthlyPlanId / monthlyStart / monthlyEnd | All nullable together; transport paid coverage only, separate from qualification |
+| MemberUpdateRequest.requestId / expectedVersion | Replay key and displayed version; zero creates, positive updates |
+| MemberUpdateRequest.membershipNumber / user / category / validFrom / validUntil / enabled | Requested operator profile; no client-written paid interval |
+| MonthlyPlanView.id / price / currency / period / maximumVisitDuration | Configured plan and full purchase price; V2 CALENDAR_MONTH or ROLLING_MONTH |
+| SubscriptionPurchaseRequest.requestId / membershipNumber / planId / expectedMemberVersion | Replay key, target and displayed account version |
+| SubscriptionPurchaseRequest.amount / currency / method | Exact configured price/currency; local simulated CARD only |
+| SubscriptionPurchaseResult.requestId / transactionId / membershipNumber / planId | Request and independent monthly transaction identifiers |
+| SubscriptionPurchaseResult.status / amount / currency | PAID with simulated collected amount, or FAILED with zero collected |
+| SubscriptionPurchaseResult.periodStart / periodEnd / receipt / memberVersion | PAID interval and SIMULATED-MONTHLY receipt; nullable interval/receipt on failure; account version after outcome |
+
+ParkingService adds compatible default `getAlerts()`. MembershipManagementService separately
+provides getMembers, findMember, updateMember, monthlyPlans, purchaseOrRenew and
+getSubscriptionPurchases. Shared method signatures are in the source interfaces; all returned
+lists/projections are immutable. Qualification changes never overwrite visit-entry eligibility.

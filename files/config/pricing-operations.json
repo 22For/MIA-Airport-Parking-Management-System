@@ -1,0 +1,142 @@
+{
+  "schemaVersion": 2,
+  "schemeId": "STANDARD-OPERATIONS-V2",
+  "currency": "EUR",
+  "defaultOptionId": "H2",
+  "durationOptions": [
+    {
+      "id": "H1",
+      "unit": "HOUR",
+      "quantity": 1,
+      "price": 4.0
+    },
+    {
+      "id": "H2",
+      "unit": "HOUR",
+      "quantity": 2,
+      "price": 7.0
+    },
+    {
+      "id": "H4",
+      "unit": "HOUR",
+      "quantity": 4,
+      "price": 12.0
+    },
+    {
+      "id": "HALF_DAY",
+      "unit": "HOUR",
+      "quantity": 12,
+      "price": 18.0
+    },
+    {
+      "id": "DAY_1",
+      "unit": "HOUR",
+      "quantity": 24,
+      "price": 25.0
+    },
+    {
+      "id": "WEEK_1",
+      "unit": "HOUR",
+      "quantity": 168,
+      "price": 100.0
+    },
+    {
+      "id": "DAY_2",
+      "unit": "DAY",
+      "quantity": 2,
+      "price": 45
+    },
+    {
+      "id": "DAY_3",
+      "unit": "DAY",
+      "quantity": 3,
+      "price": 60
+    },
+    {
+      "id": "DAYS_16",
+      "unit": "DAY",
+      "quantity": 16,
+      "price": 245
+    }
+  ],
+  "billing": {
+    "startField": "parkingStartTime",
+    "endField": "leaveSpaceTime",
+    "baseCharge": "ELAPSED_WEEK_DAY_HOUR",
+    "overtime": {
+      "unit": "STARTED_HOUR",
+      "feePerUnit": 4.0
+    },
+    "discountAppliesTo": "PARKING_FEE_ONLY",
+    "discountCombination": "HIGHEST_ELIGIBLE_ONLY",
+    "roundingMode": "HALF_UP",
+    "decimalPlaces": 2
+  },
+  "discounts": [
+    {
+      "userType": "SUBSCRIBER",
+      "discountPercent": 20,
+      "maximumHoursExclusive": null
+    },
+    {
+      "userType": "AIRPORT_EMPLOYEE",
+      "discountPercent": 50,
+      "maximumHoursExclusive": 24
+    },
+    {
+      "userType": "AIRLINE_STAFF",
+      "discountPercent": 50,
+      "maximumHoursExclusive": null
+    }
+  ],
+  "subscriptions": [
+    {
+      "id": "TRANSPORT_MONTHLY",
+      "userType": "PROFESSIONAL_TRANSPORT",
+      "period": "ROLLING_MONTH",
+      "price": 180.0,
+      "coveredVisitRule": "ENTRY_AND_PARKING_END_WITHIN_ACTIVE_PERIOD",
+      "maximumVisitHours": 24
+    }
+  ],
+  "rates": {
+    "hourly": [
+      {
+        "upToHours": 1,
+        "price": 4
+      },
+      {
+        "upToHours": 2,
+        "price": 7
+      },
+      {
+        "upToHours": 4,
+        "price": 12
+      },
+      {
+        "upToHours": 12,
+        "price": 18
+      },
+      {
+        "upToHours": 24,
+        "price": 25
+      }
+    ],
+    "daily": [
+      {
+        "days": 1,
+        "price": 25
+      },
+      {
+        "days": 2,
+        "price": 45
+      },
+      {
+        "days": 3,
+        "price": 60
+      }
+    ],
+    "weeklyPrice": 100,
+    "composition": "FULL_WEEKS_THEN_EXACT_DAYS_THEN_HOURLY_BAND"
+  }
+}

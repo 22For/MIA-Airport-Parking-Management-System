@@ -27,8 +27,8 @@ public record ParkingSnapshot(int formatVersion, String airportJson, String pric
         Duration arrivalWindow, Duration exitGrace, List<ParkingSpaceState> spaces,
         List<ParkingSession> sessions, List<AcceptedEntry> entries, List<DeviceEvent> events,
         List<AcceptedPayment> payments, List<ObservedExit> exits,
-        List<MemberDirectory.Profile> members, List<SessionEligibility> sessionEligibility) {
-    public static final int CURRENT_VERSION = 3;
+        List<MemberDirectory.Profile> members, List<SessionEligibility> sessionEligibility, OperationsSnapshot operations) {
+    public static final int CURRENT_VERSION = 4;
     public record SessionEligibility(UUID sessionId, MembershipEligibility eligibility) {
         public SessionEligibility { Objects.requireNonNull(sessionId); Objects.requireNonNull(eligibility); }
     }
@@ -66,6 +66,15 @@ public record ParkingSnapshot(int formatVersion, String airportJson, String pric
         this(formatVersion, airportJson, pricingJson, arrivalWindow, exitGrace, spaces, sessions, entries, events,
                 payments, exits, List.of(), List.of());
     }
+    /** Source-compatible constructor for the version 3 membership snapshot. */
+    public ParkingSnapshot(int formatVersion, String airportJson, String pricingJson,
+            Duration arrivalWindow, Duration exitGrace, List<ParkingSpaceState> spaces,
+            List<ParkingSession> sessions, List<AcceptedEntry> entries, List<DeviceEvent> events,
+            List<AcceptedPayment> payments, List<ObservedExit> exits,
+            List<MemberDirectory.Profile> members, List<SessionEligibility> sessionEligibility) {
+        this(formatVersion, airportJson, pricingJson, arrivalWindow, exitGrace, spaces, sessions, entries, events,
+                payments, exits, members, sessionEligibility, OperationsSnapshot.empty());
+    }
     public ParkingSnapshot {
         if (formatVersion < 1 || formatVersion > CURRENT_VERSION)
             throw new IllegalArgumentException("Unsupported stored format: " + formatVersion);
@@ -73,8 +82,14 @@ public record ParkingSnapshot(int formatVersion, String airportJson, String pric
         Objects.requireNonNull(arrivalWindow); Objects.requireNonNull(exitGrace);
         spaces = List.copyOf(spaces); sessions = List.copyOf(sessions);
         entries = List.copyOf(entries); events = List.copyOf(events);
-        payments = List.copyOf(payments); exits = List.copyOf(exits);
-        members = List.copyOf(members); sessionEligibility = List.copyOf(sessionEligibility);
+        payments = List.copyOf(payments == null && formatVersion < 2 ? List.of() : payments);
+        exits = List.copyOf(exits == null && formatVersion < 2 ? List.of() : exits);
+        members = List.copyOf(members == null && formatVersion < 3 ? List.of() : members);
+        sessionEligibility = List.copyOf(sessionEligibility == null && formatVersion < 3 ? List.of() : sessionEligibility);
+        if (operations == null && formatVersion < 4) operations = OperationsSnapshot.empty();
+        Objects.requireNonNull(operations);
+        if (formatVersion < 4 && !operations.equals(OperationsSnapshot.empty()))
+            throw new IllegalArgumentException("Older snapshots cannot contain operations records");
         if (formatVersion == 1 && (!payments.isEmpty() || !exits.isEmpty()))
             throw new IllegalArgumentException("Version 1 cannot contain payment/exit records");
         if (formatVersion < 3 && (!members.isEmpty() || !sessionEligibility.isEmpty()))
