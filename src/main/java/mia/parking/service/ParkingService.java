@@ -35,6 +35,12 @@ public interface ParkingService {
  Optional<SessionView> findSession(UUID sessionId);
  DashboardView dashboard();
  PaymentResult pay(PaymentRequest request);
+ /** Check settlement/deadline and command the explicitly bound exit gate. Does not close the visit. */
+ default void requestExit(UUID sessionId, String gateId) {
+     throw new ParkingException(ErrorCode.INVALID_STATE, "Exit authorization is unavailable in this implementation");
+ }
+ /** Immutable payment attempts, including declines; old fixtures have no payment history. */
+ default List<Payment> getPayments(UUID sessionId) { return List.of(); }
  /** Disable prevents new assignment; never evicts an existing session. */
  void setSpaceOperation(String spaceId, OperationalStatus operation);
  Subscription subscribe(ParkingViewListener listener);

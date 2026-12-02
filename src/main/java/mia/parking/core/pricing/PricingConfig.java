@@ -30,9 +30,15 @@ public final class PricingConfig {
     public record Billing(String startField, String endField, String baseCharge, Overtime overtime,
                           String discountAppliesTo, String discountCombination,
                           RoundingMode roundingMode, int decimalPlaces) {}
-    public record Discount(String userType, BigDecimal discountPercent) {}
+    public record Discount(String userType, BigDecimal discountPercent, Duration maximumDurationExclusive) {
+        public Discount(String userType, BigDecimal discountPercent) { this(userType, discountPercent, null); }
+    }
     public record MonthlySubscription(String id, String userType, String period, BigDecimal price,
-                                      String coveredVisitRule) {}
+                                      String coveredVisitRule, Duration maximumVisitDuration) {
+        public MonthlySubscription(String id, String userType, String period, BigDecimal price, String coveredVisitRule) {
+            this(id, userType, period, price, coveredVisitRule, null);
+        }
+    }
 
     private final String schemeId;
     private final Currency currency;
@@ -43,6 +49,8 @@ public final class PricingConfig {
     private final List<Discount> discounts;
     private final List<MonthlySubscription> subscriptions;
     private final String json;
+    private final int schemaVersion;
+    private final RateTable rates;
 
     /** Missing/unreadable files and JSON syntax failures are IOExceptions; invalid fields are argument errors. */
     public static PricingConfig load(Path path) throws IOException {
@@ -63,8 +71,16 @@ public final class PricingConfig {
     }
 
     private PricingConfig(JsonNode root) {
-        fields(root, "$", "schemeId", "currency", "defaultOptionId", "durationOptions",
-                "billing", "discounts", "subscriptions");
+        if (root == null || !root.isObject()) throw invalid("$", "expected an object");
+        schemaVersion = root.has("schemaVersion") ? 2 : 1;
+        if (schemaVersion == 2) {
+            if (!root.get("schemaVersion").isIntegralNumber() || !root.get("schemaVersion").canConvertToInt()
+                    || root.get("schemaVersion").intValue() != 2)
+                throw invalid("$.schemaVersion", "expected 2; legacy files omit this field");
+            fields(root, "$", "schemaVersion", "schemeId", "currency", "defaultOptionId", "durationOptions",
+                    "billing", "discounts", "subscriptions", "rates");
+        } else fields(root, "$", "schemeId", "currency", "defaultOptionId", "durationOptions",
+                    "billing", "discounts", "subscriptions");
         schemeId = text(root, "schemeId", "$");
         String currencyCode = text(root, "currency", "$");
         try {
@@ -103,6 +119,10 @@ public final class PricingConfig {
         if (!indexed.containsKey(defaultOptionId)) throw invalid("$.defaultOptionId", "must reference a duration option");
         if (defaultOption().duration().compareTo(Duration.ofDays(1)) >= 0)
             throw invalid("$.defaultOptionId", "default duration must be less than 24 hours");
+        rates = schemaVersion == 2 ? RateTable.parse(root.get("rates"), billing.decimalPlaces()) : null;
+        if (rates != null) for (var option : durationOptions)
+            if (rates.charge(option.duration()).compareTo(option.price()) != 0)
+                throw invalid("$.durationOptions." + option.id(), "price must equal the undiscounted rate for its planned duration");
 
         List<Discount> parsedDiscounts = new ArrayList<>();
         Set<String> userTypes = new HashSet<>();
@@ -110,13 +130,17 @@ public final class PricingConfig {
         for (int i = 0; i < rules.size(); i++) {
             String at = "$.discounts[" + i + "]";
             JsonNode rule = rules.get(i);
-            fields(rule, at, "userType", "discountPercent");
+            if (schemaVersion == 2) fieldsWithNullable(rule, at, Set.of("maximumHoursExclusive"),
+                    "userType", "discountPercent", "maximumHoursExclusive");
+            else fields(rule, at, "userType", "discountPercent");
             String type = oneOf(rule, "userType", at, "SUBSCRIBER", "AIRPORT_EMPLOYEE", "AIRLINE_STAFF");
             if (!userTypes.add(type)) throw invalid(at + ".userType", "duplicate discount category");
             BigDecimal percent = number(rule, "discountPercent", at);
             if (percent.signum() < 0 || percent.compareTo(BigDecimal.valueOf(100)) > 0)
                 throw invalid(at + ".discountPercent", "must be between 0 and 100 inclusive");
-            parsedDiscounts.add(new Discount(type, percent));
+            Duration maximum = schemaVersion == 2 && !rule.get("maximumHoursExclusive").isNull()
+                    ? hours(rule, "maximumHoursExclusive", at) : null;
+            parsedDiscounts.add(new Discount(type, percent, maximum));
         }
         discounts = List.copyOf(parsedDiscounts);
 
@@ -126,15 +150,18 @@ public final class PricingConfig {
         for (int i = 0; i < plans.size(); i++) {
             String at = "$.subscriptions[" + i + "]";
             JsonNode plan = plans.get(i);
-            fields(plan, at, "id", "userType", "period", "price", "coveredVisitRule");
+            if (schemaVersion == 2) fields(plan, at, "id", "userType", "period", "price", "coveredVisitRule", "maximumVisitHours");
+            else fields(plan, at, "id", "userType", "period", "price", "coveredVisitRule");
             String id = text(plan, "id", at);
             if (!subscriptionIds.add(id)) throw invalid(at + ".id", "duplicate subscription ID");
             parsedSubscriptions.add(new MonthlySubscription(id,
                     oneOf(plan, "userType", at, "PROFESSIONAL_TRANSPORT"),
                     oneOf(plan, "period", at, "CALENDAR_MONTH"),
                     money(plan, "price", at, billing.decimalPlaces()),
-                    oneOf(plan, "coveredVisitRule", at,
-                            "NO_VISIT_CHARGE_WHEN_ENTRY_AND_EXIT_WITHIN_ACTIVE_PERIOD")));
+                    oneOf(plan, "coveredVisitRule", at, schemaVersion == 1
+                            ? "NO_VISIT_CHARGE_WHEN_ENTRY_AND_EXIT_WITHIN_ACTIVE_PERIOD"
+                            : "ENTRY_AND_PARKING_END_WITHIN_ACTIVE_PERIOD"),
+                    schemaVersion == 2 ? hours(plan, "maximumVisitHours", at) : null));
         }
         subscriptions = List.copyOf(parsedSubscriptions);
         json = root.toString();
@@ -157,32 +184,37 @@ public final class PricingConfig {
         return new Billing(
                 oneOf(node, "startField", at, "parkingStartTime"),
                 oneOf(node, "endField", at, "leaveSpaceTime"),
-                oneOf(node, "baseCharge", at, "SELECTED_PACKAGE_PRICE"),
+                oneOf(node, "baseCharge", at, schemaVersion == 1 ? "SELECTED_PACKAGE_PRICE" : "ELAPSED_WEEK_DAY_HOUR"),
                 new Overtime(oneOf(overtime, "unit", at + ".overtime", "STARTED_HOUR"),
                         money(overtime, "feePerUnit", at + ".overtime", places.intValue())),
-                oneOf(node, "discountAppliesTo", at, "BASE_CHARGE_ONLY"),
+                oneOf(node, "discountAppliesTo", at, schemaVersion == 1 ? "BASE_CHARGE_ONLY" : "PARKING_FEE_ONLY"),
                 oneOf(node, "discountCombination", at, "HIGHEST_ELIGIBLE_ONLY"),
                 rounding, places.intValue());
     }
 
-    private static void fields(JsonNode node, String at, String... expected) {
+    static void fields(JsonNode node, String at, String... expected) {
+        fieldsWithNullable(node, at, Set.of(), expected);
+    }
+
+    private static void fieldsWithNullable(JsonNode node, String at, Set<String> nullable, String... expected) {
         if (node == null || !node.isObject()) throw invalid(at, "expected an object");
         Set<String> allowed = Set.of(expected);
         node.fieldNames().forEachRemaining(name -> {
             if (!allowed.contains(name)) throw invalid(at + "." + name, "unknown field");
         });
         for (String name : expected) {
-            if (!node.hasNonNull(name)) throw invalid(at + "." + name, "required non-null field");
+            if (!node.has(name) || (!nullable.contains(name) && node.get(name).isNull()))
+                throw invalid(at + "." + name, "required field with the expected nullability");
         }
     }
 
-    private static JsonNode array(JsonNode node, String field, String at) {
+    static JsonNode array(JsonNode node, String field, String at) {
         JsonNode value = node.get(field);
         if (!value.isArray()) throw invalid(at + "." + field, "expected an array");
         return value;
     }
 
-    private static String text(JsonNode node, String field, String at) {
+    static String text(JsonNode node, String field, String at) {
         JsonNode value = node.get(field);
         if (!value.isTextual() || value.textValue().isBlank()
                 || !value.textValue().equals(value.textValue().strip()))
@@ -190,13 +222,13 @@ public final class PricingConfig {
         return value.textValue();
     }
 
-    private static BigDecimal number(JsonNode node, String field, String at) {
+    static BigDecimal number(JsonNode node, String field, String at) {
         JsonNode value = node.get(field);
         if (!value.isNumber()) throw invalid(at + "." + field, "expected a JSON number, not text");
         return value.decimalValue();
     }
 
-    private static BigDecimal money(JsonNode node, String field, String at, int scale) {
+    static BigDecimal money(JsonNode node, String field, String at, int scale) {
         BigDecimal amount = number(node, field, at);
         if (amount.signum() < 0) throw invalid(at + "." + field, "must not be negative");
         try {
@@ -207,7 +239,7 @@ public final class PricingConfig {
         }
     }
 
-    private static String oneOf(JsonNode node, String field, String at, String... supported) {
+    static String oneOf(JsonNode node, String field, String at, String... supported) {
         String value = text(node, field, at);
         if (!List.of(supported).contains(value))
             throw invalid(at + "." + field, "supported values: " + String.join(", ", supported));
@@ -222,7 +254,7 @@ public final class PricingConfig {
         }
     }
 
-    private static IllegalArgumentException invalid(String at, String reason) {
+    static IllegalArgumentException invalid(String at, String reason) {
         return new IllegalArgumentException(at + ": " + reason);
     }
 
@@ -236,4 +268,14 @@ public final class PricingConfig {
     public List<Discount> discounts() { return discounts; }
     public List<MonthlySubscription> subscriptions() { return subscriptions; }
     public String toJson() { return json; }
+    public int schemaVersion() { return schemaVersion; }
+    public RateTable rates() { return rates; }
+
+    private static Duration hours(JsonNode node, String field, String at) {
+        try {
+            long seconds = number(node, field, at).multiply(BigDecimal.valueOf(3600)).longValueExact();
+            if (seconds <= 0) throw invalid(at + "." + field, "expected positive hours resolving to whole seconds");
+            return Duration.ofSeconds(seconds);
+        } catch (ArithmeticException ex) { throw invalid(at + "." + field, "hours must resolve to whole seconds within long range"); }
+    }
 }

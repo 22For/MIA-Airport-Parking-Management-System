@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 1,
+  "members": [
+    {
+      "user": {
+        "userId": "20262480-0000-4000-8000-000000000001",
+        "displayName": "Demo subscriber",
+        "membershipNumber": "SUB-DEMO"
+      },
+      "eligibility": {
+        "userId": "20262480-0000-4000-8000-000000000001",
+        "membershipNumber": "SUB-DEMO",
+        "category": "SUBSCRIBER",
+        "validFrom": "2026-01-01T00:00:00Z",
+        "validUntil": "2028-01-01T00:00:00Z",
+        "subscriptionPlanId": null
+      }
+    },
+    {
+      "user": {
+        "userId": "20262480-0000-4000-8000-000000000002",
+        "displayName": "Demo airport employee",
+        "membershipNumber": "AIRPORT-DEMO"
+      },
+      "eligibility": {
+        "userId": "20262480-0000-4000-8000-000000000002",
+        "membershipNumber": "AIRPORT-DEMO",
+        "category": "AIRPORT_EMPLOYEE",
+        "validFrom": "2026-01-01T00:00:00Z",
+        "validUntil": "2028-01-01T00:00:00Z",
+        "subscriptionPlanId": null
+      }
+    },
+    {
+      "user": {
+        "userId": "20262480-0000-4000-8000-000000000003",
+        "displayName": "Demo airline staff",
+        "membershipNumber": "AIRLINE-DEMO"
+      },
+      "eligibility": {
+        "userId": "20262480-0000-4000-8000-000000000003",
+        "membershipNumber": "AIRLINE-DEMO",
+        "category": "AIRLINE_STAFF",
+        "validFrom": "2026-01-01T00:00:00Z",
+        "validUntil": "2028-01-01T00:00:00Z",
+        "subscriptionPlanId": null
+      }
+    },
+    {
+      "user": {
+        "userId": "20262480-0000-4000-8000-000000000004",
+        "displayName": "Demo professional transport",
+        "membershipNumber": "TRANSPORT-DEMO"
+      },
+      "eligibility": {
+        "userId": "20262480-0000-4000-8000-000000000004",
+        "membershipNumber": "TRANSPORT-DEMO",
+        "category": "PROFESSIONAL_TRANSPORT",
+        "validFrom": "2026-11-01T00:00:00Z",
+        "validUntil": "2026-12-01T00:00:00Z",
+        "subscriptionPlanId": "TRANSPORT_MONTHLY"
+      }
+    }
+  ]
+}

@@ -9,7 +9,7 @@ import java.math.BigDecimal;
 import java.util.*;
 import mia.parking.domain.*;
 import mia.parking.contract.*;
-/** GUI visit projection. */
+/** GUI visit projection. amountDue is the unpaid balance, not the original fee or money received. */
 public record SessionView(UUID sessionId, String plateNumber, String spaceId, SessionStatus status, Instant entryTime, Instant arrivalDeadline, @Nullable Instant parkingStartTime, @Nullable Instant leaveSpaceTime, @Nullable Instant exitDeadline, @Nullable Instant exitTime, BigDecimal amountDue, Currency currency) {
  public SessionView {
   Objects.requireNonNull(sessionId, "sessionId");

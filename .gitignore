@@ -2,5 +2,6 @@ out/
 .idea/
 *.iml
 target/
+/files/backups/
 /Description/
 /Step[1-3]/
