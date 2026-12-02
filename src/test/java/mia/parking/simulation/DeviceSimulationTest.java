@@ -6,6 +6,7 @@ package mia.parking.simulation;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -53,6 +54,63 @@ class DeviceSimulationTest {
         assertEquals(NOW, events.get(0).occurredAt());
         assertEquals(DeviceView.Status.ONLINE, reports.get(0).operationalStatus());
         assertEquals(NOW, reports.get(0).lastSelfTestTime());
+    }
+
+    @Test
+    void cameraReportsItsBayAndCapturesTheSuppliedPlateWhileOnline() {
+        List<DeviceView> reports = new ArrayList<>();
+        List<DeviceEvent> events = new ArrayList<>();
+        SimulatedCamera camera = new SimulatedCamera("camera-1", "B-001", CLOCK, reports::add);
+
+        assertThrows(IllegalStateException.class, () -> camera.capturePlate("TEST123", "US"));
+
+        try (DeviceSimulation simulation = new DeviceSimulation(events::add)) {
+            simulation.register(camera);
+            simulation.startAll();
+
+            assertEquals(new DeviceView("camera-1", DeviceView.DeviceType.CAMERA, "B-001",
+                    DeviceView.Status.ONLINE, NOW, null), reports.getFirst());
+            assertEquals(new Vehicle("TEST123", "US"), camera.capturePlate("TEST123", "US"));
+            assertEquals(new Vehicle("OTHER456", "CN"), camera.capturePlate("OTHER456", "CN"));
+            assertThrows(IllegalArgumentException.class, () -> camera.capturePlate(" ", "US"));
+            assertThrows(IllegalArgumentException.class, () -> camera.capturePlate("TEST123", " "));
+            assertTrue(events.isEmpty());
+        }
+
+        assertEquals(new DeviceView("camera-1", DeviceView.DeviceType.CAMERA, "B-001",
+                DeviceView.Status.OFFLINE, NOW, null), reports.getLast());
+        assertThrows(IllegalStateException.class, () -> camera.capturePlate("TEST123", "US"));
+    }
+
+    @Test
+    void cameraReportsFaultBeforeItsEventAndResumesCaptureAfterSelfTest() {
+        List<DeviceView> reports = new ArrayList<>();
+        List<DeviceEvent> events = new ArrayList<>();
+        SimulatedCamera camera = new SimulatedCamera("camera-1", "B-001", CLOCK, reports::add);
+        camera.subscribe(event -> {
+            assertEquals(new DeviceView("camera-1", DeviceView.DeviceType.CAMERA, "B-001",
+                    DeviceView.Status.FAULT, NOW, "Lens blocked"), reports.getLast());
+            events.add(event);
+        });
+        camera.start();
+
+        camera.reportFault("Lens blocked");
+
+        assertThrows(IllegalStateException.class, () -> camera.capturePlate("TEST123", "US"));
+        assertEquals(1, events.size());
+        DeviceEvent event = events.getFirst();
+        assertEquals(DeviceEventType.DEVICE_FAULT, event.type());
+        assertEquals(camera.deviceId(), event.deviceId());
+        assertEquals(NOW, event.occurredAt());
+        assertEquals("Lens blocked", event.detail());
+        assertNull(event.sessionId());
+        assertNull(event.spaceId());
+        assertNull(event.vehicle());
+
+        camera.completeSelfTest();
+        assertEquals(new DeviceView("camera-1", DeviceView.DeviceType.CAMERA, "B-001",
+                DeviceView.Status.ONLINE, NOW, null), reports.getLast());
+        assertEquals(new Vehicle("TEST123", "US"), camera.capturePlate("TEST123", "US"));
     }
 
     @Test
