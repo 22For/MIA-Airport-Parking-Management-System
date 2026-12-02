@@ -37,8 +37,11 @@ class DeviceSimulationIntegrationTest {
     void actualDevicesDriveTheDemoAndStopCleanly(String scheme, String charge) throws Exception {
         List<String> output = new ArrayList<>();
         var core = DeviceSimulationDemo.run(AIRPORT, Path.of("files/config/pricing-" + scheme + ".json"), output::add);
-        assertEquals(6, core.getDevices().size());
+        assertEquals(9, core.getDevices().size());
         assertTrue(core.getDevices().stream().allMatch(d -> d.operationalStatus() == DeviceView.Status.OFFLINE));
+        assertEquals(List.of("WEST"), core.getDevices().stream()
+                .filter(d -> d.deviceType() == DeviceView.DeviceType.EXIT_SENSOR)
+                .map(DeviceView::locationId).toList());
         assertTrue(core.dashboard().spaces().stream().allMatch(s -> s.occupancy() == OccupancyStatus.FREE));
         assertEquals(1, core.dashboard().activeSessions().size());
         var session = core.dashboard().activeSessions().get(0);
@@ -51,18 +54,39 @@ class DeviceSimulationIntegrationTest {
         assertTrue(output.getLast().startsWith("PASS:"));
     }
 
-    @Test void sensorsUseCoreGeneratedIdsWithAnEditedLayout(@TempDir Path temp) throws Exception {
+    @Test void devicesUseConfiguredLocationsWithAnEditedLayout(@TempDir Path temp) throws Exception {
         String changed = Files.readString(AIRPORT).replace("A-G01", "CUSTOM-GROUP")
-                .replaceFirst("\"numberOfSpaces\": 3", "\"numberOfSpaces\": 4");
-        var core = DeviceSimulationDemo.run(Files.writeString(temp.resolve("airport.json"), changed), STANDARD, ignored -> {});
-        assertEquals(7, core.getDevices().size());
+                .replaceFirst("\"numberOfSpaces\": 3", "\"numberOfSpaces\": 4")
+                .replace("WEST", "CUSTOM-IN").replace("EAST", "CUSTOM-OUT");
+        Path airport = Files.writeString(temp.resolve("airport.json"), changed);
+        var core = DeviceSimulationDemo.run(airport, STANDARD, Optional.of("CUSTOM-OUT"), ignored -> {});
+        assertEquals(10, core.getDevices().size());
+        assertTrue(core.getDevices().stream().allMatch(d -> d.operationalStatus() == DeviceView.Status.OFFLINE));
         Set<String> ids = new HashSet<>();
         core.dashboard().spaces().forEach(bay -> ids.add(bay.spaceId()));
-        for (DeviceView device : core.getDevices()) {
-            assertTrue(ids.contains(device.locationId()));
+        var sensors = core.getDevices().stream().filter(d -> d.deviceType() == DeviceView.DeviceType.SPACE_SENSOR).toList();
+        assertEquals(ids, new HashSet<>(sensors.stream().map(DeviceView::locationId).toList()));
+        for (DeviceView device : sensors) {
             assertEquals("sensor-" + device.locationId(), device.deviceId());
         }
         assertTrue(ids.contains("CUSTOM-GROUP-004"));
+
+        var gates = core.getDevices().stream().filter(d -> d.deviceType() == DeviceView.DeviceType.GATE).toList();
+        assertEquals(List.of("CUSTOM-IN", "CUSTOM-OUT"), gates.stream().map(DeviceView::locationId).toList());
+        for (DeviceView gate : gates) {
+            assertEquals("gate-" + gate.locationId(), gate.deviceId());
+        }
+
+        var exitSensors = core.getDevices().stream().filter(d -> d.deviceType() == DeviceView.DeviceType.EXIT_SENSOR).toList();
+        assertEquals(1, exitSensors.size());
+        assertEquals("exit-CUSTOM-OUT", exitSensors.getFirst().deviceId());
+        assertEquals("CUSTOM-OUT", exitSensors.getFirst().locationId());
+    }
+
+    @Test void demoRejectsAnUnknownExitGate() {
+        var error = assertThrows(IllegalArgumentException.class,
+                () -> DeviceSimulationDemo.run(AIRPORT, STANDARD, Optional.of("UNKNOWN"), ignored -> {}));
+        assertTrue(error.getMessage().contains("Unknown exit gate ID: UNKNOWN"));
     }
 
     @Test void mixedDeviceEventsAreDeferredAndFaultStatusStillReachesCore() throws Exception {

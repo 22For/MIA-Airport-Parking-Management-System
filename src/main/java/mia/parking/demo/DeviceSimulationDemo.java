@@ -17,6 +17,8 @@ import mia.parking.core.pricing.PricingConfig;
 import mia.parking.domain.*;
 import mia.parking.dto.*;
 import mia.parking.simulation.DeviceSimulation;
+import mia.parking.simulation.SimulatedExitSensor;
+import mia.parking.simulation.SimulatedGateDevice;
 import mia.parking.simulation.SimulatedSpaceSensor;
 
 /** Composition root for A/B integration. Core has no dependency on simulated devices. */
@@ -26,12 +28,13 @@ public final class DeviceSimulationDemo {
     private DeviceSimulationDemo() {}
 
     public static void main(String[] args) throws IOException {
-        if (args.length > 2)
-            throw new IllegalArgumentException("Usage: DeviceSimulationDemo [airport-json] [pricing-json]");
+        if (args.length > 3)
+            throw new IllegalArgumentException("Usage: DeviceSimulationDemo [airport-json] [pricing-json] [exit-gate-id]");
         Path airport = Path.of(args.length == 0 ? "files/config/airport-config.json" : args[0]);
         List<Path> pricingFiles = args.length < 2
                 ? List.of(Path.of("files/config/pricing-standard.json"), Path.of("files/config/pricing-flexible.json"))
                 : List.of(Path.of(args[1]));
+        Optional<String> requestedExitGate = args.length == 3 ? Optional.of(args[2]) : Optional.empty();
         Consumer<String> output = System.out::println;
         heading(output, "MIA PARKING | A/B DEVICE DEMO");
         output.accept("  Scenario: 5 min to bay -> park 3 h 1 min -> 20 min after leaving");
@@ -42,7 +45,7 @@ public final class DeviceSimulationDemo {
         for (int i = 0; i < pricingFiles.size(); i++) {
             output.accept("");
             output.accept("  RUN " + (i + 1) + " / " + pricingFiles.size());
-            results.add(run(airport, pricingFiles.get(i), output));
+            results.add(run(airport, pricingFiles.get(i), requestedExitGate, output));
         }
         heading(output, results.size() > 1 ? "PRICE COMPARISON | Same parking: 3 h 1 min" : "PRICE RESULT | Parking: 3 h 1 min");
         output.accept(String.format("  %-26s %-10s %16s", "Pricing file", "Package", "Amount due"));
@@ -63,14 +66,24 @@ public final class DeviceSimulationDemo {
 
     // Package-private to let integration tests run exactly the same wiring with an isolated layout.
     static EntryParkingService run(Path airport, Path pricingPath, Consumer<String> output) throws IOException {
+        return run(airport, pricingPath, Optional.empty(), output);
+    }
+
+    static EntryParkingService run(Path airport, Path pricingPath, Optional<String> requestedExitGate,
+            Consumer<String> output) throws IOException {
         Objects.requireNonNull(output, "output");
         PricingConfig pricing = PricingConfig.load(pricingPath);
         AtomicReference<Instant> time = new AtomicReference<>(Instant.parse("2026-11-29T08:00:00Z"));
         Clock clock = demoClock(time, ZoneOffset.UTC);
         EntryParkingService core = new EntryParkingService(AirportLayout.load(airport), clock, pricing,
                 Duration.ofMinutes(10), Duration.ofMinutes(15), Optional.empty());
+        List<String> gateIds = core.getGateIds();
+        String exitGateId = requestedExitGate.orElseGet(gateIds::getFirst);
+        if (!gateIds.contains(exitGateId))
+            throw new IllegalArgumentException("Unknown exit gate ID: " + exitGateId + ". Configured gates: " + gateIds);
         CoreEventRouter router = new CoreEventRouter(core);
         Map<String, SimulatedSpaceSensor> sensors = new LinkedHashMap<>();
+        Map<String, DeviceBinding> bindings = new LinkedHashMap<>();
         heading(output, pricing.schemeId());
         output.accept("  File     : " + pricingPath);
         output.accept("  Package  : " + pricing.defaultOptionId() + " / " + durationText(pricing.defaultOption().duration())
@@ -84,11 +97,22 @@ public final class DeviceSimulationDemo {
                 SimulatedSpaceSensor sensor = new SimulatedSpaceSensor("sensor-" + bay.spaceId(), bay.spaceId(), clock, core);
                 sensors.put(bay.spaceId(), sensor);
                 simulation.register(sensor);
+                bindings.put(sensor.deviceId(), new DeviceBinding(DeviceView.DeviceType.SPACE_SENSOR, bay.spaceId()));
             }
+            for (String gateId : gateIds) {
+                SimulatedGateDevice gate = new SimulatedGateDevice("gate-" + gateId, gateId, clock, core);
+                simulation.register(gate);
+                bindings.put(gate.deviceId(), new DeviceBinding(DeviceView.DeviceType.GATE, gateId));
+            }
+            SimulatedExitSensor exitSensor = new SimulatedExitSensor("exit-" + exitGateId, exitGateId, clock, core);
+            simulation.register(exitSensor);
+            bindings.put(exitSensor.deviceId(), new DeviceBinding(DeviceView.DeviceType.EXIT_SENSOR, exitGateId));
             simulation.startAll();
-            verifyDevices(core, sensors, DeviceView.Status.ONLINE);
+            verifyDevices(core, bindings, DeviceView.Status.ONLINE);
             step(output, "1", "Start devices");
-            output.accept("  Sensors: " + sensors.size() + "/" + sensors.size() + " ONLINE (reported to Core)");
+            output.accept("  Gates: " + String.join(", ", gateIds));
+            output.accept("  Exit sensor: " + exitSensor.deviceId() + " at " + exitGateId);
+            output.accept("  Devices: " + bindings.size() + "/" + bindings.size() + " ONLINE (reported to Core)");
 
             EntryResult entry = core.enter(new EntryRequest(UUID.randomUUID(), new Vehicle("AB-DEMO", "US"),
                     "DEMO101", core.halls().get(0), "Demo Air", null, null, false, false));
@@ -125,27 +149,29 @@ public final class DeviceSimulationDemo {
             output.accept("  Session   : " + later.status() + " (physical exit not confirmed)");
             require(router.acceptedCount() == 2, "Expected Core to accept both sensor events");
         }
-        verifyDevices(core, sensors, DeviceView.Status.OFFLINE);
+        verifyDevices(core, bindings, DeviceView.Status.OFFLINE);
         router.verifyNoRejections();
         step(output, "5", "Finish checks and stop devices");
-        output.accept("  Sensors: " + sensors.size() + "/" + sensors.size() + " OFFLINE (normal shutdown)");
+        output.accept("  Devices: " + bindings.size() + "/" + bindings.size() + " OFFLINE (normal shutdown)");
         output.accept("  Events accepted by Core: " + router.acceptedCount()
                 + "; deferred (not handled): " + router.deferredEvents().size());
-        output.accept("PASS: A/B sensor wiring and parking lifecycle verified.");
+        output.accept("PASS: A/B device wiring and parking lifecycle verified.");
         return core;
     }
 
-    private static void verifyDevices(EntryParkingService core, Map<String, SimulatedSpaceSensor> sensors,
+    private static void verifyDevices(EntryParkingService core, Map<String, DeviceBinding> bindings,
             DeviceView.Status expected) {
         List<DeviceView> reports = core.getDevices();
-        require(reports.size() == sensors.size(), "Some device status reports are missing");
+        require(reports.size() == bindings.size(), "Unexpected number of device status reports");
         for (DeviceView report : reports) {
-            SimulatedSpaceSensor sensor = sensors.get(report.locationId());
-            require(sensor != null && sensor.deviceId().equals(report.deviceId())
-                    && report.deviceType() == DeviceView.DeviceType.SPACE_SENSOR
-                    && report.operationalStatus() == expected, "Invalid sensor status/binding: " + report.deviceId());
+            DeviceBinding binding = bindings.get(report.deviceId());
+            require(binding != null && report.deviceType() == binding.type()
+                    && report.locationId().equals(binding.locationId())
+                    && report.operationalStatus() == expected, "Invalid device status/binding: " + report.deviceId());
         }
     }
+
+    private record DeviceBinding(DeviceView.DeviceType type, String locationId) {}
 
     private static SessionView verifyState(EntryParkingService core, EntryResult entry,
             OccupancyStatus occupancy, SessionStatus status) {
