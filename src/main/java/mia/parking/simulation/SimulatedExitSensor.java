@@ -7,9 +7,11 @@ package mia.parking.simulation;
 import java.time.Clock;
 import java.util.Objects;
 import java.util.UUID;
+import mia.parking.contract.Nullable;
 import mia.parking.device.DeviceStatusReporter;
 import mia.parking.device.ExitSensor;
 import mia.parking.domain.DeviceEventType;
+import mia.parking.domain.Vehicle;
 import mia.parking.dto.DeviceView;
 
 public final class SimulatedExitSensor extends SimulatedDevice implements ExitSensor {
@@ -19,6 +21,11 @@ public final class SimulatedExitSensor extends SimulatedDevice implements ExitSe
     }
 
     @Override public void simulateExit(UUID sessionId) {
-        emit(DeviceEventType.EXIT_DETECTED, Objects.requireNonNull(sessionId, "sessionId"), null, null, null);
+        simulateExit(sessionId, null);
+    }
+
+    /** Simulates a vehicle crossing the exit with an observed vehicle identity. */
+    public void simulateExit(UUID sessionId, @Nullable Vehicle observedVehicle) {
+        emit(DeviceEventType.EXIT_DETECTED, Objects.requireNonNull(sessionId, "sessionId"), null, observedVehicle, null);
     }
 }
