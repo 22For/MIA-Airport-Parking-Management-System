@@ -106,7 +106,7 @@ the integer `2`. Explicit `1`, strings, duplicate keys, unknown fields and trail
 | `billing.roundingMode` / `decimalPlaces` | Supported Java rounding mode except UNNECESSARY; scale equals the currency's fraction digits |
 | `discounts[].userType` / `discountPercent` | Unique SUBSCRIBER / AIRPORT_EMPLOYEE / AIRLINE_STAFF; percentage in [0,100] |
 | `discounts[].maximumHoursExclusive` | Required field: `null` for no duration bound, otherwise positive hours resolving to whole seconds |
-| `subscriptions[].id` / `userType` / `period` | Unique plan ID / `PROFESSIONAL_TRANSPORT` / `CALENDAR_MONTH` |
+| `subscriptions[].id` / `userType` / `period` | Unique plan ID / `PROFESSIONAL_TRANSPORT` / `CALENDAR_MONTH` or `ROLLING_MONTH` in V2 |
 | `subscriptions[].price` | Nonnegative monthly price, not an amount charged again on each visit |
 | `subscriptions[].coveredVisitRule` | `ENTRY_AND_PARKING_END_WITHIN_ACTIVE_PERIOD` |
 | `subscriptions[].maximumVisitHours` | Positive hours resolving to whole seconds; inclusive limit (bundled value 24) |
@@ -173,9 +173,12 @@ members, per-visit eligibility and tariff evidence come from MySQL. `resume` nev
 member file. A very short Standard subscriber stay costs EUR 4.00 less 20% = EUR 3.20.
 Finish leave/pay/exit within the exit grace. The existing V1 demo database remains usable.
 
-Monthly plan purchase, renewal and payment collection are **not implemented** here. The profile
-represents a previously verified, already-active entitlement. EUR 180 / EUR 150 are configured
-monthly prices, not receipts for collected money. A member registration/admin GUI is also pending.
+The installation profile still represents a previously verified, already-active entitlement;
+loading that fixture does not collect money. The new MembershipManagementService supports
+operator account changes and simulated monthly purchase/renewal. `pricing-operations.json`
+uses a rolling month from purchase; old V2 examples retain CALENDAR_MONTH. See
+[monthly rules and administration APIs](OPERATIONS_MEMBERSHIP.md). C's administration screen
+and real bank collection remain to be integrated.
 
 ## Shared changes to notify B and C
 
@@ -192,6 +195,8 @@ monthly prices, not receipts for collected money. A member registration/admin GU
 - The previously approved payment contract remains: successful payment clears the unpaid balance;
   requestExit authorizes the explicitly bound gate; only observed EXIT_DETECTED closes the visit.
 
-The full suite passes 198 tests, including 27 real-MySQL cases. Member tests cover exact and
+The member-pricing milestone passed 198 tests, including 27 real-MySQL cases. The current total
+is reported in README; the additional purchase/operations milestone is described separately.
+Member tests cover exact and
 sub-second boundaries, both configurations, invalid credentials, immutable visit eligibility,
 long stays, monthly expiry, rollback, historical payments and backup restoration.

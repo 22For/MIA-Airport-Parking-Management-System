@@ -4,8 +4,9 @@ This milestone distinguishes first installation from normal/crash restart. It co
 visitor lifecycle (`ASSIGNED`, `PARKED`, `AWAITING_EXIT`, `CLOSED`), simulated CARD payments,
 verified member eligibility, space enablement and replay protection. See [payment/exit integration](PAYMENT_EXIT.md),
 [member pricing](MEMBER_PRICING.md) and [backup/restore](BACKUP_RESTORE.md).
-Periodic timeout enforcement, layout migration, tariff activation in a running deployment and
-automatic offsite backup scheduling remain pending.
+Periodic timeout/billing enforcement and local snapshot backups are owned by `PersistentCoreRuntime`;
+see [Core operations](CORE_COMPLETION.md). Layout migration, live tariff activation and offsite backup
+transport are separate deployment concerns.
 
 ## First installation and restart
 
@@ -105,7 +106,7 @@ integration test also abruptly terminates a separate JVM after committing a park
 
 ## What is stored
 
-Nine InnoDB tables use the default `mia_` prefix. Runtime changes update the affected records,
+Thirteen InnoDB tables use the default `mia_` prefix. Runtime changes update the affected records,
 not every bay. Records contain versioned JSON payloads so existing Java records can be restored
 without losing Instant nanoseconds or Duration precision; this is a recovery-oriented schema,
 not the final reporting schema.
@@ -116,15 +117,20 @@ not the final reporting schema.
 | `mia_spaces` | One row per stable bay ID: occupancy, operational state, occupant session, version and update time |
 | `mia_sessions` | One row per visit, including all current timestamps and bound tariff IDs |
 | `mia_requests` | Accepted entry request and original result, keyed by request UUID |
-| `mia_events` | Accepted arrival/departure/physical-exit payloads, keyed by event UUID |
+| `mia_events` | Accepted arrival/departure/physical-exit/fault payloads, keyed by event UUID |
 | `mia_payments` | Exact payment request, original result and simulated payment evidence, keyed by request UUID |
 | `mia_exits` | Physical exit gate, unpaid balance at observation, overdue flag and audit order, keyed by event UUID |
 | `mia_members` | Verified registered-user/eligibility profile, keyed by membership number |
 | `mia_visit_memberships` | Immutable entry-time eligibility, keyed by visit UUID |
+| `mia_alerts` | Active/resolved incidents, keyed by alert UUID |
+| `mia_member_accounts` | Operator-managed overrides and current paid coverage, keyed by member number |
+| `mia_member_updates` | Exact update requests, original results, time and operation sequence |
+| `mia_subscription_purchases` | Monthly purchase/renewal request, simulated outcome, paid interval and operation sequence |
+| `mia_operations_log` | Append-only traffic, security, fines, accruals, invoices, simulated settlements and zone transition journal |
 
-Stored versions 1 and 2 remain readable after createSchema adds any missing empty tables. The
-first successful mutation upgrades metadata to version 3 in the same transaction. Existing data
-is never reinitialized or repriced. An older binary that does not understand version 3 cannot
+Stored versions 1, 2, 3 and 4 remain readable after createSchema adds any missing empty tables. The
+first successful mutation upgrades metadata to version 5 in the same transaction. Existing data
+is never reinitialized or repriced. An older binary that does not understand version 5 cannot
 read the upgraded deployment. The archive format version is separate from this storage version.
 
 The row-key/payload relationship and cross-record lifecycle invariants are checked on recovery.
@@ -137,6 +143,9 @@ would not be sufficient if the source file changed. All visits in this deploymen
 that saved tariff version. Explicit new-version activation/migration is a later milestone.
 
 Device ONLINE/OFFLINE/FAULT observations are live connection state and are not restored as ONLINE.
+Fault incidents and disabled bay state are durable, independently of that live status. No-show
+cancellation commits with bay release and its alert; managed member changes and monthly coverage
+commit with their replay/audit records. Recovery validates both account and incident evidence.
 After recovery, B reconnects/re-registers each device and reports a fresh status. C initially sees
 no devices until those reports arrive. Bay/session occupancy is recovered independently of that
 device reconnection. Physical sensor reconciliation after an outage is still future work.
@@ -164,7 +173,8 @@ Gate names are arbitrary IDs; their spelling is not a machine-readable entry/exi
 
 - A exposes `halls()`, `getGateIds()`, `getZones()` and `getParkingSpaces(zoneId)` from the catalog.
 - B binds space sensors to the actual generated space IDs. The A/B demo already does this dynamically.
-  Exit sensor/gate roles use the explicit binding file described in PAYMENT_EXIT.md; entry-terminal capture remains pending.
+  Exit sensor/gate roles use the explicit binding file described in PAYMENT_EXIT.md. Entry detection,
+  explicit entrance binding and actual crossing use the additive contract in CORE_COMPLETION.md.
 - C should use `getZones()` to keep empty configured zones visible, and query the current bays for
   each zone. Deriving zones only from populated bays loses empty zones. The current GUI preview
   must connect to the real shared Core for billing; a Mock service preview is not an A/B/C integration test.
@@ -177,7 +187,7 @@ For database verification, create a separate test database and set `MIA_TEST_DB_
 and drop only those tables afterward; the test account needs CREATE, SELECT, INSERT, UPDATE,
 DELETE and DROP permissions in the dedicated test database.
 
-The full suite passes 198 tests, including 27 real-MySQL cases, with the test environment enabled.
+The full suite passes 238 tests, including 40 real-MySQL cases, with the test environment enabled.
 It includes configuration, pricing, devices, payment/exit, MySQL recovery and backup restoration.
 MySQL cases are explicitly skipped when
 `MIA_TEST_DB_URL` is absent. Database tests use a dedicated database on local MySQL 8.4.13, including:
@@ -191,6 +201,9 @@ MySQL cases are explicitly skipped when
 - Non-destructive version 1/2 upgrades, payment/exit transaction rollback and lost payment COMMIT acknowledgement.
 - Saved member eligibility, discount/monthly quotes, member payment/exit history and entry rollback.
 - Backup export, loss of temporary source tables, restoration, tamper rejection and restore rollback.
+- Atomic no-show cancellation/alerts, fault disablement/recovery, managed accounts and monthly
+  purchase replay, declined outcomes, lost monthly COMMIT acknowledgement, format 3 -> 4 migration,
+  old archives without an operations field and new operations-backup rollback/restore.
 
 Generation of 1000 sensors and one sample journey also passes. This is not a benchmark of 1000
 simultaneous vehicles or a completed GUI performance test. Database-server crash/power-loss,

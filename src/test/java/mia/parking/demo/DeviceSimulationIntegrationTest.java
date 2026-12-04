@@ -89,7 +89,7 @@ class DeviceSimulationIntegrationTest {
         assertTrue(error.getMessage().contains("Unknown exit gate ID: UNKNOWN"));
     }
 
-    @Test void mixedDeviceEventsAreDeferredAndFaultStatusStillReachesCore() throws Exception {
+    @Test void entryDetectionAndFaultEventsBothReachCore() throws Exception {
         var core = core();
         var router = new CoreEventRouter(core);
         var entry = new SimulatedEntryTerminal("entry-WEST", "WEST", CLOCK, core);
@@ -103,10 +103,11 @@ class DeviceSimulationIntegrationTest {
             var status = core.getDevices().stream().filter(d -> d.deviceId().equals(entry.deviceId())).findFirst().orElseThrow();
             assertEquals(DeviceView.Status.FAULT, status.operationalStatus());
             assertEquals("Simulated camera fault", status.lastErrorMessage());
-            // B publishes the fault event itself; the router retains it without claiming Core handled it.
+            // The FAULT status and following fault event describe one durable Core incident.
             router.verifyNoRejections();
-            assertEquals(0, router.acceptedCount());
-            assertEquals(List.of(DeviceEventType.ENTRY_DETECTED, DeviceEventType.DEVICE_FAULT),
+            assertEquals(2, router.acceptedCount());
+            assertEquals(1, core.getAlerts().size());
+            assertEquals(List.of(),
                     router.deferredEvents().stream().map(DeviceEvent::type).toList());
             assertThrows(UnsupportedOperationException.class, () -> router.deferredEvents().clear());
             assertTrue(core.dashboard().activeSessions().isEmpty());
@@ -153,7 +154,7 @@ class DeviceSimulationIntegrationTest {
             simulation.register(sensor);
             simulation.startAll();
             // B isolates callback errors. Our demo adapter must explicitly surface the Core rejection.
-            assertDoesNotThrow(() -> sensor.simulatePresence(entry.sessionId(), true));
+            assertDoesNotThrow(() -> sensor.simulatePresence(entry.sessionId(), false));
             var rejection = assertThrows(IllegalStateException.class, router::verifyNoRejections);
             assertEquals(ErrorCode.INVALID_STATE, ((ParkingException) rejection.getCause()).code());
             assertEquals(0, router.acceptedCount());

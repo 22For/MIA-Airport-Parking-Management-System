@@ -53,6 +53,10 @@ snapshot text and the snapshot itself. It includes:
 - Entry request and sensor event replay records.
 - Payment requests, results and simulated receipts, plus physical exit audit evidence.
 - Verified member directory and each visit's entry-time eligibility snapshot.
+- Active/resolved incidents, managed member accounts, exact profile-change requests and monthly
+  purchase/renewal history (storage format 4). Recovery validates the account ledger and cancellation evidence.
+- Traffic/crossings, security dispositions/fines, member accruals/invoices/settlements and zone
+  transitions (storage format 5). Original formats 1-4 remain supported.
 
 Database credentials, JDBC passwords, live device ONLINE reports and gate openings are excluded.
 Backups still contain application data such as vehicle identifiers and member records; share a
@@ -71,6 +75,11 @@ the restored database. Original source JSON and member files are not needed for 
 This is a snapshot at export time. Changes committed after that snapshot are not included. Manual
 export is not point-in-time recovery, replication or automatic offsite backup. Device observations
 that never reached/committed to Core require a future replay/reconciliation mechanism.
+
+`PeriodicBackup` now schedules consistent exports using the injected Clock; `PersistentCoreRuntime`
+owns it alongside the timeout/billing monitor. See [the composition example](CORE_COMPLETION.md#history-restart-and-periodic-backups).
+It retains every archive under a unique filename, exposes the last failure, retries and stops future
+work on close. Local periodic snapshots do not replace offsite storage or an explicit retention policy.
 
 ## Verification
 

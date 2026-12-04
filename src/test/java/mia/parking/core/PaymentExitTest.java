@@ -316,6 +316,32 @@ class PaymentExitTest {
         var entry = enter(); arrive(entry); leave(entry); core.pay(payment(entry)); return entry;
     }
 
+    @Test void monitorRetriesFailedPhysicalClosureOnlyWhenNoOtherVehicleOwnsTheGate() throws Exception {
+        setup("standard"); AtomicBoolean failClose = new AtomicBoolean(true);
+        var hardware = new SimulatedGateDevice("retry-WEST", "WEST", clock, core);
+        GateDevice flaky = new GateDevice() {
+            @Override public String deviceId() { return hardware.deviceId(); }
+            @Override public mia.parking.service.Subscription subscribe(DeviceEventListener listener) { return hardware.subscribe(listener); }
+            @Override public void start() { hardware.start(); }
+            @Override public void stop() { hardware.stop(); }
+            @Override public void command(GateCommand command) {
+                if (command == GateCommand.CLOSE && failClose.get()) throw new IllegalStateException("Injected retry failure");
+                hardware.command(command);
+            }
+        };
+        var sensor = new SimulatedExitSensor("retry-exit-WEST", "WEST", clock, core);
+        devices.add(flaky); devices.add(sensor); core.bindExitGate("WEST", flaky, sensor); flaky.start(); sensor.start();
+        var first = settledShortStay(); core.requestExit(first.sessionId(), "WEST");
+        core.onDeviceEvent(new DeviceEvent(UUID.randomUUID(), sensor.deviceId(), DeviceEventType.EXIT_DETECTED, clock.instant(), first.sessionId(), null, null, null));
+        assertEquals(SessionStatus.CLOSED, visit(first).status()); core.checkTimeouts();
+        assertTrue(core.getAlerts().stream().anyMatch(a -> a.type() == AlertView.Type.GATE_FAILURE && a.active()));
+        var next = settledShortStay(); core.requestExit(next.sessionId(), "WEST"); failClose.set(false);
+        core.checkTimeouts(); assertTrue(hardware.isOpen()); // Old failure must not close the next vehicle's opening.
+        core.onDeviceEvent(new DeviceEvent(UUID.randomUUID(), sensor.deviceId(), DeviceEventType.EXIT_DETECTED, clock.instant(), next.sessionId(), null, null, null));
+        core.checkTimeouts(); assertFalse(hardware.isOpen());
+        assertTrue(core.getAlerts().stream().noneMatch(a -> a.type() == AlertView.Type.GATE_FAILURE && a.active()));
+    }
+
     @Test void aPhysicalCrossingElsewhereAlsoClosesTheVisitsPreviouslyAuthorizedGate() throws Exception {
         setup("standard"); var entry = completedParking(); core.pay(payment(entry));
         var westGate = new SimulatedGateDevice("gate-WEST", "WEST", clock, core);

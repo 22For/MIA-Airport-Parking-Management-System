@@ -156,7 +156,8 @@ public final class PricingConfig {
             if (!subscriptionIds.add(id)) throw invalid(at + ".id", "duplicate subscription ID");
             parsedSubscriptions.add(new MonthlySubscription(id,
                     oneOf(plan, "userType", at, "PROFESSIONAL_TRANSPORT"),
-                    oneOf(plan, "period", at, "CALENDAR_MONTH"),
+                    schemaVersion == 2 ? oneOf(plan, "period", at, "CALENDAR_MONTH", "ROLLING_MONTH")
+                            : oneOf(plan, "period", at, "CALENDAR_MONTH"),
                     money(plan, "price", at, billing.decimalPlaces()),
                     oneOf(plan, "coveredVisitRule", at, schemaVersion == 1
                             ? "NO_VISIT_CHARGE_WHEN_ENTRY_AND_EXIT_WITHIN_ACTIVE_PERIOD"

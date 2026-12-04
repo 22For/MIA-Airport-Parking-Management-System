@@ -57,6 +57,7 @@ class AllocationTest {
             public void onError(ErrorCode code, String message) { fail(message); }
         });
         var event = arrival(core, entry, entry.spaceId(), Instant.EPOCH);
+        snapshots.clear(); // The fresh sensor status now also publishes a GUI refresh.
         core.onDeviceEvent(event);
         core.onDeviceEvent(event);
         assertEquals(1, snapshots.size());
@@ -121,8 +122,9 @@ class AllocationTest {
         var core = load(config);
         var entry = core.enter(request("H1", false));
         var wrong = arrival(core, entry, "A-G01-002", Instant.EPOCH);
-        assertEquals(ErrorCode.INVALID_STATE,
-                assertThrows(ParkingException.class, () -> core.onDeviceEvent(wrong)).code());
+        core.onDeviceEvent(wrong);
+        assertEquals(1, core.getIncidents().size());
+        assertTrue(core.dashboard().spaces().stream().anyMatch(s -> s.spaceId().equals("A-G01-002") && s.occupancy() == OccupancyStatus.OCCUPIED));
         var late = arrival(core, entry, entry.spaceId(), entry.arrivalDeadline().plusNanos(1));
         assertEquals(ErrorCode.DEADLINE_EXCEEDED,
                 assertThrows(ParkingException.class, () -> core.onDeviceEvent(late)).code());

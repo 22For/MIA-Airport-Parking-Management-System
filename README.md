@@ -4,6 +4,46 @@
 - Team member 2 / Devices: Zhuoyan Zhu (2026248025)
 - Team member 3 / GUI: Meizhu Pan (2026248067)
 
+## Core operations completion
+
+Run **`mia.parking.demo.CoreOperationsDemo`** with empty Program arguments for the new numbered
+Core acceptance demonstration. Its separate 62-bay airport includes vehicle/employee/long-stay
+categories, flights, explicit entrance observations, verified incident fines, member automatic
+settlement, monthly bills and history/statistics. Zone control warns at 80% committed capacity
+and suspends new allocation at 90%; other eligible zones are considered. Core now also handles
+security-authorized exit after a no-show without inventing a parking start.
+
+See [configuration and B/C integration](docs/CORE_COMPLETION.md) and the
+[Chinese/English classroom script](docs/A_DEMO_SCRIPT.md). The approved additive contract is
+`CoreOperationsService`; old vehicle/entry constructors remain usable, DeviceEvent fields are
+unchanged, and `ENTRY_PASSED` distinguishes actual entrance crossing from detection.
+`PersistentCoreRuntime` owns timeout/billing checks and periodic local backups for the GUI application.
+
+Validation: **268 tests passed, 0 failures/errors/skips**, including **51 real-MySQL cases** and
+1000 concurrent requests against the 1000-bay airport (900 unique reservations accepted under
+the 90% zone rule). Storage format 5 preserves the operational journal and upgrades formats 1-4
+without resetting the deployment. The original seven-bay edit, V1 pricing and A/B comparison remain
+separate. B/C still connect their new producer/screens; payments remain local simulations.
+
+## Membership management, monthly purchase and operational alerts
+
+Run `mia.parking.demo.MembershipManagementDemo` to demonstrate verified account creation,
+declined/successful monthly purchases, request replay, early renewal, suspension and a covered
+visit. New `pricing-operations.json` uses **ROLLING_MONTH**: purchase date/time plus one UTC
+calendar month, clamping a missing month-end day. Existing CALENDAR_MONTH examples remain valid.
+
+Run `mia.parking.demo.OperationsDemo` to demonstrate no-show reservation release, parking/exit
+timeouts and B's sensor fault/self-test. Numbered sections separate each action. A fault disables
+a bay without clearing its occupant; a fresh ONLINE report resolves the fault, and an operator
+explicitly re-enables the bay. See [the approved APIs, monthly rules and timer wiring](docs/OPERATIONS_MEMBERSHIP.md).
+Long-running applications must own a `CoreMonitor` for their shared Core; demos advance the
+clock and call the same checks directly. Alerts and monthly/member operation history are durable.
+
+Earlier milestone validation: **238 tests passed, 0 failures/errors/skips**, including **40 real-MySQL cases**
+when the dedicated test database environment is enabled. New coverage includes month-end renewal,
+declined/replayed/concurrent purchases, timeout boundaries, device faults, atomic rollback,
+unknown commit outcomes, storage upgrades and old/new backup restoration.
+
 ## Member pricing and backup recovery
 
 Run `mia.parking.demo.MemberPricingDemo` with no arguments to compare both new V2 tariffs:
@@ -16,10 +56,9 @@ including instructions for creating a custom tariff and the shared changes to no
 empty storage. See [backup/restore instructions](docs/BACKUP_RESTORE.md). Ordinary restart still
 uses the existing MySQL database; restoring a backup is a separate operation.
 
-The Core milestone passed 198 tests, including 27 real-MySQL cases and six gate-authorization
-regressions. The original V1 price comparison and the user's seven-bay edit are preserved.
-Monthly purchase/renewal and a member management GUI remain pending. The member fixtures represent
-already-verified, active entitlements.
+The original V1 price comparison and the user's seven-bay edit are preserved. Monthly
+purchase/renewal is implemented through the Core APIs above; C's member/alert screens still
+need integration. The older member fixtures continue to represent already-verified, active entitlements.
 
 ## Ordinary-visitor payment and physical exit
 
@@ -143,16 +182,16 @@ means physical exit is still unconfirmed; the printed amounts are fees due, not 
 Only after status and lifecycle checks succeed does the program print
 `PASS: A/B device wiring and parking lifecycle verified.` A failed check exits with an error.
 
-`CoreEventRouter` is a demo adapter. It forwards SPACE_ARRIVED, SPACE_LEFT and EXIT_DETECTED to Core,
-retains other event types in an inspectable deferred list, and records Core rejections.
+`CoreEventRouter` is a demo adapter. It now forwards ENTRY_DETECTED, ENTRY_PASSED, SPACE_ARRIVED,
+SPACE_LEFT, EXIT_DETECTED and DEVICE_FAULT to Core, and records Core rejections.
 The driver checks for rejections after delivery because B's device layer isolates callback
 exceptions; successful return from `simulatePresence` alone does not prove Core accepted an event.
 The A/B demo verifies startup and shutdown reports for the configured gates and the selected
-exit sensor. Integration tests also exercise entry event deferral, physical exit, fault delivery
+exit sensor. Integration tests also exercise entry capture, physical exit, fault delivery
 and gate shutdown/reconnection. A running device's `reportFault()`
-publishes a FAULT snapshot and a DEVICE_FAULT event. Core receives the status; the demo router
-retains the event as deferred. It does not automatically disable a bay. Entry detection and
-fault business actions remain separate milestones; the payment demo now exercises physical exit and gate authorization.
+publishes a FAULT snapshot and a DEVICE_FAULT event. Core records one active incident for the
+device episode and disables a bound bay while retaining its occupancy. Entry detection is saved
+without manufacturing a crossing; the payment demo exercises physical exit and gate authorization.
 
 Stopping a simulated gate closes it before its OFFLINE report. Restarting it keeps it closed
 until a new OPEN command is accepted; an offline gate rejects commands. Opening and stopping
@@ -161,13 +200,13 @@ started successfully, preserving the original failure and any cleanup failures.
 
 The suite includes Core/pricing, layout, device, A/B integration and real-MySQL cases.
 It covers both tariffs, custom device bindings, startup/shutdown
-reports, unhandled events, rejected wrong-bay events, gate closure across shutdown/restart,
+reports, entrance capture, wrong-bay incidents, rejected invalid transitions, gate closure across shutdown/restart,
 fault delivery, listener/reporter failures and startup rollback.
 All database cases run when `MIA_TEST_DB_URL` is configured. They are explicitly skipped without that variable;
 a passing default test run alone does not establish database compatibility. See the guide.
 C can next consume the same live Core instance through `ParkingService`, `getDevices()` and
-dashboard subscriptions. Device-status changes currently require `getDevices()` refresh;
-they do not publish a separate GUI notification. Swing integration is not part of this demo.
+dashboard subscriptions. Device-status changes publish a refresh notification; C queries
+`getDevices()` from the same instance after that callback. Swing integration is not part of this demo.
 
 ## Pricing configuration and visitor billing
 
@@ -355,13 +394,14 @@ and enter(request) for assignment. SpaceView.hall() identifies the closest displ
 allocation considers all configured destinations. Hall is now an ID record: compare with equals.
 Devices: use the returned spaceId and sessionId together when constructing future sensor events.
 
-Core first filters for enabled, free and matching capabilities, then chooses the shortest group-to-hall
-distance, breaking ties by space ID. Gate distances are loaded for later routing.
+Core filters enabled/free bays, physical incidents, zone capacity and configured vehicle/purpose
+policies. Flight urgency, dispersion and hall distance determine selection; gate distances determine
+arrival allowances when an entrance is specified. Legacy hall-only selection remains deterministic.
 Reservation, session creation and request deduplication share a single lock. A repeated request
 returns the original assignment. Pricing-enabled Core gets default duration and currency from the
 external tariff; arrival window and clock are injected. The demo's 2 hours, 10 minutes and EUR are
-example values. Member entry requires V2 and verified eligibility. B registers a SPACE_SENSOR at its space via reportDeviceStatus, then connects its listener with sensor.subscribe(service::onDeviceEvent). SPACE_ARRIVED requires the assigned session and bay IDs and an observation time from entry through the arrival deadline (inclusive), no later than the Core clock. Successful identical replays are ignored. The GUI receives a dashboard update after both records change. ENTRY_DETECTED, DEVICE_FAULT business handling
-and periodic timeout enforcement described below belong to later milestones. Persistent Core commits
+example values. Member entry requires V2 and verified eligibility. B registers a SPACE_SENSOR at its space via reportDeviceStatus, then connects its listener with sensor.subscribe(service::onDeviceEvent). SPACE_ARRIVED requires the assigned session and bay IDs and an observation time from entry through the arrival deadline (inclusive), no later than the Core clock. Successful identical replays are ignored. The GUI receives a dashboard update after both records change. ENTRY_DETECTED still requires entry capture. DEVICE_FAULT and timeout handling now follow
+the operations guide above. Persistent Core commits
 the state transition and replay key in one MySQL transaction before updating its cache/callbacks.
 
 ## Ownership and integration
@@ -388,7 +428,16 @@ Allocate bay, reserve it, create session and record requestId in one atomic crit
 ## Lifecycle and time
 Use an injected java.time.Clock in Core and Instant for stored timestamps; convert to local time only in GUI. Duration is elapsed time. Entry creates ASSIGNED with entryTime <= arrivalDeadline and reserves the bay. A valid SPACE_ARRIVED event at or before arrivalDeadline sets parkingStartTime and PARKED/OCCUPIED. SPACE_LEFT sets leaveSpaceTime, exitDeadline=leaveSpaceTime+configured grace, AWAITING_EXIT and frees the bay. Require entryTime <= parkingStartTime <= leaveSpaceTime <= exitTime when timestamps exist; exitDeadline >= leaveSpaceTime. The exit time can exceed the deadline and must still record physical exit, with an overdue alert/charge per policy. Do not erase physical observations because payment is outstanding.
 
-The target timeout contract allows only ASSIGNED to be cancelled after its arrival deadline: release its reservation, mark CANCELLED, preserve the visit audit. PARKED must not be freed merely because planned duration elapsed. AWAITING_EXIT closes on EXIT_DETECTED and sets exitTime. Gate opening requires Core payment/deadline checks; a physical EXIT_DETECTED event is an observation, not permission to open. Terminal sessions cannot be reused. Cancelled sessions have no parking/leave/exit timestamps; ASSIGNED also has none; PARKED has parkingStartTime only; AWAITING_EXIT has parkingStartTime, leaveSpaceTime, exitDeadline; CLOSED has all timestamps. Periodic arrival cancellation and overtime/exit alert scans are not implemented yet. Expired gate authorization is currently cleaned up only on an eligible exit request, after CLOSE succeeds; see docs/PAYMENT_EXIT.md.
+Only ASSIGNED can be cancelled after its arrival deadline: release its reservation, mark CANCELLED,
+preserve the visit audit and create ARRIVAL_TIMEOUT. PARKED stays occupied when its planned duration
+elapses and creates PARKING_OVERTIME. AWAITING_EXIT creates EXIT_TIMEOUT after its deadline and
+closes only on EXIT_DETECTED. No travel charge or physical exit is invented. Exact deadlines are
+inclusive. Cancelled sessions have no parking/leave/exit timestamps. Security can issue a short
+exit permit; an observed exit then produces CLOSED with null parking/leave times and zero parking
+charge. The original cancellation remains audited and terminal visits cannot be reused.
+`CoreMonitor` runs periodic checks when owned by application composition. Expired gate authorization
+is released only after CLOSE succeeds, either on a tick or an eligible exit request. See
+[operations](docs/OPERATIONS_MEMBERSHIP.md) and [payment/exit](docs/PAYMENT_EXIT.md).
 
 ## Device protocol and payment
 Devices never allocate bays or mutate sessions. ENTRY_DETECTED requires vehicle; it prompts entry capture but cannot itself create a session because flight/hall/airline may be missing. SPACE_ARRIVED and SPACE_LEFT require sessionId and spaceId; EXIT_DETECTED requires sessionId; DEVICE_FAULT requires detail. Core validates configured device identity, bay binding, timestamp skew, payload and lifecycle. Deduplicate eventId and requestId: exact replay returns the prior result/no-op, conflicting reuse is rejected. Reject out-of-order events without corruption and surface diagnostics. Keep idempotency records for the session lifetime at minimum.
