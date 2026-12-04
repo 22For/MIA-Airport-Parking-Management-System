@@ -60,6 +60,31 @@ Use `speed: 0` for immediate playback, `1` for real-time pacing, and a positive 
 `60` for 60 simulated seconds per real second. The pace changes elapsed wall-clock time while
 Core and the devices receive the same logical event times.
 
+### Use the background runtime from the desktop launcher
+
+Construct `mia.parking.simulation.TrafficSimulationRuntime` with the existing
+`EntryParkingService`, its shared `Clock`, the scenario path, and the Core monitor
+failure and output callbacks. Devices use the bay and gate IDs from that Core. Configure the shared clock's speed before starting. The
+runtime reads that clock without advancing it. The JSON `speed` setting drives standalone
+playback. The application's `PersistentCoreRuntime` owns timeout checks and backups.
+
+```java
+var traffic = new TrafficSimulationRuntime(core, clock,
+        Path.of("files/config/traffic-scenario.json"), persistentRuntime::monitorFailure, System.out::println);
+```
+
+Call `start()` to request a background run. `stop()` drops arrivals, including cars waiting
+for a slot, and lets admitted vehicles finish their scheduled tasks. It also cancels future
+scenario fault injections. Repairs already scheduled can finish while the runtime is idle.
+Use `status()` for the run state, remaining admitted-vehicle tasks, and any failure message.
+An unresolved parking session stays in Core for the operator. Keep the runtime for the
+application's lifetime so successive runs reuse the same registered devices and bindings.
+
+When the window closes, call `traffic.close()` off the Swing event-dispatch thread and
+close the persistent runtime afterward. Closure stops pending work, waits for the driver
+to finish its active Core call, releases subscriptions, and takes the devices offline.
+For Swing output, dispatch UI updates to the EDT.
+
 ## Membership management, monthly purchase and operational alerts
 
 Run `mia.parking.demo.MembershipManagementDemo` to demonstrate verified account creation,
