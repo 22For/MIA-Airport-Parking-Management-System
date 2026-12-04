@@ -10,6 +10,7 @@ import java.nio.file.*;
 import java.sql.*;
 import java.time.*;
 import java.util.*;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -28,6 +29,7 @@ import mia.parking.domain.*;
 import mia.parking.dto.*;
 import mia.parking.simulation.SimulatedGateDevice;
 import mia.parking.simulation.SimulatedExitSensor;
+import mia.parking.simulation.TrafficSimulationRuntime;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Real MySQL tests, isolated by table prefix. No H2/mock database substitutes for this suite. */
@@ -86,6 +88,68 @@ class MySqlRecoveryTest {
     }
     static SpaceView bay(EntryParkingService core, EntryResult entry) {
         return core.dashboard().spaces().stream().filter(s -> s.spaceId().equals(entry.spaceId())).findFirst().orElseThrow();
+    }
+
+    @Test void trafficStopDrainsAdmittedVehicleAndItsPaidExitSurvivesMySqlRestart(@TempDir Path dir) throws Exception {
+        var scenario = Files.writeString(dir.resolve("traffic.json"), """
+                {
+                  "speed": 0,
+                  "entranceGateId": "WEST",
+                  "exitGateId": "EAST",
+                  "maxConcurrentVehicles": 1,
+                  "flows": [
+                    {"count": 2, "hallId": "H1", "vehicleKind": "CAR", "parkingSeconds": 30},
+                    {"count": 1, "startSeconds": 1, "hallId": "H1", "vehicleKind": "CAR", "parkingSeconds": 30}
+                  ]
+                }
+                """);
+        var core = initialize("standard");
+        var waiting = new CountDownLatch(1);
+        var parked = new CountDownLatch(1);
+        try (var persistent = new PersistentCoreRuntime(core, store, clock, dir.resolve("backups"), Duration.ofDays(1))) {
+            try (var traffic = new TrafficSimulationRuntime(core, clock, scenario, persistent::monitorFailure, line -> {
+                if (line.contains("waiting for a traffic slot")) waiting.countDown();
+                if (line.contains(" arrived at ")) parked.countDown();
+            })) {
+                traffic.start();
+                assertTrue(waiting.await(10, TimeUnit.SECONDS), () -> traffic.status().toString());
+                traffic.stop();
+                assertEquals(TrafficSimulationRuntime.State.DRAINING, traffic.status().state());
+                assertTrue(parked.await(10, TimeUnit.SECONDS), () -> traffic.status().toString());
+
+                long started = System.nanoTime();
+                while (traffic.status().state() == TrafficSimulationRuntime.State.DRAINING
+                        && System.nanoTime() - started < TimeUnit.SECONDS.toNanos(10)) {
+                    time.updateAndGet(now -> now.plusSeconds(5));
+                    Thread.sleep(35);
+                }
+                assertEquals(TrafficSimulationRuntime.State.IDLE, traffic.status().state(), () -> traffic.status().toString());
+                assertEquals(0, traffic.status().remainingVehicleTasks());
+            }
+            assertFalse(core.getDevices().isEmpty());
+            assertTrue(core.getDevices().stream().allMatch(d -> d.operationalStatus() == DeviceView.Status.OFFLINE));
+            assertTrue(persistent.monitorFailure().isEmpty());
+        }
+
+        var committed = store.load().orElseThrow().snapshot();
+        assertEquals(1, committed.entries().size());
+        assertEquals(1, committed.payments().size());
+        assertEquals(1, committed.exits().size());
+        var visit = committed.sessions().getFirst();
+        assertEquals("RUN-1-FLOW-1-1", visit.vehicle().plateNumber());
+        var payment = committed.payments().getFirst().payment();
+        assertEquals(PaymentStatus.PAID, payment.status());
+        assertTrue(payment.amount().signum() > 0);
+
+        var restarted = EntryParkingService.recover(new JdbcCoreStore(MySqlRecoveryTest::connection, prefix), clock);
+        var session = restarted.findSession(visit.sessionId()).orElseThrow();
+        assertEquals(SessionStatus.CLOSED, session.status());
+        assertEquals(visit.exitTime(), session.exitTime());
+        assertNotNull(session.exitTime());
+        assertEquals(List.of(payment), restarted.getPayments(session.sessionId()));
+        assertEquals(0, session.amountDue().signum());
+        assertEquals(OccupancyStatus.FREE, bay(restarted, committed.entries().getFirst().result()).occupancy());
+        assertTrue(restarted.dashboard().activeSessions().isEmpty());
     }
 
     @ParameterizedTest @CsvSource({"standard,15.00", "flexible,12.00"})
