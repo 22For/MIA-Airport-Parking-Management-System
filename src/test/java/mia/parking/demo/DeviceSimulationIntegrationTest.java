@@ -164,4 +164,192 @@ class DeviceSimulationIntegrationTest {
         }
         assertEquals(DeviceView.Status.OFFLINE, core.getDevices().getFirst().operationalStatus());
     }
+
+    @Test void entryTerminalReportsDetectionAndCrossingSeparatelyAndReplayLeavesTheNextGateOpeningAlone()
+            throws Exception {
+        try (var entrance = new EntranceFixture()) {
+            var vehicle = new Vehicle("FIRST", "US");
+            entrance.terminal.simulateVehicleDetected(vehicle);
+            assertTrue(entrance.core.dashboard().activeSessions().isEmpty());
+            assertFalse(entrance.gate.isOpen());
+            var detected = entrance.events.getFirst();
+            assertEquals(DeviceEventType.ENTRY_DETECTED, detected.type());
+            assertEquals(vehicle, detected.vehicle());
+            assertNull(detected.sessionId());
+            assertNull(detected.spaceId());
+
+            var entry = entrance.enter(vehicle);
+            entrance.core.requestEntrance(entry.sessionId(), entrance.gateId);
+            assertTrue(entrance.gate.isOpen());
+            assertEquals(0, entrance.crossings().size());
+            assertEquals(entry.arrivalDeadline(),
+                    entrance.core.findSession(entry.sessionId()).orElseThrow().arrivalDeadline());
+
+            var travel = Duration.ofSeconds(15);
+            entrance.clock.advance(travel);
+            entrance.terminal.simulateEntrancePassage(entry.sessionId(), vehicle);
+            entrance.router.verifyNoRejections();
+            var crossing = entrance.events.getLast();
+            assertNotEquals(detected.eventId(), crossing.eventId());
+            assertEquals(entrance.terminal.deviceId(), crossing.deviceId());
+            assertEquals(DeviceEventType.ENTRY_PASSED, crossing.type());
+            assertEquals(entrance.clock.instant(), crossing.occurredAt());
+            assertEquals(entry.sessionId(), crossing.sessionId());
+            assertEquals(vehicle, crossing.vehicle());
+            assertNull(crossing.spaceId());
+            assertEquals(entry.arrivalDeadline().plus(travel),
+                    entrance.core.findSession(entry.sessionId()).orElseThrow().arrivalDeadline());
+            assertEquals(1, entrance.crossings().size());
+            assertTrue(entrance.crossings().getFirst().authorized());
+            assertFalse(entrance.gate.isOpen());
+
+            var next = entrance.enter(new Vehicle("NEXT", "US"));
+            entrance.core.requestEntrance(next.sessionId(), entrance.gateId);
+            entrance.router.onEvent(crossing);
+            entrance.router.verifyNoRejections();
+            assertEquals(1, entrance.crossings().size());
+            assertTrue(entrance.gate.isOpen());
+        }
+    }
+
+    @Test void entranceGateRestartAndFaultRequireFreshAuthorization() throws Exception {
+        try (var entrance = new EntranceFixture()) {
+            var firstVehicle = new Vehicle("FIRST", "US");
+            var first = entrance.enter(firstVehicle);
+            var second = entrance.enter(new Vehicle("SECOND", "US"));
+            entrance.core.requestEntrance(first.sessionId(), entrance.gateId);
+            assertTrue(entrance.gate.isOpen());
+
+            entrance.simulation.stopAll();
+            assertFalse(entrance.gate.isOpen());
+            assertEquals(ErrorCode.DEVICE_FAILURE, assertThrows(ParkingException.class,
+                    () -> entrance.core.requestEntrance(second.sessionId(), entrance.gateId)).code());
+            entrance.simulation.startAll();
+            assertFalse(entrance.gate.isOpen());
+            entrance.core.requestEntrance(second.sessionId(), entrance.gateId);
+            assertTrue(entrance.gate.isOpen());
+
+            entrance.gate.reportFault("Simulated entrance gate failure");
+            assertEquals(ErrorCode.DEVICE_FAILURE, assertThrows(ParkingException.class,
+                    () -> entrance.core.requestEntrance(first.sessionId(), entrance.gateId)).code());
+            entrance.gate.completeSelfTest();
+            entrance.core.requestEntrance(first.sessionId(), entrance.gateId);
+            entrance.terminal.simulateEntrancePassage(first.sessionId(), firstVehicle);
+            entrance.router.verifyNoRejections();
+            assertFalse(entrance.gate.isOpen());
+            assertEquals(first.sessionId(), entrance.crossings().getFirst().sessionId());
+            assertTrue(entrance.crossings().getFirst().authorized());
+        }
+    }
+
+    @Test void entranceRejectsMismatchedIdentityAndAuditsAnUnidentifiedCrossing() throws Exception {
+        try (var entrance = new EntranceFixture()) {
+            var expected = new Vehicle("EXPECTED", "US");
+            var other = new Vehicle("OTHER", "US");
+            var entry = entrance.enter(expected);
+            entrance.core.requestEntrance(entry.sessionId(), entrance.gateId);
+
+            entrance.terminal.simulateEntrancePassage(entry.sessionId(), other);
+            assertInvalidObservedVehicle(entrance.router);
+            assertTrue(entrance.gate.isOpen());
+            assertTrue(entrance.crossings().isEmpty());
+            assertTrue(entrance.core.getIncidents().isEmpty());
+
+            entrance.terminal.simulateEntrancePassage(null, other);
+            assertFalse(entrance.gate.isOpen());
+            assertFalse(entrance.crossings().getFirst().authorized());
+            assertEquals(CoreRecord.IncidentType.UNAUTHORIZED_ENTRY,
+                    entrance.core.getIncidents().getFirst().incident().type());
+            entrance.core.requestEntrance(entry.sessionId(), entrance.gateId);
+            entrance.terminal.simulateEntrancePassage(entry.sessionId(), expected);
+            assertEquals(2, entrance.crossings().size());
+            assertTrue(entrance.crossings().getLast().authorized());
+            assertFalse(entrance.gate.isOpen());
+        }
+    }
+
+    @Test void cameraAndBaySensorReportWrongBayOccupancyWithoutReplacingEitherReservation() throws Exception {
+        var core = core();
+        var router = new CoreEventRouter(core);
+        var vehicle = new Vehicle("VISITOR", "US");
+        var entry = core.enter(new EntryRequest(UUID.randomUUID(), vehicle,
+                null, core.halls().getFirst(), null, null, null, false, false));
+        var owner = core.enter(new EntryRequest(UUID.randomUUID(), new Vehicle("OWNER", "US"),
+                null, core.halls().getFirst(), null, null, null, false, false));
+        String wrongBay = owner.spaceId();
+        var camera = new SimulatedCamera("camera-" + wrongBay, wrongBay, CLOCK, core);
+        var sensor = new SimulatedSpaceSensor("sensor-" + wrongBay, wrongBay, CLOCK, core);
+        try (var simulation = new DeviceSimulation(router)) {
+            simulation.register(camera);
+            simulation.register(sensor);
+            simulation.startAll();
+            var reading = camera.capturePlate(vehicle.plateNumber(), vehicle.countryCode(), vehicle.kind());
+            sensor.simulatePresence(entry.sessionId(), true, reading);
+            router.verifyNoRejections();
+
+            var incident = core.getIncidents().stream()
+                    .filter(i -> i.incident().type() == CoreRecord.IncidentType.WRONG_BAY).findFirst().orElseThrow();
+            assertEquals(reading, incident.incident().vehicle());
+            assertEquals(wrongBay, incident.incident().spaceId());
+            assertEquals(OccupancyStatus.OCCUPIED, occupancy(core, wrongBay));
+            assertEquals(OccupancyStatus.RESERVED, occupancy(core, entry.spaceId()));
+            assertEquals(SessionStatus.ASSIGNED, core.findSession(entry.sessionId()).orElseThrow().status());
+            assertEquals(SessionStatus.ASSIGNED, core.findSession(owner.sessionId()).orElseThrow().status());
+
+            sensor.simulatePresence(entry.sessionId(), false, reading);
+            router.verifyNoRejections();
+            assertEquals(OccupancyStatus.RESERVED, occupancy(core, wrongBay));
+            assertTrue(core.getIncidents().stream()
+                    .anyMatch(i -> i.incident().id().equals(incident.incident().id()) && i.cleared()));
+            sensor.simulatePresence(owner.sessionId(), true, reading);
+            assertInvalidObservedVehicle(router);
+            assertEquals(OccupancyStatus.RESERVED, occupancy(core, wrongBay));
+        }
+    }
+
+    private static void assertInvalidObservedVehicle(CoreEventRouter router) {
+        var rejection = assertThrows(IllegalStateException.class, router::verifyNoRejections);
+        assertEquals(ErrorCode.INVALID_REQUEST, ((ParkingException) rejection.getCause()).code());
+    }
+
+    private static OccupancyStatus occupancy(EntryParkingService core, String spaceId) {
+        return core.dashboard().spaces().stream().filter(s -> s.spaceId().equals(spaceId))
+                .findFirst().orElseThrow().occupancy();
+    }
+
+    private static final class EntranceFixture implements AutoCloseable {
+        final OperationsDemoClock clock = new OperationsDemoClock();
+        final EntryParkingService core = new EntryParkingService(AirportLayout.load(AIRPORT), clock,
+                PricingConfig.load(STANDARD), Duration.ofMinutes(10), Duration.ofMinutes(15), Optional.empty());
+        final String gateId = core.getGateIds().getFirst();
+        final SimulatedGateDevice gate = new SimulatedGateDevice("gate-in", gateId, clock, core);
+        final SimulatedEntryTerminal terminal = new SimulatedEntryTerminal("terminal-in", gateId, clock, core);
+        final CoreEventRouter router = new CoreEventRouter(core);
+        final List<DeviceEvent> events = new ArrayList<>();
+        final DeviceSimulation simulation = new DeviceSimulation(event -> {
+            events.add(event);
+            router.onEvent(event);
+        });
+
+        EntranceFixture() throws Exception {
+            core.bindEntranceGate(gateId, gate, terminal.deviceId());
+            simulation.register(gate);
+            simulation.register(terminal);
+            simulation.startAll();
+        }
+
+        EntryResult enter(Vehicle vehicle) {
+            return core.enter(new EntryRequest(UUID.randomUUID(), vehicle, null, core.halls().getFirst(),
+                    null, null, null, false, false, null, gateId));
+        }
+
+        List<CoreRecord.Traffic> crossings() {
+            return core.getOperationalRecords().stream().filter(CoreRecord.Traffic.class::isInstance)
+                    .map(CoreRecord.Traffic.class::cast).filter(CoreRecord.Traffic::passed).toList();
+        }
+
+        @Override public void close() {
+            simulation.close();
+        }
+    }
 }

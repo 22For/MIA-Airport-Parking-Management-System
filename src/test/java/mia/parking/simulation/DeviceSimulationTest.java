@@ -25,6 +25,7 @@ import mia.parking.device.ParkingDevice;
 import mia.parking.domain.DeviceEventType;
 import mia.parking.domain.GateCommand;
 import mia.parking.domain.Vehicle;
+import mia.parking.domain.VehicleKind;
 import mia.parking.dto.DeviceView;
 import mia.parking.dto.EntryResult;
 import mia.parking.service.Subscription;
@@ -102,6 +103,8 @@ class DeviceSimulationTest {
                     DeviceView.Status.ONLINE, NOW, null), reports.getFirst());
             assertEquals(new Vehicle("TEST123", "US"), camera.capturePlate("TEST123", "US"));
             assertEquals(new Vehicle("OTHER456", "CN"), camera.capturePlate("OTHER456", "CN"));
+            assertEquals(new Vehicle("TRUCK1", "US", VehicleKind.COMMERCIAL),
+                    camera.capturePlate("TRUCK1", "US", VehicleKind.COMMERCIAL));
             assertThrows(IllegalArgumentException.class, () -> camera.capturePlate(" ", "US"));
             assertThrows(IllegalArgumentException.class, () -> camera.capturePlate("TEST123", " "));
             assertTrue(events.isEmpty());
