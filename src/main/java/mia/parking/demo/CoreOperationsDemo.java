@@ -4,7 +4,6 @@
  */
 package mia.parking.demo;
 
-import java.math.BigDecimal;
 import java.nio.file.Path;
 import java.time.*;
 import java.util.*;
@@ -15,9 +14,10 @@ import mia.parking.domain.*;
 import mia.parking.dto.*;
 import mia.parking.simulation.*;
 
-/** Member A acceptance driver. Bay/crossing observations are supplied explicitly; B can emit the same events. */
+/** Operations acceptance driver with a simulated device journey and independent business scenarios. */
 public final class CoreOperationsDemo {
     private CoreOperationsDemo() {}
+
     private static final class DemoClock extends Clock {
         private Instant now = Instant.parse("2026-12-02T09:00:00Z");
         @Override public Instant instant() { return now; }
@@ -59,41 +59,66 @@ public final class CoreOperationsDemo {
         System.out.println("  Airport: " + airport + " | Bays: " + layout.bays().size());
         System.out.println("  Pricing: " + pricing.schemeId() + " | " + pricing.currency());
         System.out.println("  Time advances immediately. All payments are local simulations.");
-        System.out.println("  This driver supplies physical observations to Core; no GUI is involved.");
+        System.out.println("  Simulated devices send the journey's physical observations to Core.");
 
         section("[1] ENTRANCE | Detection, allocation and actual crossing");
         String in = layout.gates().getFirst(), out = layout.gates().get(1);
         var gate = new SimulatedGateDevice("gate-in", in, clock, core);
+        var terminal = new SimulatedEntryTerminal("entry-observer", in, clock, core);
         var exitGate = new SimulatedGateDevice("gate-out", out, clock, core);
         var exitSensor = new SimulatedExitSensor("exit-observer", out, clock, core);
-        core.bindEntranceGate(in, gate, "entry-observer"); core.bindExitGate(out, exitGate, exitSensor);
-        gate.start(); exitGate.start(); exitSensor.start();
-        try {
-            core.reportDeviceStatus(new DeviceView("entry-observer", DeviceView.DeviceType.CAMERA, in, DeviceView.Status.ONLINE, clock.instant(), null));
+        core.bindEntranceGate(in, gate, terminal.deviceId());
+        core.bindExitGate(out, exitGate, exitSensor);
+        var router = new CoreEventRouter(core);
+        try (var simulation = new DeviceSimulation(router)) {
+            simulation.register(gate);
+            simulation.register(terminal);
+            simulation.register(exitGate);
+            simulation.register(exitSensor);
+            Map<String, BayDevices> bayDevices = new HashMap<>();
+            for (var configuredBay : layout.bays()) {
+                String spaceId = configuredBay.space().spaceId();
+                bayDevices.put(spaceId, BayDevices.register(simulation, core, clock, spaceId));
+            }
+            simulation.startAll();
+
             var request = request(core, null, VehicleKind.CAR, null, in);
-            core.onDeviceEvent(new DeviceEvent(UUID.randomUUID(), "entry-observer", DeviceEventType.ENTRY_DETECTED, clock.instant(), null, null, request.vehicle(), null));
+            terminal.simulateVehicleDetected(request.vehicle());
+            router.verifyNoRejections();
+            verify(core.dashboard().activeSessions().isEmpty(), "Detection created a visit");
             System.out.println("  ENTRY_DETECTED: plate observed; no visit/crossing created by detection alone.");
             var entry = core.enter(request); core.requestEntrance(entry.sessionId(), in);
             verify(gate.isOpen(), "Entrance did not open");
             System.out.println("  Allocated " + entry.spaceId() + " | entrance " + in + " OPEN");
             System.out.println("  Arrival deadline from configured gate distance: " + entry.arrivalDeadline());
             clock.advance(Duration.ofSeconds(10));
-            core.onDeviceEvent(new DeviceEvent(UUID.randomUUID(), "entry-observer", DeviceEventType.ENTRY_PASSED, clock.instant(), entry.sessionId(), null, request.vehicle(), null));
+            terminal.simulateEntrancePassage(entry.sessionId(), request.vehicle());
+            router.verifyNoRejections();
             verify(!gate.isOpen(), "Entrance did not close");
             System.out.println("  ENTRY_PASSED: actual gate/time saved; entrance now CLOSED.");
             System.out.println("  Current arrival deadline: " + core.findSession(entry.sessionId()).orElseThrow().arrivalDeadline());
-            clock.advance(Duration.ofSeconds(50)); observe(core, clock, entry, entry.spaceId(), DeviceEventType.SPACE_ARRIVED);
+            var bay = bayDevices.get(entry.spaceId());
+            clock.advance(Duration.ofSeconds(50));
+            bay.observe(entry.sessionId(), request.vehicle(), true);
+            router.verifyNoRejections();
             System.out.println("  SPACE_ARRIVED: bay OCCUPIED; parking charging starts now.");
 
             section("[2] PARKING, PAYMENT AND PHYSICAL EXIT");
-            clock.advance(Duration.ofHours(1)); observe(core, clock, entry, entry.spaceId(), DeviceEventType.SPACE_LEFT);
+            clock.advance(Duration.ofHours(1));
+            bay.observe(entry.sessionId(), request.vehicle(), false);
+            router.verifyNoRejections();
             var visit = core.findSession(entry.sessionId()).orElseThrow();
             System.out.println("  Parked: 1 hour | bay FREE | parking due: " + pricing.currency() + " " + visit.amountDue());
             var result = core.pay(new PaymentRequest(UUID.randomUUID(), entry.sessionId(), visit.amountDue(), pricing.currency(), PaymentMethod.CARD));
             verify(result.status() == PaymentStatus.PAID, "Payment failed"); core.requestExit(entry.sessionId(), out);
+            verify(exitGate.isOpen(), "Exit did not open");
+            verify(core.findSession(entry.sessionId()).orElseThrow().status() == SessionStatus.AWAITING_EXIT,
+                    "Visit closed before the vehicle crossed the exit");
             clock.advance(Duration.ofSeconds(60));
-            core.onDeviceEvent(new DeviceEvent(UUID.randomUUID(), "exit-observer", DeviceEventType.EXIT_DETECTED, clock.instant(), entry.sessionId(), null, request.vehicle(), null));
+            exitSensor.simulateExit(entry.sessionId(), request.vehicle());
+            router.verifyNoRejections();
             verify(core.findSession(entry.sessionId()).orElseThrow().status() == SessionStatus.CLOSED, "Visit did not close");
+            verify(!exitGate.isOpen(), "Exit did not close");
             System.out.println("  Simulated CARD: PAID | physical EXIT_DETECTED: CLOSED | unpaid: 0");
 
             section("[3] HISTORY AND STATISTICS | Actual observations only");
@@ -102,7 +127,7 @@ public final class CoreOperationsDemo {
             System.out.println("  Average entrance-to-bay: " + stats.averageEntranceToBay().toSeconds() + " seconds; samples=" + stats.entranceTravelSamples());
             System.out.println("  Average bay-to-exit: " + stats.averageBayToExit().toSeconds() + " seconds; samples=" + stats.exitTravelSamples());
             System.out.println("  Saved visit: " + core.getVisitHistory(start, clock.instant().plusNanos(1)).getFirst().session().status());
-        } finally { gate.stop(); exitGate.stop(); exitSensor.stop(); }
+        }
 
         section("[4] CATEGORY AND LONG-STAY ALLOCATION | Independent scenario");
         var categories = fresh(layout, pricing, new DemoClock());
@@ -118,17 +143,25 @@ public final class CoreOperationsDemo {
 
         section("[5] WRONG BAY AND ACCESSIBILITY REVIEW | Independent scenario");
         var anomalyClock = new DemoClock(); var anomalies = fresh(layout, pricing, anomalyClock);
-        var entry = anomalies.enter(request(anomalies, null, VehicleKind.CAR, null, null));
+        var anomalyRequest = request(anomalies, null, VehicleKind.CAR, null, null);
+        var entry = anomalies.enter(anomalyRequest);
         String wrong = anomalies.dashboard().spaces().stream().filter(s -> s.accessible() && !s.spaceId().equals(entry.spaceId())).findFirst().orElseThrow().spaceId();
-        observe(anomalies, anomalyClock, entry, wrong, DeviceEventType.SPACE_ARRIVED);
-        System.out.println("  Assigned bay: " + entry.spaceId() + " remains RESERVED.");
-        System.out.println("  Observed bay: " + wrong + " shows OCCUPIED; incidents=" + anomalies.getIncidents().size());
-        var incident = anomalies.getIncidents().stream().filter(i -> i.incident().type() == CoreRecord.IncidentType.ACCESSIBILITY_MISUSE).findFirst().orElseThrow();
-        var decision = anomalies.resolveIncident(new IncidentResolutionRequest(UUID.randomUUID(), incident.incident().id(), incident.version(),
-                CoreRecord.Action.CONFIRM_FINE, "DEMO-SECURITY", "Security checked that no accessible permit applies", null));
-        observe(anomalies, anomalyClock, entry, wrong, DeviceEventType.SPACE_LEFT);
-        System.out.println("  Security-confirmed fine: " + pricing.currency() + " " + decision.fine() + " (demo policy price).");
-        System.out.println("  Physical departure clears the observed intrusion; the fine audit is retained.");
+        var anomalyRouter = new CoreEventRouter(anomalies);
+        try (var simulation = new DeviceSimulation(anomalyRouter)) {
+            var bay = BayDevices.register(simulation, anomalies, anomalyClock, wrong);
+            simulation.startAll();
+            bay.observe(entry.sessionId(), anomalyRequest.vehicle(), true);
+            anomalyRouter.verifyNoRejections();
+            System.out.println("  Assigned bay: " + entry.spaceId() + " remains RESERVED.");
+            System.out.println("  Observed bay: " + wrong + " shows OCCUPIED; incidents=" + anomalies.getIncidents().size());
+            var incident = anomalies.getIncidents().stream().filter(i -> i.incident().type() == CoreRecord.IncidentType.ACCESSIBILITY_MISUSE).findFirst().orElseThrow();
+            var decision = anomalies.resolveIncident(new IncidentResolutionRequest(UUID.randomUUID(), incident.incident().id(), incident.version(),
+                    CoreRecord.Action.CONFIRM_FINE, "DEMO-SECURITY", "Security checked that no accessible permit applies", null));
+            bay.observe(entry.sessionId(), anomalyRequest.vehicle(), false);
+            anomalyRouter.verifyNoRejections();
+            System.out.println("  Security-confirmed fine: " + pricing.currency() + " " + decision.fine() + " (demo policy price).");
+            System.out.println("  Physical departure clears the observed intrusion; the fine audit is retained.");
+        }
 
         section("[6] AUTOMATIC MEMBER SETTLEMENT AND UTC MONTHLY BILL");
         var billingClock = new DemoClock(); var billing = fresh(layout, pricing, billingClock);

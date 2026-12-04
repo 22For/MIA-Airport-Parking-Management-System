@@ -11,10 +11,10 @@ and `pricing-operations.json`. It uses a fixed demonstration clock starting at
 2026-12-02 09:00 UTC, matching the bundled flight timetable. The original editable seven-bay
 airport and the V1 EUR 15 / EUR 12 comparison are unchanged.
 
-This is A's acceptance driver: it supplies synthetic bay/entrance/exit observations explicitly,
-uses B's gate implementation and verifies Core outcomes. B still connects its physical-crossing
-simulation producer; C connects the real Core to Swing. `DeviceSimulationDemo` remains the
-A/B sensor/configuration comparison; `PaymentExitDemo` remains the complete A/B payment/exit demo.
+In `CoreOperationsDemo`, the entry terminal, gates, bay cameras and sensors, and exit sensor
+share one Core and clock for the vehicle journey through payment and exit. The wrong-bay
+scenario also uses camera readings and sensor events. `DeviceSimulationDemo` compares the
+original sensor/configuration setups, and `PaymentExitDemo` demonstrates both payment schemes.
 
 `CoreCompletionTest` also submits **1000 concurrent requests** to the existing 1000-bay example.
 Its three nonempty zones accept 450 + 270 + 180 distinct reservations and reject another 100
@@ -104,7 +104,8 @@ prompts the UI for destination/member choices. It does not allocate or claim a c
    status and exclusive gate permission before issuing OPEN to B's bound GateDevice.
 3. After actual simulated crossing, B emits ENTRY_PASSED with the same session ID and vehicle,
    no spaceId, the explicitly bound observer ID and observed timestamp. Core records gate/time
-   and issues CLOSE. A replay cannot duplicate the visit or crossing.
+   and issues CLOSE. The demo observer calls `SimulatedEntryTerminal.simulateEntrancePassage`.
+   A replay cannot duplicate the visit or crossing.
 4. SPACE_ARRIVED / SPACE_LEFT retain their original fields. Fault events and status use the
    existing contract. CoreEventRouter now forwards all currently defined event types.
 

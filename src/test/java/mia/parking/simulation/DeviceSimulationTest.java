@@ -6,6 +6,7 @@ package mia.parking.simulation;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -24,6 +25,7 @@ import mia.parking.device.ParkingDevice;
 import mia.parking.domain.DeviceEventType;
 import mia.parking.domain.GateCommand;
 import mia.parking.domain.Vehicle;
+import mia.parking.domain.VehicleKind;
 import mia.parking.dto.DeviceView;
 import mia.parking.dto.EntryResult;
 import mia.parking.service.Subscription;
@@ -51,8 +53,97 @@ class DeviceSimulationTest {
         assertEquals("B-001", events.get(0).spaceId());
         assertEquals(sessionId, events.get(0).sessionId());
         assertEquals(NOW, events.get(0).occurredAt());
+        assertNull(events.getFirst().vehicle());
+        assertNull(events.getLast().vehicle());
         assertEquals(DeviceView.Status.ONLINE, reports.get(0).operationalStatus());
         assertEquals(NOW, reports.get(0).lastSelfTestTime());
+    }
+
+    @Test
+    void spaceSensorCarriesCameraReadingsInArrivalAndDepartureEvents() {
+        List<DeviceEvent> events = new ArrayList<>();
+        SimulatedCamera camera = new SimulatedCamera("camera-1", "B-001", CLOCK, ignored -> {});
+        SimulatedSpaceSensor sensor = new SimulatedSpaceSensor("sensor-1", "B-001", CLOCK, ignored -> {});
+        UUID sessionId = UUID.randomUUID();
+
+        try (DeviceSimulation simulation = new DeviceSimulation(events::add)) {
+            simulation.register(camera);
+            simulation.register(sensor);
+            simulation.startAll();
+
+            sensor.simulatePresence(sessionId, true, camera.capturePlate("TEST123", "US"));
+            sensor.simulatePresence(sessionId, false, camera.capturePlate("OTHER456", "CN"));
+        }
+
+        assertEquals(List.of(DeviceEventType.SPACE_ARRIVED, DeviceEventType.SPACE_LEFT),
+                events.stream().map(DeviceEvent::type).toList());
+        assertEquals(List.of(new Vehicle("TEST123", "US"), new Vehicle("OTHER456", "CN")),
+                events.stream().map(DeviceEvent::vehicle).toList());
+        for (DeviceEvent event : events) {
+            assertEquals(sensor.deviceId(), event.deviceId());
+            assertEquals(sessionId, event.sessionId());
+            assertEquals(camera.locationId(), event.spaceId());
+            assertEquals(NOW, event.occurredAt());
+        }
+    }
+
+    @Test
+    void cameraReportsItsBayAndCapturesTheSuppliedPlateWhileOnline() {
+        List<DeviceView> reports = new ArrayList<>();
+        List<DeviceEvent> events = new ArrayList<>();
+        SimulatedCamera camera = new SimulatedCamera("camera-1", "B-001", CLOCK, reports::add);
+
+        assertThrows(IllegalStateException.class, () -> camera.capturePlate("TEST123", "US"));
+
+        try (DeviceSimulation simulation = new DeviceSimulation(events::add)) {
+            simulation.register(camera);
+            simulation.startAll();
+
+            assertEquals(new DeviceView("camera-1", DeviceView.DeviceType.CAMERA, "B-001",
+                    DeviceView.Status.ONLINE, NOW, null), reports.getFirst());
+            assertEquals(new Vehicle("TEST123", "US"), camera.capturePlate("TEST123", "US"));
+            assertEquals(new Vehicle("OTHER456", "CN"), camera.capturePlate("OTHER456", "CN"));
+            assertEquals(new Vehicle("TRUCK1", "US", VehicleKind.COMMERCIAL),
+                    camera.capturePlate("TRUCK1", "US", VehicleKind.COMMERCIAL));
+            assertThrows(IllegalArgumentException.class, () -> camera.capturePlate(" ", "US"));
+            assertThrows(IllegalArgumentException.class, () -> camera.capturePlate("TEST123", " "));
+            assertTrue(events.isEmpty());
+        }
+
+        assertEquals(new DeviceView("camera-1", DeviceView.DeviceType.CAMERA, "B-001",
+                DeviceView.Status.OFFLINE, NOW, null), reports.getLast());
+        assertThrows(IllegalStateException.class, () -> camera.capturePlate("TEST123", "US"));
+    }
+
+    @Test
+    void cameraReportsFaultBeforeItsEventAndResumesCaptureAfterSelfTest() {
+        List<DeviceView> reports = new ArrayList<>();
+        List<DeviceEvent> events = new ArrayList<>();
+        SimulatedCamera camera = new SimulatedCamera("camera-1", "B-001", CLOCK, reports::add);
+        camera.subscribe(event -> {
+            assertEquals(new DeviceView("camera-1", DeviceView.DeviceType.CAMERA, "B-001",
+                    DeviceView.Status.FAULT, NOW, "Lens blocked"), reports.getLast());
+            events.add(event);
+        });
+        camera.start();
+
+        camera.reportFault("Lens blocked");
+
+        assertThrows(IllegalStateException.class, () -> camera.capturePlate("TEST123", "US"));
+        assertEquals(1, events.size());
+        DeviceEvent event = events.getFirst();
+        assertEquals(DeviceEventType.DEVICE_FAULT, event.type());
+        assertEquals(camera.deviceId(), event.deviceId());
+        assertEquals(NOW, event.occurredAt());
+        assertEquals("Lens blocked", event.detail());
+        assertNull(event.sessionId());
+        assertNull(event.spaceId());
+        assertNull(event.vehicle());
+
+        camera.completeSelfTest();
+        assertEquals(new DeviceView("camera-1", DeviceView.DeviceType.CAMERA, "B-001",
+                DeviceView.Status.ONLINE, NOW, null), reports.getLast());
+        assertEquals(new Vehicle("TEST123", "US"), camera.capturePlate("TEST123", "US"));
     }
 
     @Test
@@ -74,6 +165,28 @@ class DeviceSimulationTest {
         assertEquals(vehicle, events.get(0).vehicle());
         assertEquals(DeviceEventType.EXIT_DETECTED, events.get(1).type());
         assertEquals(sessionId, events.get(1).sessionId());
+        assertNull(events.get(1).vehicle());
+    }
+
+    @Test
+    void exitSensorCarriesTheObservedVehicleAndSession() {
+        List<DeviceEvent> events = new ArrayList<>();
+        SimulatedExitSensor exit = new SimulatedExitSensor("exit-1", "gate-out", CLOCK, ignored -> {});
+        exit.subscribe(events::add);
+        exit.start();
+        UUID sessionId = UUID.randomUUID();
+        Vehicle observed = new Vehicle("TEST123", "US");
+
+        exit.simulateExit(sessionId, observed);
+
+        assertEquals(1, events.size());
+        DeviceEvent event = events.getFirst();
+        assertEquals(DeviceEventType.EXIT_DETECTED, event.type());
+        assertEquals(exit.deviceId(), event.deviceId());
+        assertEquals(NOW, event.occurredAt());
+        assertEquals(sessionId, event.sessionId());
+        assertEquals(observed, event.vehicle());
+        assertNull(event.spaceId());
     }
 
     @Test

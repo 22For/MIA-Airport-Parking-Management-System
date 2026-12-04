@@ -6,6 +6,8 @@ package mia.parking.simulation;
 
 import java.time.Clock;
 import java.util.Objects;
+import java.util.UUID;
+import mia.parking.contract.Nullable;
 import mia.parking.device.DeviceStatusReporter;
 import mia.parking.device.EntryTerminal;
 import mia.parking.domain.DeviceEventType;
@@ -20,5 +22,10 @@ public final class SimulatedEntryTerminal extends SimulatedDevice implements Ent
 
     @Override public void simulateVehicleDetected(Vehicle vehicle) {
         emit(DeviceEventType.ENTRY_DETECTED, null, null, Objects.requireNonNull(vehicle, "vehicle"), null);
+    }
+
+    /** Reports a physical entrance crossing; the session ID may be unknown. */
+    public void simulateEntrancePassage(@Nullable UUID sessionId, Vehicle vehicle) {
+        emit(DeviceEventType.ENTRY_PASSED, sessionId, null, Objects.requireNonNull(vehicle, "vehicle"), null);
     }
 }

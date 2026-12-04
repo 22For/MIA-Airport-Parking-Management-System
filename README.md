@@ -23,7 +23,42 @@ Validation: **268 tests passed, 0 failures/errors/skips**, including **51 real-M
 1000 concurrent requests against the 1000-bay airport (900 unique reservations accepted under
 the 90% zone rule). Storage format 5 preserves the operational journal and upgrades formats 1-4
 without resetting the deployment. The original seven-bay edit, V1 pricing and A/B comparison remain
-separate. B/C still connect their new producer/screens; payments remain local simulations.
+separate. The A/B demos drive Core with simulated device events. Swing integration remains a separate step.
+
+## Run configurable traffic
+
+Run **`mia.parking.demo.TrafficSimulationDemo`** from the project root with JDK 25 and empty
+program arguments. It loads [the traffic scenario](files/config/traffic-scenario.json) with the
+62-bay operations airport and its pricing. The sample interleaves eight visits, sends vehicles
+to multiple zones, and includes a wrong bay, two driving timeouts, and overlapping camera
+and sensor faults. Core decides allocations, payments, incidents, and gate permissions.
+
+Optional program arguments in order are `[scenario-json] [airport-json] [pricing-json]`. The
+scenario names explicit entrance and exit gates from the airport config. Each flow sets the
+vehicle count, first arrival, arrival interval, destination hall, vehicle category, driving
+times, and actual parking duration. Mix halls and vehicle categories to vary the zone demand.
+Times in the flow and fault entries are simulated seconds. An omitted first arrival or
+interval defaults to zero, so a flow can start multiple vehicles at the same logical time.
+Set `tariffOptionId` to select a planned stay, or omit it to use the configured default.
+
+Set `maxConcurrentVehicles` to limit simultaneous simulated journeys across all flows.
+Arrivals beyond that limit wait in order before submitting an entry request. A finished
+journey frees its slot even when Core retains an incident or a visit awaiting intervention.
+Omit the limit or set it to zero for unrestricted traffic. Core still decides bay allocation.
+
+Set `wrongBayId` and a positive `wrongBaySeconds` on a flow to schedule a wrong-bay attempt
+before the assigned bay. Set a longer `toBaySeconds` or `toExitSeconds` to exercise Core's
+arrival or exit timeout. Faults name a bay, `CAMERA` or `SENSOR`, the fault offset, and the
+time until repair and self-test. A bay with both devices online after repair can be re-enabled
+by the simulated operator. An observation missed while a device is in fault remains missing.
+Use `selfTestIntervalSeconds` to check online devices periodically in simulated time. A faulty
+device keeps its fault until its scheduled repair and recovery test. Zero or omission disables
+periodic checks. Interrupting playback ends the CLI run, discards pending actions, and takes
+registered devices offline. Core keeps observations already received.
+
+Use `speed: 0` for immediate playback, `1` for real-time pacing, and a positive ratio such as
+`60` for 60 simulated seconds per real second. The pace changes elapsed wall-clock time while
+Core and the devices receive the same logical event times.
 
 ## Membership management, monthly purchase and operational alerts
 
