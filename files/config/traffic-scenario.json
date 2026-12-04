@@ -1,0 +1,70 @@
+{
+  "speed": 0,
+  "entranceGateId": "IN",
+  "exitGateId": "OUT",
+  "flows": [
+    {
+      "count": 3,
+      "startSeconds": 0,
+      "arrivalIntervalSeconds": 55,
+      "hallId": "H1",
+      "vehicleKind": "CAR",
+      "toBaySeconds": 45,
+      "parkingSeconds": 1800,
+      "toExitSeconds": 60
+    },
+    {
+      "count": 2,
+      "startSeconds": 20,
+      "arrivalIntervalSeconds": 90,
+      "hallId": "H2",
+      "vehicleKind": "COMMERCIAL",
+      "toBaySeconds": 55,
+      "parkingSeconds": 800,
+      "toExitSeconds": 60
+    },
+    {
+      "count": 1,
+      "startSeconds": 30,
+      "hallId": "H2",
+      "vehicleKind": "CAR",
+      "toBaySeconds": 50,
+      "parkingSeconds": 1700,
+      "toExitSeconds": 60,
+      "wrongBayId": "ACCESS-001",
+      "wrongBaySeconds": 20
+    },
+    {
+      "count": 1,
+      "startSeconds": 15,
+      "hallId": "H1",
+      "vehicleKind": "CAR",
+      "toBaySeconds": 300,
+      "parkingSeconds": 900,
+      "toExitSeconds": 60
+    },
+    {
+      "count": 1,
+      "startSeconds": 40,
+      "hallId": "H2",
+      "vehicleKind": "CAR",
+      "toBaySeconds": 45,
+      "parkingSeconds": 600,
+      "toExitSeconds": 930
+    }
+  ],
+  "faults": [
+    {
+      "spaceId": "NEAR-001",
+      "device": "SENSOR",
+      "atSeconds": 100,
+      "repairAfterSeconds": 120
+    },
+    {
+      "spaceId": "NEAR-001",
+      "device": "CAMERA",
+      "atSeconds": 160,
+      "repairAfterSeconds": 80
+    }
+  ]
+}

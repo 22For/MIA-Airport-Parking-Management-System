@@ -18,20 +18,6 @@ import mia.parking.simulation.*;
 public final class CoreOperationsDemo {
     private CoreOperationsDemo() {}
 
-    private record BayDevices(SimulatedCamera camera, SimulatedSpaceSensor sensor) {
-        void observe(UUID sessionId, Vehicle observed, boolean present) {
-            Vehicle reading = camera.capturePlate(observed.plateNumber(), observed.countryCode(), observed.kind());
-            sensor.simulatePresence(sessionId, present, reading);
-        }
-    }
-
-    private static BayDevices registerBay(DeviceSimulation simulation, EntryParkingService core, Clock clock, String bay) {
-        var camera = new SimulatedCamera("camera-" + bay, bay, clock, core);
-        var sensor = new SimulatedSpaceSensor("sensor-" + bay, bay, clock, core);
-        simulation.register(camera);
-        simulation.register(sensor);
-        return new BayDevices(camera, sensor);
-    }
     private static final class DemoClock extends Clock {
         private Instant now = Instant.parse("2026-12-02T09:00:00Z");
         @Override public Instant instant() { return now; }
@@ -92,7 +78,7 @@ public final class CoreOperationsDemo {
             Map<String, BayDevices> bayDevices = new HashMap<>();
             for (var configuredBay : layout.bays()) {
                 String spaceId = configuredBay.space().spaceId();
-                bayDevices.put(spaceId, registerBay(simulation, core, clock, spaceId));
+                bayDevices.put(spaceId, BayDevices.register(simulation, core, clock, spaceId));
             }
             simulation.startAll();
 
@@ -162,7 +148,7 @@ public final class CoreOperationsDemo {
         String wrong = anomalies.dashboard().spaces().stream().filter(s -> s.accessible() && !s.spaceId().equals(entry.spaceId())).findFirst().orElseThrow().spaceId();
         var anomalyRouter = new CoreEventRouter(anomalies);
         try (var simulation = new DeviceSimulation(anomalyRouter)) {
-            var bay = registerBay(simulation, anomalies, anomalyClock, wrong);
+            var bay = BayDevices.register(simulation, anomalies, anomalyClock, wrong);
             simulation.startAll();
             bay.observe(entry.sessionId(), anomalyRequest.vehicle(), true);
             anomalyRouter.verifyNoRejections();
