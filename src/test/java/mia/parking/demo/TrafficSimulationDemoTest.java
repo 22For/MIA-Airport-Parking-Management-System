@@ -11,6 +11,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import mia.parking.core.AirportLayout;
 import mia.parking.core.EntryParkingService;
 import mia.parking.core.pricing.PricingConfig;
@@ -83,7 +87,7 @@ class TrafficSimulationDemoTest {
 
     @Test void aFullAirportRefusesExtraArrivalsAndAcceptsNewTrafficAfterDeparture() throws Exception {
         var log = new ArrayList<String>();
-        var scenario = new TrafficScenario(0, "EAST", "WEST", List.of(flow(7, 0), flow(1, 45)), List.of());
+        var scenario = new TrafficScenario(0, "EAST", "WEST", List.of(flow(7, 0), flow(1, 45)), List.of(), 0, 0);
         var layout = AirportLayout.load(SIX_BAY);
         var core = TrafficSimulationDemo.run(layout, PricingConfig.load(STANDARD), scenario, log::add);
         var visits = visits(core);
@@ -96,10 +100,24 @@ class TrafficSimulationDemoTest {
                 .isAfter(byPlate(visits, "FLOW-1-1").session().exitTime()));
     }
 
+    @Test void excessArrivalsWaitInOrderUntilAnActiveJourneyEnds() throws Exception {
+        var log = new ArrayList<String>();
+        var scenario = new TrafficScenario(0, "WEST", "EAST", List.of(flow(2, 0), flow(1, 1)), List.of(), 1, 0);
+        var core = TrafficSimulationDemo.run(AirportLayout.load(SIX_BAY), PricingConfig.load(STANDARD), scenario, log::add);
+        var visits = visits(core);
+        assertEquals(3, visits.size());
+        assertTrue(visits.stream().allMatch(v -> v.session().status() == SessionStatus.CLOSED));
+        assertEquals(List.of("FLOW-1-1", "FLOW-1-2", "FLOW-2-1"),
+                visits.stream().map(v -> v.session().vehicle().plateNumber()).toList());
+        assertEquals(visits.get(0).session().exitTime(), visits.get(1).session().entryTime());
+        assertEquals(visits.get(1).session().exitTime(), visits.get(2).session().entryTime());
+        assertEquals(2, log.stream().filter(line -> line.endsWith("waiting for a traffic slot")).count());
+    }
+
     @Test void aBayFaultSuppressesAnUnobservableArrivalWithoutInventingAnOccupancy() throws Exception {
         var log = new ArrayList<String>();
         var fault = new TrafficScenario.BayFault("A-G01-001", TrafficScenario.BayDevice.CAMERA, 1, 19);
-        var scenario = new TrafficScenario(0, "WEST", "EAST", List.of(flow(1, 0), flow(1, 180)), List.of(fault));
+        var scenario = new TrafficScenario(0, "WEST", "EAST", List.of(flow(1, 0), flow(1, 1)), List.of(fault), 1, 0);
         var core = TrafficSimulationDemo.run(AirportLayout.load(SIX_BAY), PricingConfig.load(STANDARD), scenario, log::add);
         var visits = visits(core);
         var missed = byPlate(visits, "FLOW-1-1").session();
@@ -108,7 +126,84 @@ class TrafficSimulationDemoTest {
         assertEquals(SessionStatus.CANCELLED, missed.status());
         assertEquals(missed.spaceId(), later.spaceId());
         assertEquals(SessionStatus.CLOSED, later.status());
+        assertEquals(missed.arrivalDeadline().plusNanos(1), later.entryTime());
         assertTrue(log.stream().anyMatch(s -> s.contains("FLOW-1-1 arrived at A-G01-001 (observation missed")));
+    }
+
+    @Test void aBlockedExitReleasesTheTrafficSlotWhileCoreKeepsTheUnclosedVisit() throws Exception {
+        var slowExit = new TrafficScenario.Flow(1, 0, 0, "H1", VehicleKind.CAR, 5, 30, 930, null, null, 0);
+        var scenario = new TrafficScenario(0, "WEST", "EAST", List.of(slowExit, flow(1, 1)), List.of(), 1, 0);
+        var core = TrafficSimulationDemo.run(AirportLayout.load(SIX_BAY), PricingConfig.load(STANDARD),
+                scenario, ignored -> {});
+        var visits = visits(core);
+        var late = byPlate(visits, "FLOW-1-1").session();
+        var later = byPlate(visits, "FLOW-2-1").session();
+        assertEquals(SessionStatus.AWAITING_EXIT, late.status());
+        assertNull(late.exitTime());
+        assertEquals(late.leaveSpaceTime().plusSeconds(930), later.entryTime());
+        assertEquals(SessionStatus.CLOSED, later.status());
+    }
+
+    @Test void periodicSelfTestsUseSimulatedTimeAndPreserveFaultsUntilRepair() throws Exception {
+        var layout = AirportLayout.load(SIX_BAY);
+        var clock = new OperationsDemoClock();
+        Instant start = clock.instant();
+        var core = testCore(layout, clock);
+        var fault = new TrafficScenario.BayFault("A-G01-001", TrafficScenario.BayDevice.SENSOR, 11, 16);
+        var scenario = new TrafficScenario(0, "WEST", "EAST", List.of(flow(1, 0)), List.of(fault), 0, 10);
+        List<List<DeviceView>> ticks = new ArrayList<>();
+        TrafficSimulationDemo.run(layout, core, clock, scenario, line -> {
+            if (line.contains("Periodic self-test")) ticks.add(core.getDevices());
+        });
+
+        assertEquals(4, ticks.size());
+        var faultySensor = device(ticks.get(1), "sensor-A-G01-001");
+        assertEquals(DeviceView.Status.FAULT, faultySensor.operationalStatus());
+        assertEquals(start.plusSeconds(10), faultySensor.lastSelfTestTime());
+        var healthyCamera = device(ticks.get(1), "camera-A-G01-001");
+        assertEquals(DeviceView.Status.ONLINE, healthyCamera.operationalStatus());
+        assertEquals(start.plusSeconds(20), healthyCamera.lastSelfTestTime());
+        assertEquals(start.plusSeconds(27), alert(core, AlertView.Type.DEVICE_FAULT).resolvedAt());
+        assertTrue(core.getDevices().stream().allMatch(d -> d.operationalStatus() == DeviceView.Status.OFFLINE
+                && start.plusSeconds(40).equals(d.lastSelfTestTime())));
+        assertEquals(start.plusSeconds(40), clock.instant());
+    }
+
+    @Test void interruptingPlaybackCancelsFutureVehiclesRepairsAndSelfTestsAndStopsTheDevices() throws Exception {
+        var layout = AirportLayout.load(SIX_BAY);
+        var clock = new OperationsDemoClock();
+        Instant start = clock.instant();
+        var core = testCore(layout, clock);
+        var longDrive = new TrafficScenario.Flow(1, 0, 0, "H1", VehicleKind.CAR, 30, 30, 5, null, null, 0);
+        var fault = new TrafficScenario.BayFault("A-G02-001", TrafficScenario.BayDevice.SENSOR, 0, 50);
+        var scenario = new TrafficScenario(1, "WEST", "EAST", List.of(longDrive, flow(1, 10)), List.of(fault), 1, 20);
+        var firstEntered = new CountDownLatch(1);
+        var outcome = new AtomicReference<Exception>();
+        Thread worker = Thread.ofPlatform().daemon().start(() -> {
+            try {
+                TrafficSimulationDemo.run(layout, core, clock, scenario, line -> {
+                    if (line.contains("FLOW-1-1 entered")) firstEntered.countDown();
+                });
+            } catch (Exception failure) {
+                outcome.set(failure);
+            }
+        });
+
+        try {
+            assertTrue(firstEntered.await(5, TimeUnit.SECONDS), "first vehicle did not enter");
+        } finally {
+            worker.interrupt();
+            assertTrue(worker.join(Duration.ofSeconds(5)), "interrupted playback did not stop");
+        }
+        assertInstanceOf(InterruptedException.class, outcome.get());
+        assertEquals(1, visits(core).size());
+        var first = byPlate(visits(core), "FLOW-1-1").session();
+        assertEquals(SessionStatus.ASSIGNED, first.status());
+        assertNull(first.parkingStartTime());
+        assertTrue(alert(core, AlertView.Type.DEVICE_FAULT).active());
+        assertTrue(core.getDevices().stream().allMatch(d -> d.operationalStatus() == DeviceView.Status.OFFLINE
+                && start.equals(d.lastSelfTestTime())));
+        assertEquals(start, clock.instant());
     }
 
     @Test void pacedPlaybackWaitsAndKeepsTheLogicalTimeAndOrderOfTiedActions() throws Exception {
@@ -120,13 +215,32 @@ class TrafficSimulationDemoTest {
         timeline.at(tiedTime, () -> order.add(2));
 
         long startNanos = System.nanoTime();
-        timeline.play(() -> assertEquals(tiedTime, clock.instant()));
+        timeline.play(() -> assertEquals(tiedTime, clock.instant()), Duration.ZERO, () -> fail("unexpected self-test"));
         assertTrue(System.nanoTime() - startNanos >= Duration.ofMillis(50).toNanos());
         assertEquals(List.of(1, 2), order);
     }
 
+    @Test void theTimelineDiscardsPendingActionsIfInterruptedBeforeAnAction() throws Exception {
+        var clock = new OperationsDemoClock();
+        var timeline = new TrafficTimeline(clock, 0);
+        timeline.at(clock.instant(), () -> fail("cancelled action ran"));
+        timeline.at(clock.instant().plusSeconds(1), () -> fail("future action ran"));
+        assertThrows(InterruptedException.class,
+                () -> timeline.play(() -> Thread.currentThread().interrupt(), Duration.ZERO, () -> {}));
+        timeline.play(() -> fail("pending work survived interruption"), Duration.ZERO, () -> fail("unexpected self-test"));
+    }
+
     private static TrafficScenario.Flow flow(int count, long startSeconds) {
         return new TrafficScenario.Flow(count, startSeconds, 0, "H1", VehicleKind.CAR, 5, 30, 5, null, null, 0);
+    }
+
+    private static EntryParkingService testCore(AirportLayout layout, OperationsDemoClock clock) throws Exception {
+        return new EntryParkingService(layout, clock, PricingConfig.load(STANDARD), Duration.ofMinutes(10),
+                Duration.ofMinutes(15), Optional.empty());
+    }
+
+    private static DeviceView device(List<DeviceView> devices, String deviceId) {
+        return devices.stream().filter(d -> deviceId.equals(d.deviceId())).findFirst().orElseThrow();
     }
 
     private static List<VisitDetails> visits(EntryParkingService core) {

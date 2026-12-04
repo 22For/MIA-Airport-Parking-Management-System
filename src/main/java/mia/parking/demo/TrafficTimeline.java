@@ -30,21 +30,46 @@ final class TrafficTimeline {
         actions.add(new Action(time, nextOrder++, task));
     }
 
-    void play(Runnable beforeAction) throws InterruptedException {
+    void play(Runnable beforeAction, Duration selfTestInterval, Runnable selfTest) throws InterruptedException {
         Instant simulatedStart = clock.instant();
         long realStart = System.nanoTime();
-        while (!actions.isEmpty()) {
-            if (Thread.interrupted()) throw new InterruptedException("Traffic playback interrupted");
-            Action action = actions.remove();
-            if (speed > 0) {
-                long targetNanos = (long) Math.ceil(Duration.between(simulatedStart, action.at()).toNanos() / speed);
-                long remainingNanos;
-                while ((remainingNanos = targetNanos - (System.nanoTime() - realStart)) > 0)
-                    TimeUnit.NANOSECONDS.sleep(remainingNanos);
+        try {
+            Instant nextSelfTest = selfTestInterval.isZero() ? null : simulatedStart.plus(selfTestInterval);
+            while (!actions.isEmpty()) {
+                checkInterrupted();
+                Instant at;
+                Runnable task;
+                // A self-test at the same instant samples device health before that instant's scenario events.
+                if (nextSelfTest != null && !nextSelfTest.isAfter(actions.element().at())) {
+                    at = nextSelfTest;
+                    task = selfTest;
+                    nextSelfTest = nextSelfTest.plus(selfTestInterval);
+                } else {
+                    Action action = actions.remove();
+                    at = action.at();
+                    task = action.task();
+                }
+                if (speed > 0) waitUntil(realStart, Duration.between(simulatedStart, at));
+                checkInterrupted();
+                clock.set(at);
+                beforeAction.run();
+                checkInterrupted();
+                task.run();
             }
-            clock.set(action.at());
-            beforeAction.run();
-            action.task().run();
+            checkInterrupted();
+        } finally {
+            actions.clear();
         }
+    }
+
+    private void waitUntil(long realStart, Duration simulatedDelay) throws InterruptedException {
+        long targetNanos = (long) Math.ceil(simulatedDelay.toNanos() / speed);
+        long remainingNanos;
+        while ((remainingNanos = targetNanos - (System.nanoTime() - realStart)) > 0)
+            TimeUnit.NANOSECONDS.sleep(remainingNanos);
+    }
+
+    private static void checkInterrupted() throws InterruptedException {
+        if (Thread.interrupted()) throw new InterruptedException("Traffic playback interrupted");
     }
 }

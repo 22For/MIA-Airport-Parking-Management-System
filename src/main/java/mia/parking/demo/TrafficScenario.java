@@ -13,7 +13,8 @@ import java.util.List;
 import java.util.Objects;
 import mia.parking.domain.VehicleKind;
 
-record TrafficScenario(double speed, String entranceGateId, String exitGateId, List<Flow> flows, List<BayFault> faults) {
+record TrafficScenario(double speed, String entranceGateId, String exitGateId, List<Flow> flows, List<BayFault> faults,
+        int maxConcurrentVehicles, long selfTestIntervalSeconds) {
     TrafficScenario {
         if (!Double.isFinite(speed) || speed < 0)
             throw new IllegalArgumentException("speed must be finite and nonnegative");
@@ -21,6 +22,8 @@ record TrafficScenario(double speed, String entranceGateId, String exitGateId, L
         requireId(exitGateId, "exitGateId");
         if (entranceGateId.equals(exitGateId))
             throw new IllegalArgumentException("The entrance and exit must use different Gate IDs");
+        if (maxConcurrentVehicles < 0 || selfTestIntervalSeconds < 0)
+            throw new IllegalArgumentException("maxConcurrentVehicles and selfTestIntervalSeconds must be nonnegative");
         if (flows == null || flows.isEmpty()) throw new IllegalArgumentException("At least one traffic flow is required");
         flows = List.copyOf(flows);
         faults = faults == null ? List.of() : List.copyOf(faults);

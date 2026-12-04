@@ -7,7 +7,11 @@ package mia.parking.demo;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -24,24 +28,28 @@ import mia.parking.domain.PaymentStatus;
 import mia.parking.domain.SessionStatus;
 import mia.parking.domain.Vehicle;
 import mia.parking.dto.AlertView;
+import mia.parking.dto.DeviceView;
 import mia.parking.dto.EntryRequest;
 import mia.parking.dto.EntryResult;
 import mia.parking.dto.PaymentRequest;
 import mia.parking.dto.SessionView;
 import mia.parking.service.ParkingException;
 import mia.parking.simulation.DeviceSimulation;
+import mia.parking.simulation.SimulatedDevice;
 import mia.parking.simulation.SimulatedEntryTerminal;
 import mia.parking.simulation.SimulatedExitSensor;
 import mia.parking.simulation.SimulatedGateDevice;
 
 /** Plays overlapping visitor journeys and injected device faults through the live Core and simulated devices. */
 public final class TrafficSimulationDemo {
+    private record Arrival(TrafficScenario.Flow flow, Hall hall, Vehicle vehicle) {}
     private record Visit(TrafficScenario.Flow flow, Vehicle vehicle, EntryResult entry) {}
 
-    private final OperationsDemoClock clock = new OperationsDemoClock();
-    private final Instant start = clock.instant();
+    private final OperationsDemoClock clock;
+    private final Instant start;
     private final Map<String, BayDevices> bays = new HashMap<>();
     private final Map<String, Instant> repairTimes = new HashMap<>();
+    private final Deque<Arrival> waiting = new ArrayDeque<>();
     private final EntryParkingService core;
     private final CoreEventRouter router;
     private final TrafficTimeline timeline;
@@ -51,13 +59,15 @@ public final class TrafficSimulationDemo {
     private final SimulatedEntryTerminal entryTerminal;
     private final SimulatedGateDevice exitGate;
     private final SimulatedExitSensor exitSensor;
+    private int activeVehicles;
 
-    private TrafficSimulationDemo(AirportLayout layout, PricingConfig pricing, TrafficScenario scenario,
+    private TrafficSimulationDemo(EntryParkingService core, OperationsDemoClock clock, TrafficScenario scenario,
             Consumer<String> output) {
+        this.core = core;
+        this.clock = clock;
+        start = clock.instant();
         this.scenario = scenario;
         this.output = output;
-        core = new EntryParkingService(layout, clock, pricing, Duration.ofMinutes(10), Duration.ofMinutes(15),
-                Optional.empty());
         router = new CoreEventRouter(core);
         timeline = new TrafficTimeline(clock, scenario.speed());
         entranceGate = new SimulatedGateDevice("traffic-in-gate", scenario.entranceGateId(), clock, core);
@@ -79,27 +89,43 @@ public final class TrafficSimulationDemo {
 
     static EntryParkingService run(AirportLayout layout, PricingConfig pricing, TrafficScenario scenario,
             Consumer<String> output) throws InterruptedException {
-        var demo = new TrafficSimulationDemo(layout, pricing, scenario, output);
-        try (var simulation = new DeviceSimulation(demo.router)) {
-            simulation.register(demo.entranceGate);
-            simulation.register(demo.entryTerminal);
-            simulation.register(demo.exitGate);
-            simulation.register(demo.exitSensor);
+        var clock = new OperationsDemoClock();
+        var core = new EntryParkingService(layout, clock, pricing, Duration.ofMinutes(10), Duration.ofMinutes(15),
+                Optional.empty());
+        run(layout, core, clock, scenario, output);
+        return core;
+    }
+
+    static void run(AirportLayout layout, EntryParkingService core, OperationsDemoClock clock, TrafficScenario scenario,
+            Consumer<String> output) throws InterruptedException {
+        new TrafficSimulationDemo(core, clock, scenario, output).play(layout);
+    }
+
+    private void play(AirportLayout layout) throws InterruptedException {
+        try (var simulation = new DeviceSimulation(router)) {
+            List<SimulatedDevice> devices = new ArrayList<>(List.of(entranceGate, entryTerminal, exitGate, exitSensor));
+            devices.forEach(simulation::register);
             for (var configuredBay : layout.bays()) {
                 String id = configuredBay.space().spaceId();
-                demo.bays.put(id, BayDevices.register(simulation, demo.core, demo.clock, id));
+                var bay = BayDevices.register(simulation, core, clock, id);
+                bays.put(id, bay);
+                devices.add(bay.camera());
+                devices.add(bay.sensor());
             }
-            demo.plan();
+            plan();
             simulation.startAll();
-            demo.log("Traffic started at " + scenario.entranceGateId() + " / " + scenario.exitGateId());
-            demo.timeline.play(demo.core::checkTimeouts);
+            log("Traffic started at " + scenario.entranceGateId() + " / " + scenario.exitGateId());
+            timeline.play(core::checkTimeouts, Duration.ofSeconds(scenario.selfTestIntervalSeconds()),
+                    () -> runSelfTests(devices));
+        } finally {
+            waiting.clear();
+            repairTimes.clear();
         }
-        var visits = demo.core.getVisitHistory(demo.start, demo.clock.instant().plusNanos(1));
+        var visits = core.getVisitHistory(start, clock.instant().plusNanos(1));
         long closed = visits.stream().filter(v -> v.session().status() == SessionStatus.CLOSED).count();
-        demo.log("Traffic finished: " + closed + " closed, " + (visits.size() - closed)
-                + " other visits, " + demo.core.getAlerts().size() + " alerts and "
-                + demo.core.getIncidents().size() + " incidents");
-        return demo.core;
+        log("Traffic finished: " + closed + " closed, " + (visits.size() - closed)
+                + " other visits, " + core.getAlerts().size() + " alerts and "
+                + core.getIncidents().size() + " incidents");
     }
 
     private void plan() {
@@ -118,10 +144,32 @@ public final class TrafficSimulationDemo {
             String prefix = "FLOW-" + ++flowNumber + "-";
             for (int car = 0; car < flow.count(); car++) {
                 String plate = prefix + (car + 1);
-                timeline.at(arrival, () -> enter(flow, hall, new Vehicle(plate, "US", flow.vehicleKind())));
+                timeline.at(arrival, () -> offer(new Arrival(flow, hall, new Vehicle(plate, "US", flow.vehicleKind()))));
                 if (car + 1 < flow.count()) arrival = arrival.plusSeconds(flow.arrivalIntervalSeconds());
             }
         }
+    }
+
+    private void offer(Arrival arrival) {
+        waiting.addLast(arrival);
+        if (!canAdmit()) log(arrival.vehicle().plateNumber() + " waiting for a traffic slot");
+        admitWaiting();
+    }
+
+    private boolean canAdmit() {
+        return scenario.maxConcurrentVehicles() == 0 || activeVehicles < scenario.maxConcurrentVehicles();
+    }
+
+    private void admitWaiting() {
+        while (!waiting.isEmpty() && canAdmit() && !Thread.currentThread().isInterrupted()) {
+            var arrival = waiting.removeFirst();
+            enter(arrival.flow(), arrival.hall(), arrival.vehicle());
+        }
+    }
+
+    private void finishVisit() {
+        activeVehicles--;
+        if (!waiting.isEmpty()) timeline.at(clock.instant(), this::admitWaiting);
     }
 
     private void enter(TrafficScenario.Flow flow, Hall hall, Vehicle vehicle) {
@@ -142,6 +190,7 @@ public final class TrafficSimulationDemo {
         entryTerminal.simulateEntrancePassage(entry.sessionId(), vehicle);
         router.verifyNoRejections();
         if (entranceGate.isOpen()) throw new IllegalStateException("Entrance stayed open after crossing");
+        activeVehicles++;
         log(vehicle.plateNumber() + " entered for " + hall + ", assigned " + entry.spaceId());
 
         var visit = new Visit(flow, vehicle, entry);
@@ -151,7 +200,10 @@ public final class TrafficSimulationDemo {
         checkIfLate(visit, AlertView.Type.ARRIVAL_TIMEOUT, session(visit).arrivalDeadline(), assignedBayAt);
         if (wrongBay) {
             timeline.at(firstBayAt, () -> {
-                if (session(visit).status() != SessionStatus.ASSIGNED) return;
+                if (session(visit).status() != SessionStatus.ASSIGNED) {
+                    finishVisit();
+                    return;
+                }
                 boolean recorded = observe(visit, flow.wrongBayId(), true);
                 timeline.at(assignedBayAt, () -> {
                     if (recorded) observe(visit, flow.wrongBayId(), false);
@@ -165,9 +217,15 @@ public final class TrafficSimulationDemo {
 
     private void park(Visit visit) {
         SessionView session = session(visit);
-        if (session.status() != SessionStatus.ASSIGNED) return;
+        if (session.status() != SessionStatus.ASSIGNED) {
+            finishVisit();
+            return;
+        }
         if (!observe(visit, visit.entry().spaceId(), true)) {
-            logAtDeadline(visit, AlertView.Type.ARRIVAL_TIMEOUT, session.arrivalDeadline());
+            timeline.at(session.arrivalDeadline().plusNanos(1), () -> {
+                logTimeout(visit, AlertView.Type.ARRIVAL_TIMEOUT);
+                finishVisit();
+            });
             return;
         }
         Instant leavesAt = clock.instant().plusSeconds(visit.flow().parkingSeconds());
@@ -177,10 +235,16 @@ public final class TrafficSimulationDemo {
     }
 
     private void leaveBay(Visit visit) {
-        if (!observe(visit, visit.entry().spaceId(), false)) return;
+        if (!observe(visit, visit.entry().spaceId(), false)) {
+            finishVisit();
+            return;
+        }
         Instant exitsAt = clock.instant().plusSeconds(visit.flow().toExitSeconds());
         checkIfLate(visit, AlertView.Type.EXIT_TIMEOUT, session(visit).exitDeadline(), exitsAt);
-        timeline.at(exitsAt, () -> exit(visit));
+        timeline.at(exitsAt, () -> {
+            exit(visit);
+            finishVisit();
+        });
     }
 
     private void exit(Visit visit) {
@@ -244,14 +308,23 @@ public final class TrafficSimulationDemo {
     }
 
     private void checkIfLate(Visit visit, AlertView.Type type, Instant deadline, Instant nextAction) {
-        if (nextAction.isAfter(deadline)) logAtDeadline(visit, type, deadline);
+        if (nextAction.isAfter(deadline)) timeline.at(deadline.plusNanos(1), () -> logTimeout(visit, type));
     }
 
-    private void logAtDeadline(Visit visit, AlertView.Type type, Instant deadline) {
-        timeline.at(deadline.plusNanos(1), () -> {
-            if (core.getAlerts().stream().anyMatch(a -> a.type() == type && visit.entry().sessionId().equals(a.sessionId())))
-                log(visit.vehicle().plateNumber() + " " + type);
-        });
+    private void logTimeout(Visit visit, AlertView.Type type) {
+        if (core.getAlerts().stream().anyMatch(a -> a.type() == type && visit.entry().sessionId().equals(a.sessionId())))
+            log(visit.vehicle().plateNumber() + " " + type);
+    }
+
+    private void runSelfTests(List<SimulatedDevice> devices) {
+        int checked = 0;
+        for (var device : devices) {
+            if (device.operationalStatus() == DeviceView.Status.ONLINE) {
+                device.completeSelfTest();
+                checked++;
+            }
+        }
+        log("Periodic self-test passed on " + checked + " online devices");
     }
 
     private SessionView session(Visit visit) {

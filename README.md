@@ -41,11 +41,20 @@ Times in the flow and fault entries are simulated seconds. An omitted first arri
 interval defaults to zero, so a flow can start multiple vehicles at the same logical time.
 Set `tariffOptionId` to select a planned stay, or omit it to use the configured default.
 
+Set `maxConcurrentVehicles` to limit simultaneous simulated journeys across all flows.
+Arrivals beyond that limit wait in order before submitting an entry request. A finished
+journey frees its slot even when Core retains an incident or a visit awaiting intervention.
+Omit the limit or set it to zero for unrestricted traffic. Core still decides bay allocation.
+
 Set `wrongBayId` and a positive `wrongBaySeconds` on a flow to schedule a wrong-bay attempt
 before the assigned bay. Set a longer `toBaySeconds` or `toExitSeconds` to exercise Core's
 arrival or exit timeout. Faults name a bay, `CAMERA` or `SENSOR`, the fault offset, and the
 time until repair and self-test. A bay with both devices online after repair can be re-enabled
 by the simulated operator. An observation missed while a device is in fault remains missing.
+Use `selfTestIntervalSeconds` to check online devices periodically in simulated time. A faulty
+device keeps its fault until its scheduled repair and recovery test. Zero or omission disables
+periodic checks. Interrupting playback ends the CLI run, discards pending actions, and takes
+registered devices offline. Core keeps observations already received.
 
 Use `speed: 0` for immediate playback, `1` for real-time pacing, and a positive ratio such as
 `60` for 60 simulated seconds per real second. The pace changes elapsed wall-clock time while

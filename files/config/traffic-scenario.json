@@ -1,5 +1,7 @@
 {
   "speed": 0,
+  "maxConcurrentVehicles": 6,
+  "selfTestIntervalSeconds": 120,
   "entranceGateId": "IN",
   "exitGateId": "OUT",
   "flows": [
