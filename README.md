@@ -77,6 +77,7 @@ Call `start()` to request a background run. `stop()` drops arrivals, including c
 for a slot, and lets admitted vehicles finish their scheduled tasks. It also cancels future
 scenario fault injections. Repairs already scheduled can finish while the runtime is idle.
 Use `status()` for the run state, remaining admitted-vehicle tasks, and any failure message.
+The runtime keeps checking the Core monitor while idle and takes the devices offline if it fails.
 An unresolved parking session stays in Core for the operator. Keep the runtime for the
 application's lifetime so successive runs reuse the same registered devices and bindings.
 

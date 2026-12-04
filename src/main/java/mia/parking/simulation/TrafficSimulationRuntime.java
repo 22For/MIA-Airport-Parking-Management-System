@@ -165,6 +165,7 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
             // A tie samples current device health before processing scenario actions at that instant.
             boolean selfTestFirst = nextSelfTest != null && (nextAction == null || !nextSelfTest.isAfter(nextAction));
             Instant next = selfTestFirst ? nextSelfTest : nextAction;
+            if (next == null) continue;
             Duration delay = Duration.between(clock.instant(), next);
             synchronized (control) {
                 if (closing || state != work.state()) continue;
@@ -187,7 +188,9 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
 
     private @Nullable Work awaitWork() throws InterruptedException {
         synchronized (control) {
-            while (!closing && state == State.IDLE && traffic.schedule().nextTime() == null) control.wait();
+            // Core monitoring outlives a traffic run, so an idle worker still checks for failure.
+            if (!closing && state == State.IDLE && traffic.schedule().nextTime() == null)
+                control.wait(CLOCK_POLL_INTERVAL.toMillis());
             if (closing) return null;
             var work = new Work(state, startPending, stopPending);
             startPending = false;

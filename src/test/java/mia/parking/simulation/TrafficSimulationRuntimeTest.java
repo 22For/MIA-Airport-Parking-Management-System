@@ -31,6 +31,8 @@ import mia.parking.domain.VehicleKind;
 import mia.parking.dto.DeviceView;
 import mia.parking.simulation.TrafficSimulationRuntime.State;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class TrafficSimulationRuntimeTest {
     private static final Instant START = Instant.parse("2027-01-31T08:30:00Z");
@@ -162,6 +164,33 @@ class TrafficSimulationRuntimeTest {
             assertEquals(0, runtime.status().remainingVehicleTasks());
             assertTrue(core.getDevices().stream().allMatch(d -> d.operationalStatus() == DeviceView.Status.OFFLINE));
             assertThrows(IllegalStateException.class, runtime::start);
+        }
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void idleRuntimeDetectsCoreMonitorFailureAfterFinishingOrDraining(boolean stop) throws Exception {
+        var clock = new TestClock();
+        var core = core(AirportLayout.load(AIRPORT), clock);
+        var failure = new AtomicReference<RuntimeException>();
+        try (var runtime = new TrafficSimulationRuntime(core, clock, scenario(List.of(flow(1, 0, 5, 5))),
+                () -> Optional.ofNullable(failure.get()), ignored -> {})) {
+            runtime.start();
+            await(() -> runtime.status().remainingVehicleTasks() > 0);
+            if (stop) {
+                runtime.stop();
+                assertEquals(State.DRAINING, runtime.status().state());
+            }
+            advanceUntil(clock, () -> runtime.status().state() == State.IDLE);
+            assertEquals(SessionStatus.CLOSED, history(core, clock).getFirst().session().status());
+            assertEquals(0, runtime.status().remainingVehicleTasks());
+            assertFalse(core.getDevices().isEmpty());
+            assertTrue(core.getDevices().stream().allMatch(d -> d.operationalStatus() == DeviceView.Status.ONLINE));
+
+            failure.set(new IllegalStateException("Storage unavailable while idle"));
+            await(() -> runtime.status().state() == State.FAILED);
+            assertTrue(runtime.status().failureMessage().contains("Storage unavailable while idle"));
+            assertEquals(0, runtime.status().remainingVehicleTasks());
+            assertTrue(core.getDevices().stream().allMatch(d -> d.operationalStatus() == DeviceView.Status.OFFLINE));
         }
     }
 
