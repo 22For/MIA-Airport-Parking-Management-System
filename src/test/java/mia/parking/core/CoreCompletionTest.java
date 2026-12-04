@@ -151,6 +151,24 @@ class CoreCompletionTest extends OperationsFixture {
         assertEquals(OccupancyStatus.RESERVED, bay(b).occupancy()); assertTrue(core.getIncidents().getFirst().cleared());
         core.onDeviceEvent(event(b, DeviceEventType.SPACE_ARRIVED)); assertEquals(SessionStatus.PARKED, visit(b).status());
     }
+    @Test void staleWrongBayArrivalPreservesTheIntrusionAndBothReservations() {
+        var intruder = core.enter(request(null)); var owner = core.enter(request(null));
+        time.set(NOW.plusSeconds(20)); var first = observe(intruder, owner.spaceId(), DeviceEventType.SPACE_ARRIVED);
+        time.set(NOW.plusSeconds(10)); var stale = observe(intruder, owner.spaceId(), DeviceEventType.SPACE_ARRIVED);
+        time.set(NOW.plusSeconds(30)); core.onDeviceEvent(first);
+        var records = core.getOperationalRecords();
+        rejects(ErrorCode.INVALID_REQUEST, () -> core.onDeviceEvent(stale));
+        assertEquals(records, core.getOperationalRecords());
+        assertEquals(SessionStatus.ASSIGNED, visit(intruder).status());
+        assertEquals(SessionStatus.ASSIGNED, visit(owner).status());
+        assertEquals(OccupancyStatus.RESERVED, bay(intruder).occupancy());
+        assertEquals(OccupancyStatus.OCCUPIED, bay(owner).occupancy());
+        core.onDeviceEvent(first);
+        assertEquals(records, core.getOperationalRecords());
+        core.onDeviceEvent(observe(intruder, owner.spaceId(), DeviceEventType.SPACE_LEFT));
+        assertEquals(OccupancyStatus.RESERVED, bay(owner).occupancy());
+        assertTrue(core.getIncidents().getFirst().cleared());
+    }
     @Test void accessibleMisuseNeedsVerifiedFineAndStaleOrReplayedCommandsCannotDoubleCharge() {
         var entry = core.enter(request(null)); core.onDeviceEvent(observe(entry, "ACCESS-001", DeviceEventType.SPACE_ARRIVED));
         var status = incident(CoreRecord.IncidentType.ACCESSIBILITY_MISUSE);

@@ -914,6 +914,9 @@ public final class EntryParkingService implements ParkingService, MembershipMana
         if (event.occurredAt().isBefore(visit.entryTime()) || event.occurredAt().isAfter(clock.instant())
                 || (event.vehicle() != null && !event.vehicle().equals(visit.vehicle())) || visit.status() == SessionStatus.CLOSED)
             throw new ParkingException(ErrorCode.INVALID_REQUEST, "Wrong-bay evidence does not match vehicle/time");
+        // Reusing an intrusion requires evidence no later than this observation, including after recovery.
+        if (existing.stream().anyMatch(i -> event.occurredAt().isBefore(i.incident().at())))
+            throw new ParkingException(ErrorCode.INVALID_REQUEST, "Wrong-bay arrival precedes the recorded intrusion");
         List<CoreRecord> records = new ArrayList<>(); long seq = financialSequence;
         if (existing.isEmpty()) {
             records.add(new CoreRecord.Incident(UUID.randomUUID(), event.occurredAt(), ++seq, CoreRecord.IncidentType.WRONG_BAY,

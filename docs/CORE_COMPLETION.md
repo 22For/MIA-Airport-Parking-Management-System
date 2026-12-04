@@ -142,6 +142,10 @@ Wrong-bay arrival now succeeds as **physical incident evidence**, while the legi
 session remains ASSIGNED/PARKED as appropriate. Dashboard shows the intruded bay OCCUPIED and
 Core excludes it from allocation. Its original reservation owner is preserved. A wrong-bay
 departure clears the corresponding physical intrusion without freeing the other driver's reservation.
+While that intrusion is active, a new arrival event timestamped before its recorded start is rejected
+with `INVALID_REQUEST` before any database write. Equal-time or later observations remain valid;
+exact event-ID replay remains idempotent, including after restart. Devices should preserve the
+original observation timestamp and report the rejection instead of retimestamping stale evidence.
 Accessible-bay misuse is a separate case requiring security verification. Presence alone does
 not impose a fine. Security confirms the configured fine; request replay and version checks
 prevent repeated assessment. CLEAR preserves the case and any already-confirmed monetary charge.

@@ -694,6 +694,52 @@ class MySqlRecoveryTest {
         assertEquals(decision, restored.resolveIncident(fine)); assertEquals(paid, restored.pay(pay));
         assertEquals(recovered.getOperationalRecords(), restored.getOperationalRecords()); assertEquals(0, restored.findSession(entry.sessionId()).orElseThrow().amountDue().signum());
     }
+    @ParameterizedTest @CsvSource({"20,10,true", "10,20,false", "20,20,false"})
+    void wrongBayObservationOrderCannotCommitAnUnrecoverableSnapshot(int firstSecond, int nextSecond, boolean stale) throws Exception {
+        var core = initializeComplete(); var entry = core.enter(completeRequest(null));
+        Instant assignedAt = time.get();
+        var sensor = new DeviceView("wrong", DeviceView.DeviceType.SPACE_SENSOR, "ACCESS-001", DeviceView.Status.ONLINE, assignedAt, null);
+        core.reportDeviceStatus(sensor);
+        var first = new DeviceEvent(UUID.randomUUID(), "wrong", DeviceEventType.SPACE_ARRIVED,
+                assignedAt.plusSeconds(firstSecond), entry.sessionId(), "ACCESS-001", null, null);
+        var next = new DeviceEvent(UUID.randomUUID(), "wrong", DeviceEventType.SPACE_ARRIVED,
+                assignedAt.plusSeconds(nextSecond), entry.sessionId(), "ACCESS-001", null, null);
+        time.set(assignedAt.plusSeconds(30));
+        core.onDeviceEvent(first);
+        var records = core.getOperationalRecords();
+        long revision = store.load().orElseThrow().revision();
+        if (stale) {
+            assertAll("An older observation must not poison the committed recovery state",
+                    () -> assertEquals(ErrorCode.INVALID_REQUEST,
+                            assertThrows(mia.parking.service.ParkingException.class, () -> core.onDeviceEvent(next)).code()),
+                    () -> assertEquals(revision, store.load().orElseThrow().revision()),
+                    () -> assertDoesNotThrow(() -> EntryParkingService.recover(store, clock)));
+        } else core.onDeviceEvent(next);
+
+        var recovered = EntryParkingService.recover(store, clock);
+        assertEquals(records, recovered.getOperationalRecords());
+        assertEquals(SessionStatus.ASSIGNED, recovered.findSession(entry.sessionId()).orElseThrow().status());
+        assertEquals(OccupancyStatus.RESERVED, bay(recovered, entry).occupancy());
+        assertEquals(OccupancyStatus.OCCUPIED, recovered.dashboard().spaces().stream()
+                .filter(s -> s.spaceId().equals("ACCESS-001")).findFirst().orElseThrow().occupancy());
+        var saved = store.load().orElseThrow();
+        assertEquals(stale ? 1 : 2, saved.snapshot().events().size());
+        recovered.onDeviceEvent(first); // Exact replay works before sensors re-register.
+        if (!stale) recovered.onDeviceEvent(next);
+        recovered.reportDeviceStatus(sensor);
+        if (stale) assertEquals(ErrorCode.INVALID_REQUEST,
+                assertThrows(mia.parking.service.ParkingException.class, () -> recovered.onDeviceEvent(next)).code());
+        assertEquals(saved.revision(), store.load().orElseThrow().revision());
+
+        time.set(assignedAt.plusSeconds(35));
+        recovered.onDeviceEvent(new DeviceEvent(UUID.randomUUID(), "wrong", DeviceEventType.SPACE_LEFT,
+                time.get(), entry.sessionId(), "ACCESS-001", null, null));
+        var cleared = EntryParkingService.recover(store, clock);
+        assertTrue(cleared.getIncidents().stream().allMatch(CoreOperationsView.IncidentStatus::cleared));
+        assertEquals(OccupancyStatus.FREE, cleared.dashboard().spaces().stream()
+                .filter(s -> s.spaceId().equals("ACCESS-001")).findFirst().orElseThrow().occupancy());
+        assertEquals(OccupancyStatus.RESERVED, bay(cleared, entry).occupancy());
+    }
     @Test void journalWriteFailureRollsBackPhysicalEventAndDoesNotMarkAnotherBayOccupied() throws Exception {
         var core = initializeComplete(); var entry = core.enter(completeRequest(null));
         var failing = EntryParkingService.recover(new JdbcCoreStore(() -> failInsert(connection(), "operations_log"), prefix), clock);
