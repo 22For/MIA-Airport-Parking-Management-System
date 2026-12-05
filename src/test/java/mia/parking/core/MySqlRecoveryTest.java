@@ -152,6 +152,62 @@ class MySqlRecoveryTest {
         assertTrue(restarted.dashboard().activeSessions().isEmpty());
     }
 
+    @Test void operatorsContinueParkedAndPaidVisitsAcrossMySqlRestarts(@TempDir Path dir) throws Exception {
+        var scenario = Files.writeString(dir.resolve("traffic.json"), """
+                {"speed":0,"entranceGateId":"WEST","exitGateId":"EAST",
+                 "flows":[{"count":1,"hallId":"H1","vehicleKind":"CAR","parkingSeconds":30}]}
+                """);
+        var firstCore = initialize("standard");
+        var entry = firstCore.enter(request());
+        UUID id = entry.sessionId();
+        time.set(START.plusSeconds(60));
+        SessionView parked;
+        try (var runtime = new TrafficSimulationRuntime(firstCore, clock, scenario, Optional::empty, ignored -> {})) {
+            parked = runtime.continueSession(id, SessionStatus.ASSIGNED).toCompletableFuture().get(10, TimeUnit.SECONDS);
+            assertEquals(SessionStatus.PARKED, parked.status());
+        }
+        var recoveredCore = EntryParkingService.recover(store, clock);
+        assertEquals(parked, recoveredCore.findSession(id).orElseThrow());
+        assertEquals(OccupancyStatus.OCCUPIED, bay(recoveredCore, entry).occupancy());
+
+        time.updateAndGet(now -> now.plus(Duration.ofHours(1)));
+        try (var runtime = new TrafficSimulationRuntime(recoveredCore, clock, scenario, Optional::empty, ignored -> {})) {
+            var departed = runtime.continueSession(id, SessionStatus.PARKED).toCompletableFuture().get(10, TimeUnit.SECONDS);
+            assertEquals(SessionStatus.AWAITING_EXIT, departed.status());
+            assertEquals(parked.parkingStartTime(), departed.parkingStartTime());
+            assertEquals(time.get(), departed.leaveSpaceTime());
+            assertEquals(OccupancyStatus.FREE, bay(recoveredCore, entry).occupancy());
+            assertTrue(departed.amountDue().signum() > 0);
+            var payment = recoveredCore.pay(new PaymentRequest(UUID.randomUUID(), id, departed.amountDue(),
+                    departed.currency(), PaymentMethod.CARD));
+            assertEquals(PaymentStatus.PAID, payment.status());
+        }
+        var paidCore = EntryParkingService.recover(store, clock);
+        var receipts = paidCore.getPayments(id);
+        assertEquals(1, receipts.size());
+        assertTrue(paidCore.exitObservation(id).isEmpty());
+
+        time.updateAndGet(now -> now.plusSeconds(30));
+        try (var runtime = new TrafficSimulationRuntime(paidCore, clock, scenario, Optional::empty, ignored -> {})) {
+            var closed = runtime.continueSession(id, SessionStatus.AWAITING_EXIT).toCompletableFuture().get(10, TimeUnit.SECONDS);
+            assertEquals(SessionStatus.CLOSED, closed.status());
+            assertEquals(time.get(), closed.exitTime());
+            assertEquals(parked.entryTime(), closed.entryTime());
+            assertEquals(parked.parkingStartTime(), closed.parkingStartTime());
+        }
+        var ended = EntryParkingService.recover(store, clock);
+        assertEquals(SessionStatus.CLOSED, ended.findSession(id).orElseThrow().status());
+        assertEquals(receipts, ended.getPayments(id));
+        assertEquals("EAST", ended.exitObservation(id).orElseThrow().gateId());
+        var saved = store.load().orElseThrow().snapshot();
+        assertEquals(1, saved.entries().size());
+        assertEquals(1, saved.exits().size());
+        assertEquals(4, saved.events().size());
+        assertEquals(Set.of(DeviceEventType.ENTRY_PASSED, DeviceEventType.SPACE_ARRIVED,
+                DeviceEventType.SPACE_LEFT, DeviceEventType.EXIT_DETECTED),
+                new HashSet<>(saved.events().stream().map(DeviceEvent::type).toList()));
+    }
+
     @ParameterizedTest @CsvSource({"standard,15.00", "flexible,12.00"})
     void parkedAndDepartedSessionsRecoverWithOriginalPricingAndReplayProtection(String scheme, String due) throws Exception {
         var core = initialize(scheme); var request = request(); var entry = core.enter(request);
