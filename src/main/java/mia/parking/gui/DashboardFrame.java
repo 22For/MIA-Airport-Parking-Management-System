@@ -9,6 +9,7 @@ import mia.parking.dto.*;
 import mia.parking.service.*;
 import mia.parking.device.DeviceEvent;
 import mia.parking.core.SimulationClock;
+import mia.parking.simulation.TrafficSimulationRuntime;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import javax.swing.border.AbstractBorder;
@@ -17,6 +18,8 @@ import javax.swing.table.JTableHeader;
 import javax.swing.table.TableCellRenderer;
 import javax.swing.table.TableRowSorter;
 import java.awt.*;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Clock;
@@ -25,6 +28,7 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Desktop dashboard styled as an airport parking administration system. */
 public final class DashboardFrame extends JFrame implements ParkingViewListener {
@@ -60,7 +64,17 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     private final JLabel demoClockLabel = new JLabel();
     private final JLabel dashboardUpdatedLabel = new JLabel(" ");
     private final SimulationClock simulationClock;
+    private final TrafficSimulationRuntime trafficRuntime;
+    private final AutoCloseable applicationRuntime;
+    private final AtomicBoolean shutdownStarted = new AtomicBoolean();
     private javax.swing.Timer demoClockTimer;
+    private javax.swing.Timer trafficStatusTimer;
+    private JLabel trafficRuntimeStateLabel;
+    private JLabel trafficRuntimeTasksLabel;
+    private JLabel trafficRuntimeFailureLabel;
+    private JButton trafficStartButton;
+    private JButton trafficStopButton;
+    private JComboBox<String> trafficSpeedChoice;
     private final DefaultTableModel parkingModel = new DefaultTableModel(new String[]{"License plate", "Space", "Destination", "Status", "Entry time"}, 0) {
         @Override public boolean isCellEditable(int row, int column) { return false; }
     };
@@ -136,16 +150,35 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     }
 
     public DashboardFrame(ParkingService service, SimulationClock simulationClock) {
+        this(service, simulationClock, null, null);
+    }
+
+    /** Creates a Core-backed dashboard and owns the supplied runtime lifecycle. */
+    public DashboardFrame(ParkingService service, SimulationClock simulationClock,
+            TrafficSimulationRuntime trafficRuntime, AutoCloseable applicationRuntime) {
         super("MIA Airport Parking | Administration");
         this.service = Objects.requireNonNull(service, "service");
         this.simulationClock = Objects.requireNonNull(simulationClock, "simulationClock");
+        this.trafficRuntime = trafficRuntime;
+        this.applicationRuntime = applicationRuntime;
         grid.setSpaceOperationHandler(this::setSelectedSpaceOperation);
-        setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
+        setDefaultCloseOperation(trafficRuntime == null && applicationRuntime == null
+                ? WindowConstants.DISPOSE_ON_CLOSE : WindowConstants.DO_NOTHING_ON_CLOSE);
+        if (trafficRuntime != null || applicationRuntime != null) {
+            addWindowListener(new WindowAdapter() {
+                @Override public void windowClosing(WindowEvent event) { requestRuntimeShutdown(); }
+            });
+        }
         setMinimumSize(new Dimension(980, 620)); setSize(1360, 940); setLocationRelativeTo(null);
         buildUi(); refresh(); subscription = service.subscribe(this);
         updateClockLabel();
         demoClockTimer = new javax.swing.Timer(1000, e -> updateClockLabel());
         demoClockTimer.start();
+        if (trafficRuntime != null) {
+            trafficStatusTimer = new javax.swing.Timer(500, e -> refreshTrafficRuntimeStatus());
+            trafficStatusTimer.start();
+            refreshTrafficRuntimeStatus();
+        }
     }
 
     private static void applySoftTheme() {
@@ -610,6 +643,42 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     private JScrollPane buildTrafficPage() {
         JScrollPane scroll = buildPageScroll("Traffic Statistics", "Traffic observations available during this application run");
         JPanel content = pageContent(scroll);
+        JPanel runtimeCard = titled("Traffic Simulation Runtime", "Core-driven background vehicle and device events");
+        JPanel runtimeControls = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 7));
+        runtimeControls.setBackground(Color.WHITE);
+        trafficRuntimeStateLabel = new JLabel("IDLE");
+        trafficRuntimeStateLabel.setForeground(GREEN);
+        trafficRuntimeStateLabel.setFont(trafficRuntimeStateLabel.getFont().deriveFont(Font.BOLD, 12f));
+        trafficRuntimeTasksLabel = new JLabel("Remaining vehicle tasks: 0");
+        trafficRuntimeTasksLabel.setForeground(MUTED);
+        trafficRuntimeFailureLabel = new JLabel(" ");
+        trafficRuntimeFailureLabel.setForeground(new Color(191, 57, 67));
+        trafficSpeedChoice = new JComboBox<>(new String[]{"1×", "10×", "60×"});
+        trafficSpeedChoice.setSelectedItem("60×");
+        trafficStartButton = primaryButton("Start simulation");
+        trafficStopButton = new JButton("Stop and drain");
+        styleActionButton(trafficStopButton, DARK_BLUE, Color.WHITE);
+        trafficStartButton.addActionListener(event -> startTrafficSimulation());
+        trafficStopButton.addActionListener(event -> stopTrafficSimulation());
+        runtimeControls.add(new JLabel("Run state:"));
+        runtimeControls.add(trafficRuntimeStateLabel);
+        runtimeControls.add(new JLabel("Speed:"));
+        runtimeControls.add(trafficSpeedChoice);
+        runtimeControls.add(trafficStartButton);
+        runtimeControls.add(trafficStopButton);
+        runtimeControls.add(trafficRuntimeTasksLabel);
+        if (trafficRuntime == null) {
+            trafficRuntimeStateLabel.setText("NOT CONNECTED");
+            trafficRuntimeStateLabel.setForeground(MUTED);
+            trafficStartButton.setEnabled(false);
+            trafficStopButton.setEnabled(false);
+            trafficSpeedChoice.setEnabled(false);
+        }
+        runtimeCard.add(runtimeControls, BorderLayout.CENTER);
+        runtimeCard.add(trafficRuntimeFailureLabel, BorderLayout.SOUTH);
+        runtimeCard.setMaximumSize(new Dimension(Integer.MAX_VALUE, 120));
+        content.add(runtimeCard);
+        content.add(Box.createVerticalStrut(12));
         JPanel metrics = buildMetricStrip(new String[]{"Gate events received", "Sensor events received", "Active sessions", "Configured gates"}, trafficMetricValues);
         content.add(metrics);
         content.add(Box.createVerticalStrut(12));
@@ -677,6 +746,51 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         history.setMaximumSize(new Dimension(Integer.MAX_VALUE, 300));
         content.add(history);
         return scroll;
+    }
+
+    private void startTrafficSimulation() {
+        if (trafficRuntime == null) return;
+        try {
+            String selectedSpeed = Objects.toString(trafficSpeedChoice.getSelectedItem(), "60×").replace("×", "");
+            simulationClock.setSpeedFactor(Double.parseDouble(selectedSpeed));
+            trafficRuntime.start();
+            trafficRuntimeFailureLabel.setText(" ");
+            updateClockLabel();
+            refreshTrafficRuntimeStatus();
+        } catch (RuntimeException ex) {
+            trafficRuntimeFailureLabel.setText("Could not start: " + Objects.toString(ex.getMessage(), ex.getClass().getSimpleName()));
+            refreshTrafficRuntimeStatus();
+        }
+    }
+
+    private void stopTrafficSimulation() {
+        if (trafficRuntime == null) return;
+        try {
+            trafficRuntime.stop();
+            refreshTrafficRuntimeStatus();
+        } catch (RuntimeException ex) {
+            trafficRuntimeFailureLabel.setText("Could not stop: " + Objects.toString(ex.getMessage(), ex.getClass().getSimpleName()));
+        }
+    }
+
+    private void refreshTrafficRuntimeStatus() {
+        if (trafficRuntime == null || trafficRuntimeStateLabel == null) return;
+        TrafficSimulationRuntime.Status status = trafficRuntime.status();
+        trafficRuntimeStateLabel.setText(status.state().name());
+        trafficRuntimeTasksLabel.setText("Remaining vehicle tasks: " + status.remainingVehicleTasks());
+        trafficRuntimeStateLabel.setForeground(switch (status.state()) {
+            case RUNNING -> GREEN;
+            case DRAINING -> ORANGE;
+            case FAILED -> new Color(191, 57, 67);
+            case CLOSED -> MUTED;
+            case IDLE -> GREEN;
+        });
+        trafficRuntimeFailureLabel.setText(status.failureMessage() == null || status.failureMessage().isBlank()
+                ? " " : "Runtime failure: " + status.failureMessage());
+        boolean idle = status.state() == TrafficSimulationRuntime.State.IDLE;
+        trafficStartButton.setEnabled(idle);
+        trafficStopButton.setEnabled(status.state() == TrafficSimulationRuntime.State.RUNNING);
+        trafficSpeedChoice.setEnabled(idle);
     }
 
     private JScrollPane buildSettingsPage() {
@@ -1646,5 +1760,45 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     }
 
     private void closeSubscription() { if (subscription != null) { subscription.close(); subscription = null; } }
-    @Override public void dispose() { closeSubscription(); if (demoClockTimer != null) demoClockTimer.stop(); grid.stopAnimation(); super.dispose(); }
+
+    private void requestRuntimeShutdown() {
+        if (!shutdownStarted.compareAndSet(false, true)) return;
+        setEnabled(false);
+        if (demoClockTimer != null) demoClockTimer.stop();
+        if (trafficStatusTimer != null) trafficStatusTimer.stop();
+        Thread shutdown = new Thread(() -> {
+            try {
+                // TrafficRuntime.close() joins its worker and must never block the Swing EDT.
+                if (trafficRuntime != null) trafficRuntime.close();
+            } catch (RuntimeException ex) {
+                System.getLogger(getClass().getName()).log(System.Logger.Level.WARNING,
+                        "Traffic runtime shutdown failed", ex);
+            }
+            try {
+                if (applicationRuntime != null) applicationRuntime.close();
+            } catch (Exception ex) {
+                System.getLogger(getClass().getName()).log(System.Logger.Level.WARNING,
+                        "Application runtime shutdown failed", ex);
+            }
+            SwingUtilities.invokeLater(() -> {
+                closeSubscription();
+                grid.stopAnimation();
+                DashboardFrame.super.dispose();
+            });
+        }, "mia-application-shutdown");
+        shutdown.setDaemon(false);
+        shutdown.start();
+    }
+
+    @Override public void dispose() {
+        if (trafficRuntime != null || applicationRuntime != null) {
+            requestRuntimeShutdown();
+            return;
+        }
+        closeSubscription();
+        if (demoClockTimer != null) demoClockTimer.stop();
+        if (trafficStatusTimer != null) trafficStatusTimer.stop();
+        grid.stopAnimation();
+        super.dispose();
+    }
 }
