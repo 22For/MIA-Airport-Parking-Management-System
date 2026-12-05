@@ -2,7 +2,7 @@
  * Team member 2 (Devices): Zhuoyan Zhu (2026248025)
  * Team member 3 (GUI): Meizhu Pan (2026248067)
  */
-package mia.parking.demo;
+package mia.parking.simulation;
 
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationFeature;

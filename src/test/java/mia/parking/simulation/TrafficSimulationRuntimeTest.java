@@ -1,0 +1,281 @@
+/* Team member 1 (Core): Yanli Zhang (2026248006)
+ * Team member 2 (Devices): Zhuoyan Zhu (2026248025)
+ * Team member 3 (GUI): Meizhu Pan (2026248067)
+ */
+package mia.parking.simulation;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
+import mia.parking.core.AirportLayout;
+import mia.parking.core.EntryParkingService;
+import mia.parking.core.persistence.CoreStore;
+import mia.parking.core.persistence.ParkingSnapshot;
+import mia.parking.core.pricing.PricingConfig;
+import mia.parking.domain.SessionStatus;
+import mia.parking.domain.OperationalStatus;
+import mia.parking.domain.VehicleKind;
+import mia.parking.dto.DeviceView;
+import mia.parking.simulation.TrafficSimulationRuntime.State;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+class TrafficSimulationRuntimeTest {
+    private static final Instant START = Instant.parse("2027-01-31T08:30:00Z");
+    private static final Path AIRPORT = Path.of("src/test/resources/six-bay-airport.json");
+    private static final Path PRICE = Path.of("files/config/pricing-standard.json");
+
+    @Test void duplicateStartAndStopDrainAdmittedCarsAndDropWaitingAndFutureArrivals() throws Exception {
+        var clock = new TestClock();
+        var layout = AirportLayout.load(AIRPORT);
+        var core = core(layout, clock);
+        var output = new ConcurrentLinkedQueue<String>();
+        var scenario = scenario(List.of(flow(3, 0, 5, 5), flow(1, 15, 5, 5)));
+        try (var runtime = new TrafficSimulationRuntime(core, clock, scenario, Optional::empty, output::add)) {
+            runtime.start();
+            runtime.start();
+            await(() -> output.stream().filter(s -> s.contains("waiting for a traffic slot")).count() == 2);
+            assertEquals(START, clock.instant());
+            assertEquals(1, core.dashboard().activeSessions().size());
+            assertEquals(1, output.stream().filter(s -> s.contains("Traffic started")).count());
+            assertTrue(runtime.status().remainingVehicleTasks() > 0);
+
+            runtime.stop();
+            runtime.start();
+            assertEquals(State.DRAINING, runtime.status().state());
+            advanceUntil(clock, () -> runtime.status().state() == State.IDLE);
+
+            var visits = history(core, clock);
+            assertEquals(1, visits.size());
+            var first = visits.getFirst().session();
+            assertEquals(SessionStatus.CLOSED, first.status());
+            assertEquals(0, runtime.status().remainingVehicleTasks());
+            assertTrue(core.getDevices().stream().allMatch(d -> d.operationalStatus() == DeviceView.Status.ONLINE));
+
+            Instant restartedAt = clock.instant();
+            runtime.start();
+            await(() -> output.stream().anyMatch(s -> s.contains("RUN-2-FLOW-1-1 entered")));
+            assertEquals(restartedAt, clock.instant());
+            assertEquals(2, history(core, clock).size());
+        }
+        assertTrue(core.getDevices().stream().allMatch(d -> d.operationalStatus() == DeviceView.Status.OFFLINE));
+    }
+
+    @Test void drainingEndsWithAnUnclosedVisitAfterAnExitTimeout() throws Exception {
+        var clock = new TestClock();
+        var layout = AirportLayout.load(AIRPORT);
+        var core = core(layout, clock);
+        try (var runtime = new TrafficSimulationRuntime(core, clock,
+                scenario(List.of(flow(1, 0, 0, 930))), Optional::empty, ignored -> {})) {
+            runtime.start();
+            await(() -> core.dashboard().activeSessions().stream().anyMatch(v -> v.status() == SessionStatus.PARKED));
+            runtime.stop();
+            advanceUntil(clock, () -> core.dashboard().activeSessions().stream()
+                    .anyMatch(v -> v.status() == SessionStatus.AWAITING_EXIT));
+            clock.advance(Duration.ofMinutes(30));
+            advanceUntil(clock, () -> runtime.status().state() == State.IDLE);
+            var visit = history(core, clock).getFirst().session();
+            assertEquals(SessionStatus.AWAITING_EXIT, visit.status());
+            assertNull(visit.exitTime());
+            assertEquals(0, runtime.status().remainingVehicleTasks());
+        }
+    }
+
+    @Test void integratedTrafficLeavesTimeoutChecksToTheApplicationMonitor() throws Exception {
+        var clock = new TestClock();
+        var layout = AirportLayout.load(AIRPORT);
+        var core = core(layout, clock);
+        try (var runtime = new TrafficSimulationRuntime(core, clock,
+                scenario(List.of(flow(1, 0, 180, 5))), Optional::empty, ignored -> {})) {
+            runtime.start();
+            await(() -> runtime.status().remainingVehicleTasks() > 0);
+            clock.advance(Duration.ofMinutes(10));
+            advanceUntil(clock, () -> runtime.status().state() == State.IDLE);
+            var visit = core.dashboard().activeSessions().getFirst();
+            assertEquals(SessionStatus.ASSIGNED, visit.status());
+            core.checkTimeouts();
+            assertEquals(SessionStatus.CANCELLED, core.findSession(visit.sessionId()).orElseThrow().status());
+        }
+    }
+
+    @Test void closeCancelsPendingWorkAndWaitsForAnInFlightCoreCommitWithoutInterruptingIt() throws Exception {
+        var clock = new TestClock();
+        var layout = AirportLayout.load(AIRPORT);
+        var store = new BlockingEntryStore();
+        var core = EntryParkingService.initialize(store, layout, clock, PricingConfig.load(PRICE),
+                Duration.ofMinutes(10), Duration.ofMinutes(15));
+        var runtime = new TrafficSimulationRuntime(core, clock, scenario(List.of(flow(2, 0, 5, 5))),
+                Optional::empty, ignored -> {});
+        Thread closer = null;
+        try {
+            runtime.start();
+            assertTrue(store.inCommit.await(5, TimeUnit.SECONDS));
+            closer = Thread.ofPlatform().daemon().start(runtime::close);
+            await(() -> {
+                try {
+                    runtime.start();
+                    return false;
+                } catch (IllegalStateException expected) {
+                    return true;
+                }
+            });
+            assertTrue(closer.isAlive());
+            assertFalse(store.wasInterrupted.get());
+        } finally {
+            store.finishCommit.countDown();
+            runtime.close();
+            if (closer != null) assertTrue(closer.join(Duration.ofSeconds(5)));
+        }
+        assertFalse(store.wasInterrupted.get());
+        assertEquals(State.CLOSED, runtime.status().state());
+        assertEquals(0, runtime.status().remainingVehicleTasks());
+        var visits = history(core, clock);
+        assertEquals(1, visits.size());
+        assertNull(visits.getFirst().entrancePassedAt());
+        assertTrue(core.getDevices().stream().allMatch(d -> d.operationalStatus() == DeviceView.Status.OFFLINE));
+    }
+
+    @Test void aCoreMonitorFailureStopsTrafficAndSurfacesItsReason() throws Exception {
+        var clock = new TestClock();
+        var layout = AirportLayout.load(AIRPORT);
+        var core = core(layout, clock);
+        var failure = new AtomicReference<RuntimeException>();
+        try (var runtime = new TrafficSimulationRuntime(core, clock, scenario(List.of(flow(1, 0, 5, 5))),
+                () -> Optional.ofNullable(failure.get()), ignored -> {})) {
+            runtime.start();
+            await(() -> runtime.status().remainingVehicleTasks() > 0);
+            failure.set(new IllegalStateException("Storage unavailable"));
+            await(() -> runtime.status().state() == State.FAILED);
+            assertTrue(runtime.status().failureMessage().contains("Storage unavailable"));
+            assertEquals(0, runtime.status().remainingVehicleTasks());
+            assertTrue(core.getDevices().stream().allMatch(d -> d.operationalStatus() == DeviceView.Status.OFFLINE));
+            assertThrows(IllegalStateException.class, runtime::start);
+        }
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void idleRuntimeDetectsCoreMonitorFailureAfterFinishingOrDraining(boolean stop) throws Exception {
+        var clock = new TestClock();
+        var core = core(AirportLayout.load(AIRPORT), clock);
+        var failure = new AtomicReference<RuntimeException>();
+        try (var runtime = new TrafficSimulationRuntime(core, clock, scenario(List.of(flow(1, 0, 5, 5))),
+                () -> Optional.ofNullable(failure.get()), ignored -> {})) {
+            runtime.start();
+            await(() -> runtime.status().remainingVehicleTasks() > 0);
+            if (stop) {
+                runtime.stop();
+                assertEquals(State.DRAINING, runtime.status().state());
+            }
+            advanceUntil(clock, () -> runtime.status().state() == State.IDLE);
+            assertEquals(SessionStatus.CLOSED, history(core, clock).getFirst().session().status());
+            assertEquals(0, runtime.status().remainingVehicleTasks());
+            assertFalse(core.getDevices().isEmpty());
+            assertTrue(core.getDevices().stream().allMatch(d -> d.operationalStatus() == DeviceView.Status.ONLINE));
+
+            failure.set(new IllegalStateException("Storage unavailable while idle"));
+            await(() -> runtime.status().state() == State.FAILED);
+            assertTrue(runtime.status().failureMessage().contains("Storage unavailable while idle"));
+            assertEquals(0, runtime.status().remainingVehicleTasks());
+            assertTrue(core.getDevices().stream().allMatch(d -> d.operationalStatus() == DeviceView.Status.OFFLINE));
+        }
+    }
+
+    @Test void stopDropsFutureFaultsAndAnExistingRepairCanFinishAfterTheRunIsIdle() throws Exception {
+        var clock = new TestClock();
+        var core = core(AirportLayout.load(AIRPORT), clock);
+        var existing = new TrafficScenario.BayFault("A-G01-001", TrafficScenario.BayDevice.SENSOR, 0, 30);
+        var pending = new TrafficScenario.BayFault("A-G02-001", TrafficScenario.BayDevice.SENSOR, 5, 30);
+        var scenario = new TrafficScenario(0, "WEST", "EAST", List.of(flow(1, 60, 5, 5)),
+                List.of(existing, pending), 1, 0);
+        try (var runtime = new TrafficSimulationRuntime(core, clock, scenario, Optional::empty, ignored -> {})) {
+            runtime.start();
+            await(() -> core.getDevices().stream().anyMatch(d -> d.deviceId().equals("sensor-A-G01-001")
+                    && d.operationalStatus() == DeviceView.Status.FAULT));
+            runtime.stop();
+            await(() -> runtime.status().state() == State.IDLE);
+            clock.advance(Duration.ofSeconds(35));
+            await(() -> core.dashboard().spaces().stream().anyMatch(s -> s.spaceId().equals("A-G01-001")
+                    && s.operation() == OperationalStatus.ENABLED));
+            assertEquals(1, core.getAlerts().size());
+            assertFalse(core.getAlerts().getFirst().active());
+            assertTrue(history(core, clock).isEmpty());
+            assertEquals(State.IDLE, runtime.status().state());
+        }
+    }
+
+    private static TrafficScenario scenario(List<TrafficScenario.Flow> flows) {
+        return new TrafficScenario(0, "WEST", "EAST", flows, List.of(), 1, 0);
+    }
+
+    private static TrafficScenario.Flow flow(int count, long start, long toBay, long toExit) {
+        return new TrafficScenario.Flow(count, start, 0, "H1", VehicleKind.CAR, toBay, 30, toExit, null, null, 0);
+    }
+
+    private static EntryParkingService core(AirportLayout layout, Clock clock) throws Exception {
+        return new EntryParkingService(layout, clock, PricingConfig.load(PRICE), Duration.ofMinutes(10),
+                Duration.ofMinutes(15), Optional.empty());
+    }
+
+    private static List<mia.parking.dto.CoreOperationsView.VisitDetails> history(EntryParkingService core, Clock clock) {
+        return core.getVisitHistory(START, clock.instant().plusNanos(1));
+    }
+
+    private static void await(BooleanSupplier condition) throws InterruptedException {
+        long started = System.nanoTime();
+        while (!condition.getAsBoolean() && System.nanoTime() - started < TimeUnit.SECONDS.toNanos(5))
+            Thread.sleep(5);
+        assertTrue(condition.getAsBoolean(), "Condition did not become true");
+    }
+
+    private static void advanceUntil(TestClock clock, BooleanSupplier condition) throws InterruptedException {
+        for (int attempt = 0; attempt < 100 && !condition.getAsBoolean(); attempt++) {
+            clock.advance(Duration.ofSeconds(5));
+            Thread.sleep(35);
+        }
+        assertTrue(condition.getAsBoolean(), "Condition did not become true as the shared clock advanced");
+    }
+
+    private static final class TestClock extends Clock {
+        private final AtomicReference<Instant> now = new AtomicReference<>(START);
+        void advance(Duration elapsed) { now.updateAndGet(value -> value.plus(elapsed)); }
+        @Override public Instant instant() { return now.get(); }
+        @Override public ZoneId getZone() { return ZoneOffset.UTC; }
+        @Override public Clock withZone(ZoneId zone) { return Clock.fixed(instant(), zone); }
+    }
+
+    private static final class BlockingEntryStore implements CoreStore {
+        final CountDownLatch inCommit = new CountDownLatch(1);
+        final CountDownLatch finishCommit = new CountDownLatch(1);
+        final AtomicBoolean wasInterrupted = new AtomicBoolean();
+
+        @Override public Optional<Stored> load() { return Optional.empty(); }
+        @Override public long initialize(ParkingSnapshot initial) { return 0; }
+        @Override public long commit(long expectedRevision, Change change) {
+            if (change.entry() != null) {
+                inCommit.countDown();
+                try {
+                    if (!finishCommit.await(10, TimeUnit.SECONDS))
+                        throw new IllegalStateException("Test did not release the commit");
+                } catch (InterruptedException ex) {
+                    wasInterrupted.set(true);
+                    throw new IllegalStateException(ex);
+                }
+            }
+            return expectedRevision + 1;
+        }
+    }
+}
