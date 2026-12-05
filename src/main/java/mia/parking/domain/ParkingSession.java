@@ -10,7 +10,7 @@ import java.util.*;
 import mia.parking.domain.*;
 import mia.parking.contract.*;
 /** Core snapshot; lifecycle and timestamp consistency validated by Core. */
-public record ParkingSession(UUID sessionId, Vehicle vehicle, @Nullable UUID registeredUserId, @Nullable String membershipNumber, String flightNumber, Hall hall, String airline, Duration plannedDuration, boolean chargingRequired, boolean accessibilityRequired, String spaceId, SessionStatus status, Instant entryTime, Instant arrivalDeadline, @Nullable Instant parkingStartTime, @Nullable Instant leaveSpaceTime, @Nullable Instant exitDeadline, @Nullable Instant exitTime, @Nullable String pricingSchemeId, @Nullable String selectedTariffOptionId) {
+public record ParkingSession(UUID sessionId, Vehicle vehicle, @Nullable UUID registeredUserId, @Nullable String membershipNumber, @Nullable String flightNumber, Hall hall, @Nullable String airline, Duration plannedDuration, boolean chargingRequired, boolean accessibilityRequired, String spaceId, SessionStatus status, Instant entryTime, Instant arrivalDeadline, @Nullable Instant parkingStartTime, @Nullable Instant leaveSpaceTime, @Nullable Instant exitDeadline, @Nullable Instant exitTime, @Nullable String pricingSchemeId, @Nullable String selectedTariffOptionId) {
  /** Older fixtures have no tariff binding; configured pricing requires both IDs. */
  public ParkingSession(UUID sessionId, Vehicle vehicle, UUID registeredUserId, String membershipNumber,
          String flightNumber, Hall hall, String airline, Duration plannedDuration, boolean chargingRequired,
@@ -23,11 +23,9 @@ public record ParkingSession(UUID sessionId, Vehicle vehicle, @Nullable UUID reg
  public ParkingSession {
   Objects.requireNonNull(sessionId, "sessionId");
   Objects.requireNonNull(vehicle, "vehicle");
-  Objects.requireNonNull(flightNumber, "flightNumber");
-  if (flightNumber.isBlank()) throw new IllegalArgumentException("flightNumber is blank");
+  if (flightNumber != null && flightNumber.isBlank()) throw new IllegalArgumentException("flightNumber is blank");
   Objects.requireNonNull(hall, "hall");
-  Objects.requireNonNull(airline, "airline");
-  if (airline.isBlank()) throw new IllegalArgumentException("airline is blank");
+  if (airline != null && airline.isBlank()) throw new IllegalArgumentException("airline is blank");
   Objects.requireNonNull(plannedDuration, "plannedDuration");
   Objects.requireNonNull(spaceId, "spaceId");
   if (spaceId.isBlank()) throw new IllegalArgumentException("spaceId is blank");

@@ -10,8 +10,10 @@ import java.util.*;
 import mia.parking.domain.*;
 import mia.parking.contract.*;
 /** Vehicle identity; does not imply registration. */
-public record Vehicle(String plateNumber, String countryCode) {
+public record Vehicle(String plateNumber, String countryCode, VehicleKind kind) {
+ public Vehicle(String plateNumber, String countryCode) { this(plateNumber, countryCode, VehicleKind.CAR); }
  public Vehicle {
+  if (kind == null) kind = VehicleKind.CAR; // Legacy persisted vehicles had no category.
   Objects.requireNonNull(plateNumber, "plateNumber");
   if (plateNumber.isBlank()) throw new IllegalArgumentException("plateNumber is blank");
   Objects.requireNonNull(countryCode, "countryCode");

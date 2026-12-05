@@ -15,6 +15,8 @@ import mia.parking.gui.*;
 import mia.parking.service.*;
 
 public interface MembershipService {
+ /** Verified eligibility at the requested instant. Legacy providers do not grant discounts by default. */
+ default Optional<MembershipEligibility> findEligibility(String membershipNumber, Instant at) { return Optional.empty(); }
  /** Empty means unknown or ineligible. Does not create a registered user. */
  Optional<RegisteredUser> findRegisteredUser(String membershipNumber);
  boolean isValid(String membershipNumber);

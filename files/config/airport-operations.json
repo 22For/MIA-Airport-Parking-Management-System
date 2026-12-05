@@ -1,0 +1,334 @@
+{
+  "halls": [
+    "H1",
+    "H2"
+  ],
+  "gates": [
+    "IN",
+    "OUT"
+  ],
+  "zones": [
+    {
+      "zoneId": "PUBLIC",
+      "floor": 0,
+      "groups": [
+        {
+          "groupId": "NEAR",
+          "numberOfSpaces": 10,
+          "chargingAvailable": false,
+          "accessible": false,
+          "distancesToHalls": {
+            "H1": 30,
+            "H2": 130
+          },
+          "distancesToGates": {
+            "IN": 130,
+            "OUT": 80
+          }
+        },
+        {
+          "groupId": "MID",
+          "numberOfSpaces": 10,
+          "chargingAvailable": false,
+          "accessible": false,
+          "distancesToHalls": {
+            "H1": 150,
+            "H2": 250
+          },
+          "distancesToGates": {
+            "IN": 250,
+            "OUT": 200
+          }
+        },
+        {
+          "groupId": "FAR",
+          "numberOfSpaces": 10,
+          "chargingAvailable": true,
+          "accessible": false,
+          "distancesToHalls": {
+            "H1": 400,
+            "H2": 500
+          },
+          "distancesToGates": {
+            "IN": 500,
+            "OUT": 450
+          }
+        },
+        {
+          "groupId": "ACCESS",
+          "numberOfSpaces": 2,
+          "chargingAvailable": true,
+          "accessible": true,
+          "distancesToHalls": {
+            "H1": 20,
+            "H2": 120
+          },
+          "distancesToGates": {
+            "IN": 120,
+            "OUT": 70
+          }
+        }
+      ]
+    },
+    {
+      "zoneId": "STAFF",
+      "floor": 0,
+      "groups": [
+        {
+          "groupId": "EMP",
+          "numberOfSpaces": 4,
+          "chargingAvailable": true,
+          "accessible": false,
+          "distancesToHalls": {
+            "H1": 60,
+            "H2": 160
+          },
+          "distancesToGates": {
+            "IN": 160,
+            "OUT": 110
+          }
+        },
+        {
+          "groupId": "AIR",
+          "numberOfSpaces": 4,
+          "chargingAvailable": true,
+          "accessible": false,
+          "distancesToHalls": {
+            "H1": 80,
+            "H2": 180
+          },
+          "distancesToGates": {
+            "IN": 180,
+            "OUT": 130
+          }
+        },
+        {
+          "groupId": "EMP-ACCESS",
+          "numberOfSpaces": 2,
+          "chargingAvailable": true,
+          "accessible": true,
+          "distancesToHalls": {
+            "H1": 50,
+            "H2": 150
+          },
+          "distancesToGates": {
+            "IN": 150,
+            "OUT": 100
+          }
+        },
+        {
+          "groupId": "AIR-ACCESS",
+          "numberOfSpaces": 2,
+          "chargingAvailable": true,
+          "accessible": true,
+          "distancesToHalls": {
+            "H1": 70,
+            "H2": 170
+          },
+          "distancesToGates": {
+            "IN": 170,
+            "OUT": 120
+          }
+        }
+      ]
+    },
+    {
+      "zoneId": "SERVICE",
+      "floor": 0,
+      "groups": [
+        {
+          "groupId": "COMM",
+          "numberOfSpaces": 4,
+          "chargingAvailable": true,
+          "accessible": false,
+          "distancesToHalls": {
+            "H1": 200,
+            "H2": 300
+          },
+          "distancesToGates": {
+            "IN": 300,
+            "OUT": 250
+          }
+        },
+        {
+          "groupId": "COMM-ACCESS",
+          "numberOfSpaces": 2,
+          "chargingAvailable": true,
+          "accessible": true,
+          "distancesToHalls": {
+            "H1": 180,
+            "H2": 280
+          },
+          "distancesToGates": {
+            "IN": 280,
+            "OUT": 230
+          }
+        }
+      ]
+    },
+    {
+      "zoneId": "REMOTE",
+      "floor": 0,
+      "groups": [
+        {
+          "groupId": "LONG",
+          "numberOfSpaces": 10,
+          "chargingAvailable": true,
+          "accessible": false,
+          "distancesToHalls": {
+            "H1": 800,
+            "H2": 900
+          },
+          "distancesToGates": {
+            "IN": 900,
+            "OUT": 850
+          }
+        },
+        {
+          "groupId": "LONG-ACCESS",
+          "numberOfSpaces": 2,
+          "chargingAvailable": true,
+          "accessible": true,
+          "distancesToHalls": {
+            "H1": 750,
+            "H2": 850
+          },
+          "distancesToGates": {
+            "IN": 850,
+            "OUT": 800
+          }
+        }
+      ]
+    }
+  ],
+  "operations": {
+    "warningPercent": 80,
+    "stopPercent": 90,
+    "longStayThreshold": "PT72H",
+    "urgentDepartureWindow": "PT2H",
+    "dispersionWindow": "PT2M",
+    "drivingMetresPerSecond": 5,
+    "arrivalBuffer": "PT2M",
+    "automaticMemberSettlement": true,
+    "groups": {
+      "NEAR": {
+        "use": "GENERAL",
+        "vehicles": [
+          "CAR",
+          "MOTORCYCLE"
+        ]
+      },
+      "MID": {
+        "use": "GENERAL",
+        "vehicles": [
+          "CAR",
+          "MOTORCYCLE"
+        ]
+      },
+      "FAR": {
+        "use": "GENERAL",
+        "vehicles": [
+          "CAR",
+          "MOTORCYCLE"
+        ]
+      },
+      "ACCESS": {
+        "use": "GENERAL",
+        "vehicles": [
+          "CAR",
+          "MOTORCYCLE"
+        ]
+      },
+      "EMP": {
+        "use": "AIRPORT_EMPLOYEE",
+        "vehicles": [
+          "CAR",
+          "MOTORCYCLE"
+        ]
+      },
+      "AIR": {
+        "use": "AIRLINE_STAFF",
+        "vehicles": [
+          "CAR",
+          "MOTORCYCLE"
+        ]
+      },
+      "EMP-ACCESS": {
+        "use": "AIRPORT_EMPLOYEE",
+        "vehicles": [
+          "CAR",
+          "MOTORCYCLE"
+        ]
+      },
+      "AIR-ACCESS": {
+        "use": "AIRLINE_STAFF",
+        "vehicles": [
+          "CAR",
+          "MOTORCYCLE"
+        ]
+      },
+      "COMM": {
+        "use": "GENERAL",
+        "vehicles": [
+          "COMMERCIAL"
+        ]
+      },
+      "COMM-ACCESS": {
+        "use": "GENERAL",
+        "vehicles": [
+          "COMMERCIAL"
+        ]
+      },
+      "LONG": {
+        "use": "LONG_STAY",
+        "vehicles": [
+          "CAR",
+          "MOTORCYCLE",
+          "COMMERCIAL"
+        ]
+      },
+      "LONG-ACCESS": {
+        "use": "LONG_STAY",
+        "vehicles": [
+          "CAR",
+          "MOTORCYCLE",
+          "COMMERCIAL"
+        ]
+      }
+    },
+    "flights": [
+      {
+        "flightNumber": "URGENT",
+        "airline": "Demo Air",
+        "hall": {
+          "id": "H1"
+        },
+        "scheduledAt": "2026-12-02T10:00:00Z",
+        "departure": true
+      },
+      {
+        "flightNumber": "EARLY",
+        "airline": "Demo Air",
+        "hall": {
+          "id": "H1"
+        },
+        "scheduledAt": "2026-12-02T16:00:00Z",
+        "departure": true
+      },
+      {
+        "flightNumber": "ARRIVAL",
+        "airline": "Arrival Air",
+        "hall": {
+          "id": "H2"
+        },
+        "scheduledAt": "2026-12-02T09:30:00Z",
+        "departure": false
+      }
+    ],
+    "fines": {
+      "WRONG_BAY": 30,
+      "ACCESSIBILITY_MISUSE": 100,
+      "LATE_EXIT": 10
+    }
+  }
+}

@@ -20,9 +20,14 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import mia.parking.core.persistence.*;
 import mia.parking.core.pricing.PricingConfig;
+import mia.parking.core.membership.MemberDirectory;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import mia.parking.device.DeviceEvent;
 import mia.parking.domain.*;
 import mia.parking.dto.*;
+import mia.parking.simulation.SimulatedGateDevice;
+import mia.parking.simulation.SimulatedExitSensor;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Real MySQL tests, isolated by table prefix. No H2/mock database substitutes for this suite. */
@@ -32,6 +37,7 @@ class MySqlRecoveryTest {
     static final Path AIRPORT = Path.of("src/test/resources/six-bay-airport.json");
     String prefix;
     JdbcCoreStore store;
+    final List<String> extraPrefixes = new ArrayList<>();
     final AtomicReference<Instant> time = new AtomicReference<>(START);
     final Clock clock = new Clock() {
         @Override public ZoneId getZone() { return ZoneOffset.UTC; }
@@ -50,9 +56,14 @@ class MySqlRecoveryTest {
         store.createSchema();
     }
     @AfterEach void cleanup() throws Exception {
-        if (prefix == null || !prefix.matches("it_[a-f0-9]{32}_")) throw new IllegalStateException("Unexpected test prefix");
+        if (prefix != null) dropTestTables(prefix);
+        for (String other : extraPrefixes) dropTestTables(other);
+    }
+    void dropTestTables(String prefix) throws Exception {
+        if (prefix == null || !prefix.matches("(?:it|rt)_[a-f0-9]{32}_")) throw new IllegalStateException("Unexpected test prefix");
         try (Connection c = connection(); Statement s = c.createStatement()) {
-            for (String table : List.of("events", "requests", "sessions", "spaces", "deployment"))
+            for (String table : List.of("operations_log", "subscription_purchases", "member_updates", "member_accounts", "alerts",
+                    "visit_memberships", "members", "exits", "payments", "events", "requests", "sessions", "spaces", "deployment"))
                 s.executeUpdate("DROP TABLE IF EXISTS " + prefix + table);
         }
     }
@@ -221,5 +232,609 @@ class MySqlRecoveryTest {
             assertEquals(new BigDecimal("15.00"), session.amountDue());
             assertEquals(1, core.dashboard().spaces().stream().filter(s -> s.occupancy() == OccupancyStatus.OCCUPIED).count());
         } finally { if (child.isAlive()) child.destroyForcibly(); }
+    }
+
+    EntryResult departed(EntryParkingService core) {
+        var entry = core.enter(request()); register(core, entry);
+        time.set(time.get().plusSeconds(300)); core.onDeviceEvent(event(entry, DeviceEventType.SPACE_ARRIVED));
+        time.set(time.get().plus(Duration.ofHours(3)).plusSeconds(60)); core.onDeviceEvent(event(entry, DeviceEventType.SPACE_LEFT));
+        return entry;
+    }
+    PaymentRequest payment(EntryParkingService core, EntryResult entry) {
+        var view = core.findSession(entry.sessionId()).orElseThrow();
+        return new PaymentRequest(UUID.randomUUID(), entry.sessionId(), view.amountDue(), view.currency(), PaymentMethod.CARD);
+    }
+    record ExitDevices(SimulatedGateDevice gate, SimulatedExitSensor sensor) implements AutoCloseable {
+        @Override public void close() { gate.stop(); sensor.stop(); }
+    }
+    ExitDevices bind(EntryParkingService core) {
+        var gate = new SimulatedGateDevice("gate-EAST", "EAST", clock, core);
+        var sensor = new SimulatedExitSensor("exit-EAST", "EAST", clock, core);
+        core.bindExitGate("EAST", gate, sensor); gate.start(); sensor.start();
+        return new ExitDevices(gate, sensor);
+    }
+    DeviceEvent exitEvent(EntryResult entry) {
+        return new DeviceEvent(UUID.randomUUID(), "exit-EAST", DeviceEventType.EXIT_DETECTED, clock.instant(), entry.sessionId(), null, null, null);
+    }
+
+    @ParameterizedTest @CsvSource({"standard,15.00", "flexible,12.00"})
+    void paidAndClosedVisitsRecoverWithReplayAndReallocatedBayIntact(String scheme, String fee) throws Exception {
+        var core = initialize(scheme); var entry = departed(core);
+        core.setCardPaymentSimulator(r -> false); var declineRequest = payment(core, entry); var declined = core.pay(declineRequest);
+        core.setCardPaymentSimulator(r -> true); var payment = payment(core, entry); var paid = core.pay(payment);
+        var newVehicle = core.enter(request()); assertEquals(entry.spaceId(), newVehicle.spaceId());
+        var resumed = EntryParkingService.recover(store, clock);
+        assertTrue(resumed.getDevices().isEmpty()); assertEquals(paid, resumed.pay(payment)); assertEquals(declined, resumed.pay(declineRequest));
+        assertEquals(new BigDecimal("0.00"), resumed.findSession(entry.sessionId()).orElseThrow().amountDue());
+        assertEquals(List.of(PaymentStatus.FAILED, PaymentStatus.PAID), resumed.getPayments(entry.sessionId()).stream().map(Payment::status).toList());
+        var exit = exitEvent(entry); // Same Instant as payment: durable sequence preserves order.
+        try (var devices = bind(resumed)) {
+            resumed.requestExit(entry.sessionId(), "EAST"); assertTrue(devices.gate().isOpen());
+            resumed.onDeviceEvent(exit); assertFalse(devices.gate().isOpen());
+        }
+        var closed = EntryParkingService.recover(store, clock); long revision = store.load().orElseThrow().revision();
+        closed.onDeviceEvent(exit); assertEquals(paid, closed.pay(payment));
+        assertEquals(revision, store.load().orElseThrow().revision());
+        assertEquals(SessionStatus.CLOSED, closed.findSession(entry.sessionId()).orElseThrow().status());
+        assertEquals(new BigDecimal(fee), closed.getPayments(entry.sessionId()).getLast().amount());
+        assertEquals(OccupancyStatus.RESERVED, bay(closed, newVehicle).occupancy());
+        assertEquals(1, closed.dashboard().activeSessions().size());
+        assertEquals(new BigDecimal("0.00"), closed.exitObservation(entry.sessionId()).orElseThrow().unpaidAtExit());
+    }
+
+    @Test void unpaidLateExitAndSettlementInTheSameClockTickRecoverCorrectly() throws Exception {
+        var core = initialize("standard"); var entry = departed(core); time.set(time.get().plus(Duration.ofMinutes(20)));
+        try (var ignored = bind(core)) { core.onDeviceEvent(exitEvent(entry)); }
+        var payment = payment(core, entry); core.pay(payment);
+        var resumed = EntryParkingService.recover(store, clock);
+        assertEquals(SessionStatus.CLOSED, resumed.findSession(entry.sessionId()).orElseThrow().status());
+        assertEquals(new BigDecimal("0.00"), resumed.findSession(entry.sessionId()).orElseThrow().amountDue());
+        var evidence = resumed.exitObservation(entry.sessionId()).orElseThrow();
+        assertTrue(evidence.afterDeadline()); assertEquals(new BigDecimal("15.00"), evidence.unpaidAtExit());
+    }
+
+    @Test void versionOneDeploymentUpgradesOnFirstMutationWithoutResettingItsHistory() throws Exception {
+        var core = initialize("standard"); var entry = departed(core);
+        var before = store.load().orElseThrow().snapshot();
+        // Reproduce the old five-table database. Only this test's isolated prefix is affected.
+        try (Connection c = connection(); Statement s = c.createStatement()) {
+            s.executeUpdate("UPDATE " + prefix + "deployment SET format_version=1 WHERE id=1");
+            s.executeUpdate("DROP TABLE " + prefix + "payments"); s.executeUpdate("DROP TABLE " + prefix + "exits");
+            for (String table : List.of("alerts", "member_accounts", "member_updates", "subscription_purchases")) s.executeUpdate("DROP TABLE " + prefix + table);
+        }
+        store.createSchema(); var resumed = EntryParkingService.recover(store, clock);
+        assertEquals(1, store.load().orElseThrow().snapshot().formatVersion());
+        resumed.pay(payment(resumed, entry)); var upgraded = store.load().orElseThrow().snapshot();
+        assertEquals(ParkingSnapshot.CURRENT_VERSION, upgraded.formatVersion()); assertEquals(before.spaces(), upgraded.spaces());
+        assertEquals(before.sessions(), upgraded.sessions()); assertEquals(before.events(), upgraded.events());
+        assertEquals(before.entries(), upgraded.entries()); assertEquals(before.airportJson(), upgraded.airportJson());
+        assertEquals(new BigDecimal("0.00"), EntryParkingService.recover(store, clock).findSession(entry.sessionId()).orElseThrow().amountDue());
+    }
+
+    Connection failInsert(Connection delegate, String table) {
+        return failInsertIn(delegate, prefix, table);
+    }
+    Connection failInsertIn(Connection delegate, String targetPrefix, String table) {
+        return (Connection) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[]{Connection.class}, (proxy, method, args) -> {
+            if (method.getName().equals("prepareStatement") && args[0].toString().startsWith("INSERT INTO " + targetPrefix + table))
+                throw new SQLException("Injected " + table + " write failure");
+            try { return method.invoke(delegate, args); } catch (InvocationTargetException ex) { throw ex.getCause(); }
+        });
+    }
+
+    @Test void failedPaymentWriteDoesNotReduceTheStoredBalance() throws Exception {
+        var original = initialize("standard"); var entry = departed(original);
+        var core = EntryParkingService.recover(new JdbcCoreStore(() -> failInsert(connection(), "payments"), prefix), clock);
+        var request = payment(core, entry); long revision = store.load().orElseThrow().revision();
+        assertThrows(PersistenceException.class, () -> core.pay(request));
+        assertThrows(PersistenceException.class, () -> core.findSession(entry.sessionId()));
+        var resumed = EntryParkingService.recover(store, clock);
+        assertEquals(revision, store.load().orElseThrow().revision()); assertTrue(resumed.getPayments(entry.sessionId()).isEmpty());
+        assertEquals(new BigDecimal("15.00"), resumed.findSession(entry.sessionId()).orElseThrow().amountDue());
+        assertEquals(PaymentStatus.PAID, resumed.pay(request).status());
+    }
+
+    @Test void lostPaymentCommitAcknowledgementRecoversTheSameReceipt() throws Exception {
+        var original = initialize("standard"); var entry = departed(original); var armed = new AtomicBoolean();
+        var uncertainStore = new JdbcCoreStore(() -> {
+            Connection c = connection(); return armed.get() ? wrap(c, true) : c;
+        }, prefix);
+        var core = EntryParkingService.recover(uncertainStore, clock); var request = payment(core, entry); armed.set(true);
+        assertThrows(PersistenceException.class, () -> core.pay(request));
+        var resumed = EntryParkingService.recover(store, clock); long revision = store.load().orElseThrow().revision();
+        var receipt = resumed.pay(request);
+        assertEquals(PaymentStatus.PAID, receipt.status()); assertEquals(1, resumed.getPayments(entry.sessionId()).size());
+        assertEquals(revision, store.load().orElseThrow().revision());
+        assertEquals(receipt, EntryParkingService.recover(store, clock).pay(request));
+    }
+
+    @Test void failedExitEvidenceWriteRollsBackTheSessionAndEventTogether() throws Exception {
+        var original = initialize("standard"); var entry = departed(original); original.pay(payment(original, entry));
+        var core = EntryParkingService.recover(new JdbcCoreStore(() -> failInsert(connection(), "exits"), prefix), clock);
+        var event = exitEvent(entry); long revision = store.load().orElseThrow().revision();
+        try (var ignored = bind(core)) { assertThrows(PersistenceException.class, () -> core.onDeviceEvent(event)); }
+        var resumed = EntryParkingService.recover(store, clock);
+        assertEquals(revision, store.load().orElseThrow().revision());
+        assertEquals(SessionStatus.AWAITING_EXIT, resumed.findSession(entry.sessionId()).orElseThrow().status());
+        assertTrue(resumed.exitObservation(entry.sessionId()).isEmpty());
+        try (var ignored = bind(resumed)) { resumed.onDeviceEvent(event); }
+        assertEquals(SessionStatus.CLOSED, EntryParkingService.recover(store, clock).findSession(entry.sessionId()).orElseThrow().status());
+    }
+
+    @Test void missingPaymentReplayEvidenceIsRejectedRatherThanForgettingARecordedSettlement() throws Exception {
+        var core = initialize("standard"); var entry = departed(core); core.pay(payment(core, entry));
+        try (var ignored = bind(core)) { core.onDeviceEvent(exitEvent(entry)); }
+        try (Connection c = connection(); Statement s = c.createStatement()) { s.executeUpdate("DELETE FROM " + prefix + "payments"); }
+        assertThrows(PersistenceException.class, () -> EntryParkingService.recover(store, clock));
+    }
+
+    EntryParkingService initializeMembers(String scheme) throws Exception {
+        return EntryParkingService.initialize(store, AirportLayout.load(AIRPORT), clock,
+                PricingConfig.load(Path.of("files/config/pricing-" + scheme + "-v2.json")), Duration.ofMinutes(10), Duration.ofMinutes(15),
+                MemberDirectory.load(Path.of("files/config/members-demo.json"), clock));
+    }
+    static EntryRequest memberRequest(String member, String plan) {
+        return new EntryRequest(UUID.randomUUID(), new Vehicle("MEMBER-DB", "US"), "M1", new Hall("H1"),
+                "Demo Air", null, member, false, false, plan);
+    }
+    EntryResult memberDeparted(EntryParkingService core, String member, String plan, Duration parked) {
+        var entry = core.enter(memberRequest(member, plan)); register(core, entry);
+        time.set(time.get().plusSeconds(300)); core.onDeviceEvent(event(entry, DeviceEventType.SPACE_ARRIVED));
+        time.set(time.get().plus(parked)); core.onDeviceEvent(event(entry, DeviceEventType.SPACE_LEFT)); return entry;
+    }
+    record Destination(String prefix, JdbcCoreStore store) {}
+    Destination destination() {
+        String other = "rt_" + UUID.randomUUID().toString().replace("-", "") + "_"; extraPrefixes.add(other);
+        var database = new JdbcCoreStore(MySqlRecoveryTest::connection, other); database.createSchema();
+        return new Destination(other, database);
+    }
+
+    @ParameterizedTest @CsvSource({"standard,H2,5.60", "flexible,H3,7.20"})
+    void memberEvidenceAndPaymentSurviveRestartAndLaterMembershipExpiry(String scheme, String plan, String due) throws Exception {
+        var core = initializeMembers(scheme); var entry = memberDeparted(core, "SUB-DEMO", plan, Duration.ofHours(2));
+        var recovered = EntryParkingService.recover(store, clock);
+        assertEquals(new BigDecimal(due), recovered.findSession(entry.sessionId()).orElseThrow().amountDue());
+        assertEquals(4, store.load().orElseThrow().snapshot().members().size());
+        assertEquals(1, store.load().orElseThrow().snapshot().sessionEligibility().size());
+        var request = payment(recovered, entry); var result = recovered.pay(request);
+        try (var ignored = bind(recovered)) { recovered.onDeviceEvent(exitEvent(entry)); }
+        time.set(Instant.parse("2029-01-01T00:00:00Z"));
+        var later = EntryParkingService.recover(store, clock);
+        assertEquals(result, later.pay(request)); assertEquals(new BigDecimal(due), later.chargeDetails(entry.sessionId()).total());
+        assertEquals(new BigDecimal("0.00"), later.findSession(entry.sessionId()).orElseThrow().amountDue());
+        assertThrows(mia.parking.service.ParkingException.class, () -> later.enter(memberRequest("SUB-DEMO", plan)));
+    }
+
+    @Test void aCoveredMonthlyVisitCanExitWithoutManufacturingAPayment() throws Exception {
+        var core = initializeMembers("standard"); var entry = memberDeparted(core, "TRANSPORT-DEMO", "DAY_1", Duration.ofDays(1));
+        var recovered = EntryParkingService.recover(store, clock);
+        try (var devices = bind(recovered)) {
+            recovered.requestExit(entry.sessionId(), "EAST"); assertTrue(devices.gate().isOpen()); recovered.onDeviceEvent(exitEvent(entry));
+        }
+        var closed = EntryParkingService.recover(store, clock);
+        assertEquals(SessionStatus.CLOSED, closed.findSession(entry.sessionId()).orElseThrow().status());
+        assertEquals(new BigDecimal("0.00"), closed.findSession(entry.sessionId()).orElseThrow().amountDue());
+        assertTrue(closed.getPayments(entry.sessionId()).isEmpty());
+    }
+
+    @Test void failedMemberEvidenceWriteRollsBackReservationAndEntryReplayTogether() throws Exception {
+        initializeMembers("standard");
+        var failing = EntryParkingService.recover(new JdbcCoreStore(() -> failInsert(connection(), "visit_memberships"), prefix), clock);
+        assertThrows(PersistenceException.class, () -> failing.enter(memberRequest("SUB-DEMO", "H2")));
+        var stored = store.load().orElseThrow();
+        assertEquals(0, stored.revision()); assertTrue(stored.snapshot().sessions().isEmpty());
+        assertTrue(stored.snapshot().entries().isEmpty()); assertTrue(stored.snapshot().sessionEligibility().isEmpty());
+        assertEquals(4, stored.snapshot().members().size());
+        assertTrue(EntryParkingService.recover(store, clock).dashboard().spaces().stream().allMatch(s -> s.occupancy() == OccupancyStatus.FREE));
+    }
+
+    @Test void missingMemberEvidenceCannotSilentlyTurnAVisitIntoVisitorBilling() throws Exception {
+        var core = initializeMembers("standard"); var entry = core.enter(memberRequest("SUB-DEMO", "H2"));
+        try (Connection c = connection(); Statement s = c.createStatement()) { s.executeUpdate("DELETE FROM " + prefix + "visit_memberships"); }
+        assertThrows(PersistenceException.class, () -> EntryParkingService.recover(store, clock));
+        assertEquals(OccupancyStatus.RESERVED, store.load().orElseThrow().snapshot().spaces().stream()
+                .filter(s -> s.spaceId().equals(entry.spaceId())).findFirst().orElseThrow().occupancy());
+    }
+
+    @Test void versionTwoPaymentHistoryUpgradesWithoutRepricingTheDeployment() throws Exception {
+        var core = initialize("standard"); var entry = departed(core); var request = payment(core, entry); var paid = core.pay(request);
+        var before = store.load().orElseThrow().snapshot();
+        try (Connection c = connection(); Statement s = c.createStatement()) {
+            s.executeUpdate("UPDATE " + prefix + "deployment SET format_version=2 WHERE id=1");
+            s.executeUpdate("DROP TABLE " + prefix + "members"); s.executeUpdate("DROP TABLE " + prefix + "visit_memberships");
+            for (String table : List.of("alerts", "member_accounts", "member_updates", "subscription_purchases")) s.executeUpdate("DROP TABLE " + prefix + table);
+        }
+        store.createSchema(); var recovered = EntryParkingService.recover(store, clock);
+        assertEquals(2, store.load().orElseThrow().snapshot().formatVersion()); assertEquals(paid, recovered.pay(request));
+        recovered.setSpaceOperation(entry.spaceId(), OperationalStatus.DISABLED);
+        var after = store.load().orElseThrow().snapshot();
+        assertEquals(ParkingSnapshot.CURRENT_VERSION, after.formatVersion()); assertEquals(before.payments(), after.payments());
+        assertEquals(before.sessions(), after.sessions()); assertEquals(before.pricingJson(), after.pricingJson());
+    }
+
+    @Test void archiveRestoresMembersActiveBaysAndPaymentHistoryAfterSourceDataLoss(@TempDir Path temp) throws Exception {
+        var core = initializeMembers("standard"); var settled = memberDeparted(core, "SUB-DEMO", "H2", Duration.ofHours(2));
+        var paymentRequest = payment(core, settled); var paid = core.pay(paymentRequest);
+        try (var ignored = bind(core)) { core.onDeviceEvent(exitEvent(settled)); }
+        var parked = core.enter(memberRequest("AIRPORT-DEMO", "H2")); register(core, parked);
+        core.onDeviceEvent(event(parked, DeviceEventType.SPACE_ARRIVED));
+        var reservedRequest = request(); var reserved = core.enter(reservedRequest);
+        Path file = temp.resolve("deployment.json");
+        var archive = CoreBackup.exportTo(store, file, clock);
+        assertEquals(3, archive.snapshot().sessions().size()); assertEquals(4, CoreBackup.verify(file).snapshot().members().size());
+        assertThrows(FileAlreadyExistsException.class, () -> CoreBackup.exportTo(store, file, clock));
+        dropTestTables(prefix); store.createSchema(); assertTrue(store.load().isEmpty()); // Only this test's original tables are lost.
+        var target = destination(); var restored = CoreBackup.restoreInto(target.store(), file, clock);
+        assertEquals(OccupancyStatus.OCCUPIED, bay(restored, parked).occupancy());
+        assertEquals(OccupancyStatus.RESERVED, bay(restored, reserved).occupancy());
+        assertEquals(SessionStatus.CLOSED, restored.findSession(settled.sessionId()).orElseThrow().status());
+        assertEquals(paid, restored.pay(paymentRequest)); assertEquals(reserved, restored.enter(reservedRequest));
+        assertTrue(restored.getDevices().isEmpty());
+        assertEquals(new BigDecimal("5.60"), restored.chargeDetails(settled.sessionId()).total());
+        var before = target.store().load().orElseThrow();
+        assertThrows(PersistenceException.class, () -> CoreBackup.restoreInto(target.store(), file, clock));
+        assertEquals(before, target.store().load().orElseThrow());
+        assertDoesNotThrow(() -> restored.enter(memberRequest("SUB-DEMO", "H2"))); // Restored directory works for new visits too.
+    }
+
+    @Test void corruptBackupIsRejectedBeforeAnyDestinationDataIsInserted(@TempDir Path temp) throws Exception {
+        initializeMembers("standard"); Path file = temp.resolve("backup.json"); CoreBackup.exportTo(store, file, clock);
+        var json = new ObjectMapper(); var root = (ObjectNode) json.readTree(file.toFile());
+        root.put("snapshotJson", root.get("snapshotJson").textValue() + " "); Files.writeString(file, root.toString());
+        var target = destination();
+        assertThrows(PersistenceException.class, () -> CoreBackup.restoreInto(target.store(), file, clock));
+        assertTrue(target.store().load().isEmpty());
+    }
+
+    MemberUpdateRequest managedTransport() {
+        return new MemberUpdateRequest(UUID.randomUUID(), "NEW-TRANSPORT", null, MemberCategory.PROFESSIONAL_TRANSPORT,
+                START.minusSeconds(1), Instant.parse("2035-01-01T00:00:00Z"), true, 0);
+    }
+    SubscriptionPurchaseRequest monthlyRequest(EntryParkingService core) {
+        var member = core.findMember("NEW-TRANSPORT").orElseThrow(); var plan = core.monthlyPlans().getFirst();
+        return new SubscriptionPurchaseRequest(UUID.randomUUID(), member.membershipNumber(), plan.id(), member.version(),
+                plan.price(), plan.currency(), PaymentMethod.CARD);
+    }
+
+    @Test void cancellationAlertAndFreeBaySurviveRestartAndRejectTheOldArrival() throws Exception {
+        var core = initialize("standard"); var request = request(); var entry = core.enter(request);
+        time.set(entry.arrivalDeadline().plusNanos(1)); core.checkTimeouts();
+        var recovered = EntryParkingService.recover(store, clock); long revision = store.load().orElseThrow().revision();
+        recovered.checkTimeouts(); assertEquals(revision, store.load().orElseThrow().revision());
+        assertEquals(SessionStatus.CANCELLED, recovered.findSession(entry.sessionId()).orElseThrow().status());
+        assertEquals(1, recovered.getAlerts().size()); assertEquals(entry, recovered.enter(request));
+        var next = recovered.enter(request()); assertEquals(entry.spaceId(), next.spaceId()); register(recovered, next);
+        assertThrows(mia.parking.service.ParkingException.class, () -> recovered.onDeviceEvent(event(entry, DeviceEventType.SPACE_ARRIVED)));
+        assertEquals(OccupancyStatus.RESERVED, bay(EntryParkingService.recover(store, clock), next).occupancy());
+    }
+
+    @Test void failedAlertWriteRollsBackCancellationAndTheMonitorStops() throws Exception {
+        var core = initialize("standard"); var entry = core.enter(request());
+        var failing = EntryParkingService.recover(new JdbcCoreStore(() -> failInsert(connection(), "alerts"), prefix), clock);
+        time.set(entry.arrivalDeadline().plusSeconds(1)); long revision = store.load().orElseThrow().revision();
+        assertThrows(PersistenceException.class, failing::checkTimeouts); assertThrows(PersistenceException.class, failing::getAlerts);
+        var recovered = EntryParkingService.recover(store, clock);
+        assertEquals(revision, store.load().orElseThrow().revision()); assertTrue(recovered.getAlerts().isEmpty());
+        assertEquals(SessionStatus.ASSIGNED, recovered.findSession(entry.sessionId()).orElseThrow().status());
+        assertEquals(OccupancyStatus.RESERVED, bay(recovered, entry).occupancy());
+        try (var monitor = new CoreMonitor(failing, Duration.ofMillis(5))) {
+            long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (monitor.failure().isEmpty() && System.nanoTime() < end) Thread.sleep(5);
+            assertTrue(monitor.failure().orElseThrow() instanceof PersistenceException);
+        }
+    }
+
+    @Test void faultStateAndEventReplayRecoverWithoutRestoringOldOnlineStatus() throws Exception {
+        var core = initialize("standard"); var entry = core.enter(request()); register(core, entry);
+        core.onDeviceEvent(event(entry, DeviceEventType.SPACE_ARRIVED));
+        String deviceId = "sensor-" + entry.spaceId();
+        core.reportDeviceStatus(new DeviceView(deviceId, DeviceView.DeviceType.SPACE_SENSOR, entry.spaceId(), DeviceView.Status.FAULT, START, "Fault"));
+        var event = new DeviceEvent(UUID.randomUUID(), deviceId, DeviceEventType.DEVICE_FAULT, time.get(), null, null, null, "Fault");
+        core.onDeviceEvent(event); var recovered = EntryParkingService.recover(store, clock);
+        recovered.onDeviceEvent(event); assertTrue(recovered.getDevices().isEmpty()); assertEquals(1, recovered.getAlerts().size());
+        assertEquals(OccupancyStatus.OCCUPIED, bay(recovered, entry).occupancy()); assertEquals(OperationalStatus.DISABLED, bay(recovered, entry).operation());
+        register(recovered, entry); assertFalse(recovered.getAlerts().getFirst().active());
+        assertEquals(OperationalStatus.DISABLED, bay(EntryParkingService.recover(store, clock), entry).operation());
+        recovered.setSpaceOperation(entry.spaceId(), OperationalStatus.ENABLED);
+        assertEquals(OperationalStatus.ENABLED, bay(EntryParkingService.recover(store, clock), entry).operation());
+    }
+
+    @Test void memberUpdatesAndMonthlyPurchaseReplaySurviveRestart() throws Exception {
+        var core = initialize("operations"); var create = managedTransport(); var created = core.updateMember(create);
+        var request = monthlyRequest(core); var bought = core.purchaseOrRenew(request); var recovered = EntryParkingService.recover(store, clock);
+        assertEquals(created, recovered.updateMember(create)); assertEquals(bought, recovered.purchaseOrRenew(request));
+        assertEquals(1, recovered.getSubscriptionPurchases("NEW-TRANSPORT").size());
+        assertEquals(bought.periodEnd(), recovered.findMember("NEW-TRANSPORT").orElseThrow().monthlyEnd());
+        assertEquals(SessionStatus.ASSIGNED, recovered.findSession(recovered.enter(memberRequest("NEW-TRANSPORT", "H2")).sessionId()).orElseThrow().status());
+        var account = recovered.findMember("NEW-TRANSPORT").orElseThrow();
+        recovered.updateMember(new MemberUpdateRequest(UUID.randomUUID(), account.membershipNumber(), null, account.category(),
+                account.validFrom(), account.validUntil(), false, account.version()));
+        var disabled = EntryParkingService.recover(store, clock);
+        assertThrows(mia.parking.service.ParkingException.class, () -> disabled.enter(memberRequest("NEW-TRANSPORT", "H2")));
+        assertEquals(bought, disabled.purchaseOrRenew(request));
+    }
+
+    @Test void failedMemberLedgerInsertCannotLeaveAnUnrecordedAccount() throws Exception {
+        initialize("operations"); var failing = EntryParkingService.recover(new JdbcCoreStore(() -> failInsert(connection(), "member_updates"), prefix), clock);
+        var request = managedTransport(); long before = store.load().orElseThrow().revision();
+        assertThrows(PersistenceException.class, () -> failing.updateMember(request));
+        var recovered = EntryParkingService.recover(store, clock); assertEquals(before, store.load().orElseThrow().revision());
+        assertTrue(recovered.findMember("NEW-TRANSPORT").isEmpty()); assertEquals(1, recovered.updateMember(request).version());
+    }
+
+    @Test void failedMonthlyLedgerInsertRollsBackCoverageAndAllowsSafeRetry() throws Exception {
+        var core = initialize("operations"); var account = core.updateMember(managedTransport()); var request = monthlyRequest(core);
+        var failing = EntryParkingService.recover(new JdbcCoreStore(() -> failInsert(connection(), "subscription_purchases"), prefix), clock);
+        assertThrows(PersistenceException.class, () -> failing.purchaseOrRenew(request));
+        var recovered = EntryParkingService.recover(store, clock); assertEquals(account, recovered.findMember("NEW-TRANSPORT").orElseThrow());
+        assertTrue(recovered.getSubscriptionPurchases("NEW-TRANSPORT").isEmpty()); assertEquals(PaymentStatus.PAID, recovered.purchaseOrRenew(request).status());
+        assertEquals(1, EntryParkingService.recover(store, clock).getSubscriptionPurchases("NEW-TRANSPORT").size());
+    }
+
+    @Test void lostMonthlyCommitAcknowledgementDoesNotChargeOrExtendAgainAfterRecovery() throws Exception {
+        var original = initialize("operations"); original.updateMember(managedTransport()); var request = monthlyRequest(original);
+        var armed = new AtomicBoolean(); var uncertain = new JdbcCoreStore(() -> { var c = connection(); return armed.get() ? wrap(c, true) : c; }, prefix);
+        var core = EntryParkingService.recover(uncertain, clock); armed.set(true);
+        assertThrows(PersistenceException.class, () -> core.purchaseOrRenew(request));
+        var recovered = EntryParkingService.recover(store, clock); long revision = store.load().orElseThrow().revision();
+        recovered.setSubscriptionPaymentSimulator(r -> { fail("A committed payment must not be retried"); return false; });
+        var result = recovered.purchaseOrRenew(request); assertEquals(PaymentStatus.PAID, result.status());
+        assertEquals(revision, store.load().orElseThrow().revision()); assertEquals(2, recovered.findMember("NEW-TRANSPORT").orElseThrow().version());
+    }
+
+    @Test void declinedMonthlyRecordRemainsDeclinedAfterRestart() throws Exception {
+        var core = initialize("operations"); core.updateMember(managedTransport()); var request = monthlyRequest(core);
+        core.setSubscriptionPaymentSimulator(r -> false); var failed = core.purchaseOrRenew(request);
+        var recovered = EntryParkingService.recover(store, clock); assertEquals(failed, recovered.purchaseOrRenew(request));
+        assertNull(recovered.findMember("NEW-TRANSPORT").orElseThrow().monthlyEnd());
+        assertEquals(PaymentStatus.PAID, recovered.purchaseOrRenew(monthlyRequest(recovered)).status());
+    }
+
+    @Test void versionThreeMigrationPreservesExistingMembersAndAllowsRenewal() throws Exception {
+        initializeMembers("standard");
+        try (var c = connection(); var s = c.createStatement()) {
+            s.executeUpdate("UPDATE " + prefix + "deployment SET format_version=3 WHERE id=1");
+            for (String table : List.of("alerts", "member_accounts", "member_updates", "subscription_purchases")) s.executeUpdate("DROP TABLE " + prefix + table);
+        }
+        store.createSchema(); var core = EntryParkingService.recover(store, clock);
+        var before = store.load().orElseThrow().snapshot(); var member = core.findMember("TRANSPORT-DEMO").orElseThrow();
+        var plan = core.monthlyPlans().getFirst();
+        var request = new SubscriptionPurchaseRequest(UUID.randomUUID(), member.membershipNumber(), plan.id(), member.version(), plan.price(), plan.currency(), PaymentMethod.CARD);
+        var renewal = core.purchaseOrRenew(request); assertEquals(member.monthlyEnd(), renewal.periodStart());
+        var after = store.load().orElseThrow().snapshot(); assertEquals(ParkingSnapshot.CURRENT_VERSION, after.formatVersion());
+        assertEquals(before.members(), after.members()); assertEquals(before.pricingJson(), after.pricingJson());
+        assertEquals(renewal, EntryParkingService.recover(store, clock).purchaseOrRenew(request));
+    }
+
+    @Test void operationsBackupRestoresAlertsAccountsAndReplayHistoryAtomically(@TempDir Path temp) throws Exception {
+        var core = initialize("operations"); var create = managedTransport(); core.updateMember(create);
+        var request = monthlyRequest(core); var bought = core.purchaseOrRenew(request);
+        var entry = core.enter(request()); time.set(entry.arrivalDeadline().plusSeconds(1)); core.checkTimeouts();
+        Path file = temp.resolve("operations.json"); CoreBackup.exportTo(store, file, clock); var target = destination();
+        var failing = new JdbcCoreStore(() -> failInsertIn(connection(), target.prefix(), "subscription_purchases"), target.prefix());
+        assertThrows(PersistenceException.class, () -> CoreBackup.restoreInto(failing, file, clock)); assertTrue(target.store().load().isEmpty());
+        var restored = CoreBackup.restoreInto(target.store(), file, clock);
+        assertEquals(core.getAlerts(), restored.getAlerts()); assertEquals(core.getMembers(), restored.getMembers());
+        assertEquals(bought, restored.purchaseOrRenew(request)); assertEquals(SessionStatus.CANCELLED, restored.findSession(entry.sessionId()).orElseThrow().status());
+    }
+
+    @Test void missingMembershipLedgerCannotBeRecoveredAsValidData() throws Exception {
+        var core = initialize("operations"); core.updateMember(managedTransport()); core.purchaseOrRenew(monthlyRequest(core));
+        try (var c = connection(); var s = c.createStatement()) { s.executeUpdate("DELETE FROM " + prefix + "subscription_purchases"); }
+        assertThrows(PersistenceException.class, () -> EntryParkingService.recover(store, clock));
+    }
+
+    @Test void missingCancellationEvidenceCannotSilentlyRestoreAFreeBay() throws Exception {
+        var core = initialize("standard"); var entry = core.enter(request()); time.set(entry.arrivalDeadline().plusSeconds(1)); core.checkTimeouts();
+        try (var c = connection(); var s = c.createStatement()) { s.executeUpdate("DELETE FROM " + prefix + "alerts"); }
+        assertThrows(PersistenceException.class, () -> EntryParkingService.recover(store, clock));
+        assertEquals(SessionStatus.CANCELLED, store.load().orElseThrow().snapshot().sessions().getFirst().status());
+    }
+
+    @Test void oldVersionThreeArchiveWithoutOperationsFieldStillRestores(@TempDir Path temp) throws Exception {
+        initializeMembers("standard"); Path file = temp.resolve("old-format-three.json"); CoreBackup.exportTo(store, file, clock);
+        var json = new ObjectMapper(); var archive = (ObjectNode) json.readTree(file.toFile());
+        var snapshot = (ObjectNode) json.readTree(archive.get("snapshotJson").textValue());
+        snapshot.put("formatVersion", 3); snapshot.remove("operations"); String contents = snapshot.toString();
+        archive.put("snapshotJson", contents);
+        archive.put("sha256", HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                .digest(contents.getBytes(java.nio.charset.StandardCharsets.UTF_8))));
+        Files.writeString(file, archive.toString()); assertEquals(3, CoreBackup.verify(file).snapshot().formatVersion());
+        var target = destination(); var restored = CoreBackup.restoreInto(target.store(), file, clock);
+        assertEquals(4, restored.getMembers().size()); assertTrue(restored.getAlerts().isEmpty());
+        assertTrue(restored.getSubscriptionPurchases("TRANSPORT-DEMO").isEmpty());
+    }
+
+    EntryParkingService initializeComplete() throws Exception {
+        time.set(CoreCompletionTest.NOW);
+        return EntryParkingService.initialize(store, AirportLayout.load(CoreCompletionTest.AIRPORT), clock,
+                PricingConfig.load(Path.of("files/config/pricing-operations.json")), Duration.ofMinutes(10), Duration.ofMinutes(15));
+    }
+    EntryRequest completeRequest(String member) {
+        return new EntryRequest(UUID.randomUUID(), new Vehicle("COMPLETE-" + UUID.randomUUID(), "US"), null, new Hall("H1"), null,
+                null, member, false, false, "H2", "IN");
+    }
+    void addMember(EntryParkingService core, String number, MemberCategory category) {
+        core.updateMember(new MemberUpdateRequest(UUID.randomUUID(), number, null, category, START.minusSeconds(1),
+                Instant.parse("2035-01-01T00:00:00Z"), true, 0));
+    }
+    EntryResult completeDeparted(EntryParkingService core, String member) {
+        var entry = core.enter(completeRequest(member)); register(core, entry); core.onDeviceEvent(event(entry, DeviceEventType.SPACE_ARRIVED));
+        time.set(time.get().plusSeconds(3600)); core.onDeviceEvent(event(entry, DeviceEventType.SPACE_LEFT)); return entry;
+    }
+    @Test void extendedRulesEntranceAndStatisticsSurviveRecoveryWithoutLivePermissions() throws Exception {
+        var core = initializeComplete(); var request = completeRequest(null); var entry = core.enter(request);
+        var gate = new SimulatedGateDevice("g-in", "IN", clock, core); gate.start();
+        core.reportDeviceStatus(new DeviceView("c-in", DeviceView.DeviceType.CAMERA, "IN", DeviceView.Status.ONLINE, time.get(), null));
+        core.bindEntranceGate("IN", gate, "c-in"); core.requestEntrance(entry.sessionId(), "IN");
+        time.set(time.get().plusSeconds(10)); var passed = new DeviceEvent(UUID.randomUUID(), "c-in", DeviceEventType.ENTRY_PASSED, time.get(), entry.sessionId(), null, request.vehicle(), null);
+        core.onDeviceEvent(passed); register(core, entry); time.set(time.get().plusSeconds(60)); core.onDeviceEvent(event(entry, DeviceEventType.SPACE_ARRIVED));
+        var recovered = EntryParkingService.recover(store, clock); recovered.onDeviceEvent(passed);
+        assertEquals(core.getOperationalRecords(), recovered.getOperationalRecords()); assertEquals(core.getSpacePolicies(), recovered.getSpacePolicies());
+        assertEquals(entry, recovered.enter(request)); assertTrue(recovered.getDevices().isEmpty());
+        var stats = recovered.statistics(CoreCompletionTest.NOW, time.get().plusNanos(1), Duration.ofSeconds(10));
+        assertEquals(Duration.ofMinutes(1), stats.averageEntranceToBay()); assertEquals(1, stats.dailyHallTraffic().getFirst().entries()); gate.stop();
+    }
+    @Test void intrusionFineSeparatePaymentsAndBackupKeepCompleteAudit(@TempDir Path temp) throws Exception {
+        var core = initializeComplete(); var entry = core.enter(completeRequest(null));
+        core.reportDeviceStatus(new DeviceView("wrong", DeviceView.DeviceType.SPACE_SENSOR, "ACCESS-001", DeviceView.Status.ONLINE, time.get(), null));
+        var wrong = new DeviceEvent(UUID.randomUUID(), "wrong", DeviceEventType.SPACE_ARRIVED, time.get(), entry.sessionId(), "ACCESS-001", null, null); core.onDeviceEvent(wrong);
+        var recovered = EntryParkingService.recover(store, clock); recovered.onDeviceEvent(wrong);
+        assertEquals(OccupancyStatus.OCCUPIED, recovered.dashboard().spaces().stream().filter(s -> s.spaceId().equals("ACCESS-001")).findFirst().orElseThrow().occupancy());
+        var incident = recovered.getIncidents().stream().filter(i -> i.incident().type() == CoreRecord.IncidentType.ACCESSIBILITY_MISUSE).findFirst().orElseThrow();
+        var fine = new IncidentResolutionRequest(UUID.randomUUID(), incident.incident().id(), 0, CoreRecord.Action.CONFIRM_FINE, "SECURITY", "Permit checked", null);
+        var decision = recovered.resolveIncident(fine);
+        recovered.reportDeviceStatus(new DeviceView("wrong", DeviceView.DeviceType.SPACE_SENSOR, "ACCESS-001", DeviceView.Status.ONLINE, time.get(), null));
+        recovered.onDeviceEvent(new DeviceEvent(UUID.randomUUID(), "wrong", DeviceEventType.SPACE_LEFT, time.get(), entry.sessionId(), "ACCESS-001", null, null));
+        register(recovered, entry); recovered.onDeviceEvent(event(entry, DeviceEventType.SPACE_ARRIVED));
+        time.set(time.get().plusSeconds(60)); recovered.onDeviceEvent(event(entry, DeviceEventType.SPACE_LEFT));
+        var pay = new PaymentRequest(UUID.randomUUID(), entry.sessionId(), recovered.findSession(entry.sessionId()).orElseThrow().amountDue(), Currency.getInstance("EUR"), PaymentMethod.CARD);
+        var paid = recovered.pay(pay); Path file = temp.resolve("complete.json"); CoreBackup.exportTo(store, file, clock);
+        var target = destination(); var restored = CoreBackup.restoreInto(target.store(), file, clock);
+        assertEquals(decision, restored.resolveIncident(fine)); assertEquals(paid, restored.pay(pay));
+        assertEquals(recovered.getOperationalRecords(), restored.getOperationalRecords()); assertEquals(0, restored.findSession(entry.sessionId()).orElseThrow().amountDue().signum());
+    }
+    @ParameterizedTest @CsvSource({"20,10,true", "10,20,false", "20,20,false"})
+    void wrongBayObservationOrderCannotCommitAnUnrecoverableSnapshot(int firstSecond, int nextSecond, boolean stale) throws Exception {
+        var core = initializeComplete(); var entry = core.enter(completeRequest(null));
+        Instant assignedAt = time.get();
+        var sensor = new DeviceView("wrong", DeviceView.DeviceType.SPACE_SENSOR, "ACCESS-001", DeviceView.Status.ONLINE, assignedAt, null);
+        core.reportDeviceStatus(sensor);
+        var first = new DeviceEvent(UUID.randomUUID(), "wrong", DeviceEventType.SPACE_ARRIVED,
+                assignedAt.plusSeconds(firstSecond), entry.sessionId(), "ACCESS-001", null, null);
+        var next = new DeviceEvent(UUID.randomUUID(), "wrong", DeviceEventType.SPACE_ARRIVED,
+                assignedAt.plusSeconds(nextSecond), entry.sessionId(), "ACCESS-001", null, null);
+        time.set(assignedAt.plusSeconds(30));
+        core.onDeviceEvent(first);
+        var records = core.getOperationalRecords();
+        long revision = store.load().orElseThrow().revision();
+        if (stale) {
+            assertAll("An older observation must not poison the committed recovery state",
+                    () -> assertEquals(ErrorCode.INVALID_REQUEST,
+                            assertThrows(mia.parking.service.ParkingException.class, () -> core.onDeviceEvent(next)).code()),
+                    () -> assertEquals(revision, store.load().orElseThrow().revision()),
+                    () -> assertDoesNotThrow(() -> EntryParkingService.recover(store, clock)));
+        } else core.onDeviceEvent(next);
+
+        var recovered = EntryParkingService.recover(store, clock);
+        assertEquals(records, recovered.getOperationalRecords());
+        assertEquals(SessionStatus.ASSIGNED, recovered.findSession(entry.sessionId()).orElseThrow().status());
+        assertEquals(OccupancyStatus.RESERVED, bay(recovered, entry).occupancy());
+        assertEquals(OccupancyStatus.OCCUPIED, recovered.dashboard().spaces().stream()
+                .filter(s -> s.spaceId().equals("ACCESS-001")).findFirst().orElseThrow().occupancy());
+        var saved = store.load().orElseThrow();
+        assertEquals(stale ? 1 : 2, saved.snapshot().events().size());
+        recovered.onDeviceEvent(first); // Exact replay works before sensors re-register.
+        if (!stale) recovered.onDeviceEvent(next);
+        recovered.reportDeviceStatus(sensor);
+        if (stale) assertEquals(ErrorCode.INVALID_REQUEST,
+                assertThrows(mia.parking.service.ParkingException.class, () -> recovered.onDeviceEvent(next)).code());
+        assertEquals(saved.revision(), store.load().orElseThrow().revision());
+
+        time.set(assignedAt.plusSeconds(35));
+        recovered.onDeviceEvent(new DeviceEvent(UUID.randomUUID(), "wrong", DeviceEventType.SPACE_LEFT,
+                time.get(), entry.sessionId(), "ACCESS-001", null, null));
+        var cleared = EntryParkingService.recover(store, clock);
+        assertTrue(cleared.getIncidents().stream().allMatch(CoreOperationsView.IncidentStatus::cleared));
+        assertEquals(OccupancyStatus.FREE, cleared.dashboard().spaces().stream()
+                .filter(s -> s.spaceId().equals("ACCESS-001")).findFirst().orElseThrow().occupancy());
+        assertEquals(OccupancyStatus.RESERVED, bay(cleared, entry).occupancy());
+    }
+    @Test void journalWriteFailureRollsBackPhysicalEventAndDoesNotMarkAnotherBayOccupied() throws Exception {
+        var core = initializeComplete(); var entry = core.enter(completeRequest(null));
+        var failing = EntryParkingService.recover(new JdbcCoreStore(() -> failInsert(connection(), "operations_log"), prefix), clock);
+        failing.reportDeviceStatus(new DeviceView("wrong", DeviceView.DeviceType.SPACE_SENSOR, "ACCESS-001", DeviceView.Status.ONLINE, time.get(), null));
+        long before = store.load().orElseThrow().revision();
+        assertThrows(PersistenceException.class, () -> failing.onDeviceEvent(new DeviceEvent(UUID.randomUUID(), "wrong", DeviceEventType.SPACE_ARRIVED, time.get(), entry.sessionId(), "ACCESS-001", null, null)));
+        var recovered = EntryParkingService.recover(store, clock); assertEquals(before, store.load().orElseThrow().revision()); assertTrue(recovered.getIncidents().isEmpty());
+        assertEquals(OccupancyStatus.FREE, recovered.dashboard().spaces().stream().filter(s -> s.spaceId().equals("ACCESS-001")).findFirst().orElseThrow().occupancy());
+    }
+    @Test void subscriberSettlementRecoveryKeepsZeroBalanceAndCannotDoubleDebit() throws Exception {
+        var core = initializeComplete(); addMember(core, "AUTO", MemberCategory.SUBSCRIBER); var entry = completeDeparted(core, "AUTO");
+        var recovered = EntryParkingService.recover(store, clock); assertTrue(recovered.getInvoices("AUTO").getFirst().paid());
+        assertEquals(0, recovered.findSession(entry.sessionId()).orElseThrow().amountDue().signum());
+        recovered.setMemberSettlementSimulator(i -> { fail("Already paid invoice must not be debited again"); return false; });
+        recovered.checkTimeouts(); assertEquals(1, recovered.getInvoices("AUTO").getFirst().attempts());
+        var gate = new SimulatedGateDevice("g-out", "OUT", clock, recovered); var sensor = new SimulatedExitSensor("s-out", "OUT", clock, recovered);
+        try (var exit = new ExitDevices(gate, sensor)) {
+            recovered.bindExitGate("OUT", gate, sensor); gate.start(); sensor.start(); recovered.requestExit(entry.sessionId(), "OUT");
+            recovered.onDeviceEvent(new DeviceEvent(UUID.randomUUID(), "s-out", DeviceEventType.EXIT_DETECTED, time.get(), entry.sessionId(), null, null, null));
+            assertEquals(SessionStatus.CLOSED, EntryParkingService.recover(store, clock).findSession(entry.sessionId()).orElseThrow().status());
+        }
+    }
+    @Test void monthEndAccrualAndDeclinedInvoiceRemainRecoverableAfterRetry() throws Exception {
+        var core = initializeComplete(); addMember(core, "EMP", MemberCategory.AIRPORT_EMPLOYEE); var entry = completeDeparted(core, "EMP");
+        var recovered = EntryParkingService.recover(store, clock); assertEquals(0, recovered.findSession(entry.sessionId()).orElseThrow().amountDue().signum());
+        assertTrue(recovered.getInvoices("EMP").isEmpty()); time.set(Instant.parse("2027-01-01T00:00:00Z")); recovered.setMemberSettlementSimulator(i -> false); recovered.checkTimeouts();
+        var invoice = recovered.getInvoices("EMP").getFirst(); assertFalse(invoice.paid());
+        var resumed = EntryParkingService.recover(store, clock); UUID retry = UUID.randomUUID(); var payment = resumed.settleInvoice(retry, invoice.invoice().id());
+        assertTrue(payment.approved()); assertEquals(payment, EntryParkingService.recover(store, clock).settleInvoice(retry, invoice.invoice().id()));
+    }
+    @Test void lostMemberSettlementCommitAcknowledgementRecoversExactlyOnce() throws Exception {
+        var core = initializeComplete(); addMember(core, "AUTO", MemberCategory.SUBSCRIBER); core.setMemberSettlementSimulator(i -> false); completeDeparted(core, "AUTO");
+        var invoice = core.getInvoices("AUTO").getFirst().invoice(); var armed = new AtomicBoolean();
+        var uncertain = new JdbcCoreStore(() -> { var c = connection(); return armed.get() ? wrap(c, true) : c; }, prefix);
+        var failing = EntryParkingService.recover(uncertain, clock); armed.set(true); UUID id = UUID.randomUUID();
+        assertThrows(PersistenceException.class, () -> failing.settleInvoice(id, invoice.id()));
+        var recovered = EntryParkingService.recover(store, clock); recovered.setMemberSettlementSimulator(i -> { fail("Duplicate debit"); return false; });
+        assertTrue(recovered.settleInvoice(id, invoice.id()).approved()); assertEquals(2, recovered.getInvoices("AUTO").getFirst().attempts());
+    }
+    @Test void versionFourDatabaseMigratesWithoutChangingItsAirportOrExistingAccounts() throws Exception {
+        var core = initialize("operations"); core.updateMember(managedTransport());
+        try (var c = connection(); var s = c.createStatement()) { s.executeUpdate("UPDATE " + prefix + "deployment SET format_version=4 WHERE id=1"); s.executeUpdate("DROP TABLE " + prefix + "operations_log"); }
+        store.createSchema(); var recovered = EntryParkingService.recover(store, clock); var before = recovered.getMembers();
+        recovered.enter(request()); assertEquals(before, EntryParkingService.recover(store, clock).getMembers());
+        assertEquals(5, store.load().orElseThrow().snapshot().formatVersion());
+    }
+    @Test void periodicBackupRetriesErrorsAdvancesWithClockAndStopsCleanly(@TempDir Path temp) throws Exception {
+        var core = initializeComplete(); Path directory = temp.resolve("backups"); Files.writeString(directory, "blocks creation");
+        PeriodicBackup backup = new PeriodicBackup(store, directory, clock, Duration.ofMinutes(5), Duration.ofDays(1));
+        backup.runIfDue(); assertTrue(backup.failure().isPresent()); Files.delete(directory);
+        backup.runIfDue(); assertTrue(backup.failure().isEmpty()); Path first = backup.lastArchive().orElseThrow();
+        core.enter(completeRequest(null)); backup.runIfDue(); assertEquals(first, backup.lastArchive().orElseThrow());
+        time.set(time.get().plusSeconds(300)); backup.runIfDue(); Path second = backup.lastArchive().orElseThrow(); assertNotEquals(first, second);
+        assertTrue(CoreBackup.verify(first).snapshot().sessions().isEmpty()); assertEquals(1, CoreBackup.verify(second).snapshot().sessions().size());
+        backup.close(); time.set(time.get().plusSeconds(300)); backup.runIfDue(); assertEquals(second, backup.lastArchive().orElseThrow());
+        var target = destination(); assertEquals(1, CoreBackup.restoreInto(target.store(), second, clock).dashboard().activeSessions().size());
+    }
+    @Test void missingOrForgedInvoiceEvidenceRejectsRecovery() throws Exception {
+        var core = initializeComplete(); addMember(core, "AUTO", MemberCategory.SUBSCRIBER); completeDeparted(core, "AUTO");
+        UUID invoice = core.getInvoices("AUTO").getFirst().invoice().id();
+        try (var c = connection(); var s = c.prepareStatement("DELETE FROM " + prefix + "operations_log WHERE id=?")) { s.setString(1, invoice.toString()); s.executeUpdate(); }
+        assertThrows(PersistenceException.class, () -> EntryParkingService.recover(store, clock));
+        try (var c = connection(); var s = c.createStatement()) { s.executeUpdate("DELETE FROM " + prefix + "operations_log"); }
+        assertThrows(PersistenceException.class, () -> EntryParkingService.recover(store, clock)); // An entire missing obligation must not turn a paid visit into a new debt.
+    }
+
+    @Test void cancelledUnparkedVehicleCanPhysicallyExitAndRecoverWithoutParkingCharges() throws Exception {
+        var core = initializeComplete(); var entry = core.enter(completeRequest(null)); time.set(entry.arrivalDeadline().plusSeconds(1)); core.checkTimeouts();
+        var status = core.getIncidents().getFirst(); core.resolveIncident(new IncidentResolutionRequest(UUID.randomUUID(), status.incident().id(), status.version(),
+                CoreRecord.Action.EXTEND_EXIT, "SECURITY", "Unparked vehicle located", time.get().plusSeconds(60)));
+        var gate = new SimulatedGateDevice("g-out", "OUT", clock, core); var sensor = new SimulatedExitSensor("s-out", "OUT", clock, core);
+        try (var ignored = new ExitDevices(gate, sensor)) {
+            core.bindExitGate("OUT", gate, sensor); gate.start(); sensor.start(); core.requestExit(entry.sessionId(), "OUT");
+            core.onDeviceEvent(new DeviceEvent(UUID.randomUUID(), "s-out", DeviceEventType.EXIT_DETECTED, time.get(), entry.sessionId(), null, null, null));
+        }
+        var recovered = EntryParkingService.recover(store, clock); var closed = recovered.findSession(entry.sessionId()).orElseThrow();
+        assertEquals(SessionStatus.CLOSED, closed.status()); assertNull(closed.parkingStartTime()); assertEquals(0, closed.amountDue().signum());
+        assertEquals(0, recovered.statistics(CoreCompletionTest.NOW, time.get().plusNanos(1), Duration.ofMinutes(1)).exitTravelSamples());
+    }
+    @Test void lateFineAfterInitialPaymentRetainsBothReceiptsAndOriginalExitAudit() throws Exception {
+        var core = initializeComplete(); var entry = completeDeparted(core, null); var first = payment(core, entry); core.pay(first);
+        time.set(time.get().plusSeconds(901)); core.checkTimeouts(); var incident = core.getIncidents().getFirst();
+        core.resolveIncident(new IncidentResolutionRequest(UUID.randomUUID(), incident.incident().id(), incident.version(), CoreRecord.Action.CONFIRM_FINE,
+                "SECURITY", "Vehicle still present", null)); core.pay(payment(core, entry));
+        var recovered = EntryParkingService.recover(store, clock); assertEquals(2, recovered.getPayments(entry.sessionId()).size());
+        assertEquals(0, recovered.findSession(entry.sessionId()).orElseThrow().amountDue().signum());
+    }
+
+    @Test void failedRestoreRollsBackAllInsertedTablesAndCanBeRetried(@TempDir Path temp) throws Exception {
+        var core = initializeMembers("standard"); memberDeparted(core, "SUB-DEMO", "H2", Duration.ofHours(2));
+        Path file = temp.resolve("backup.json"); CoreBackup.exportTo(store, file, clock);
+        var target = destination();
+        var failing = new JdbcCoreStore(() -> failInsertIn(connection(), target.prefix(), "members"), target.prefix());
+        assertThrows(PersistenceException.class, () -> CoreBackup.restoreInto(failing, file, clock));
+        assertTrue(target.store().load().isEmpty());
+        assertEquals(1, CoreBackup.restoreInto(target.store(), file, clock).dashboard().activeSessions().size());
     }
 }

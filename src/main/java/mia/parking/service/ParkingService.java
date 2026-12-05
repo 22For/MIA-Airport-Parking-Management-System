@@ -15,6 +15,8 @@ import mia.parking.gui.*;
 import mia.parking.service.*;
 
 public interface ParkingService {
+ /** Durable active/resolved incidents; legacy GUI previews have no incidents. */
+ default List<AlertView> getAlerts() { return List.of(); }
  /** Configured Gate IDs for device binding; legacy services without a catalog return an empty list. */
  default List<String> getGateIds() { return List.of(); }
  /** Empty for legacy services without pricing; configured Core returns its immutable catalog. */
@@ -35,6 +37,12 @@ public interface ParkingService {
  Optional<SessionView> findSession(UUID sessionId);
  DashboardView dashboard();
  PaymentResult pay(PaymentRequest request);
+ /** Check settlement/deadline and command the explicitly bound exit gate. Does not close the visit. */
+ default void requestExit(UUID sessionId, String gateId) {
+     throw new ParkingException(ErrorCode.INVALID_STATE, "Exit authorization is unavailable in this implementation");
+ }
+ /** Immutable payment attempts, including declines; old fixtures have no payment history. */
+ default List<Payment> getPayments(UUID sessionId) { return List.of(); }
  /** Disable prevents new assignment; never evicts an existing session. */
  void setSpaceOperation(String spaceId, OperationalStatus operation);
  Subscription subscribe(ParkingViewListener listener);

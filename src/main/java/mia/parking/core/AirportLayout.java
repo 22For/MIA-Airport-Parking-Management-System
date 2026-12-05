@@ -34,6 +34,8 @@ public final class AirportLayout {
     private final List<mia.parking.dto.ZoneView> zoneViews;
     private final List<Bay> bays;
     private final Config config;
+    private final OperationsRules operations;
+    private final boolean extended;
 
     public static AirportLayout load(Path path) throws IOException {
         return fromJson(Files.readString(path));
@@ -41,18 +43,26 @@ public final class AirportLayout {
 
     /** Rebuild the validated catalog from the deployment snapshot, without the original file. */
     public static AirportLayout fromJson(String json) throws IOException {
-        ObjectMapper mapper = new ObjectMapper()
+        ObjectMapper mapper = new ObjectMapper().registerModule(new com.fasterxml.jackson.datatype.jsr310.JavaTimeModule())
             .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES,
                     DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES,
                     DeserializationFeature.FAIL_ON_NULL_CREATOR_PROPERTIES,
                     DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT);
-        return new AirportLayout(mapper.readValue(json, Config.class));
+        JsonNode tree = mapper.readTree(json);
+        if (!(tree instanceof com.fasterxml.jackson.databind.node.ObjectNode root))
+            throw new IllegalArgumentException("Airport JSON must be an object");
+        boolean extended = root.has("operations");
+        JsonNode rules = root.remove("operations");
+        if (extended && rules.isNull()) throw new IllegalArgumentException("operations cannot be null");
+        return new AirportLayout(mapper.treeToValue(root, Config.class),
+                extended ? mapper.treeToValue(rules, OperationsRules.class) : OperationsRules.legacy(), extended);
     }
 
-    private AirportLayout(Config config) {
+    private AirportLayout(Config config, OperationsRules operations, boolean extended) {
         this.config = Objects.requireNonNull(config);
+        this.operations = Objects.requireNonNull(operations); this.extended = extended;
         Set<String> hallIds = ids(config.halls(), "hall");
         Set<String> gateIds = ids(config.gates(), "gate");
         halls = config.halls().stream().map(Hall::new).toList();
@@ -79,6 +89,7 @@ public final class AirportLayout {
             }
         }
         bays = List.copyOf(generated);
+        operations.validate(this);
     }
 
     private static Set<String> ids(List<String> values, String kind) {
@@ -102,8 +113,15 @@ public final class AirportLayout {
     public List<String> gates() { return config.gates(); }
     public List<mia.parking.dto.ZoneView> zones() { return zoneViews; }
     public List<Bay> bays() { return bays; }
+    public OperationsRules operations() { return operations; }
     public String toJson() {
-        try { return new ObjectMapper().writeValueAsString(config); }
+        try {
+            var mapper = new ObjectMapper().registerModule(new com.fasterxml.jackson.datatype.jsr310.JavaTimeModule())
+                    .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS, SerializationFeature.WRITE_DURATIONS_AS_TIMESTAMPS);
+            var tree = mapper.valueToTree(config);
+            if (extended) ((com.fasterxml.jackson.databind.node.ObjectNode) tree).set("operations", mapper.valueToTree(operations));
+            return mapper.writeValueAsString(tree);
+        }
         catch (com.fasterxml.jackson.core.JsonProcessingException ex) { throw new IllegalStateException(ex); }
     }
 }
