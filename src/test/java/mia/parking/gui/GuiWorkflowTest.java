@@ -1,0 +1,189 @@
+/* Team member 1 (Core): Yanli Zhang (2026248006)
+ * Team member 2 (Devices): Zhuoyan Zhu (2026248025)
+ * Team member 3 (GUI): Meizhu Pan (2026248067)
+ */
+package mia.parking.gui;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import static mia.parking.gui.GuiTestSupport.*;
+import java.awt.GraphicsEnvironment;
+import java.nio.file.Path;
+import java.time.*;
+import java.util.*;
+import java.util.concurrent.atomic.AtomicReference;
+import javax.swing.*;
+import mia.parking.core.*;
+import mia.parking.core.membership.MemberDirectory;
+import mia.parking.core.pricing.PricingConfig;
+import mia.parking.domain.*;
+import mia.parking.dto.*;
+import mia.parking.simulation.*;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.io.TempDir;
+
+class GuiWorkflowTest {
+    @TempDir Path dir;
+    @BeforeEach void display() { assumeFalse(GraphicsEnvironment.isHeadless(), "Swing window tests need a display"); }
+
+    @Test void buttonsDriveStartParkingCardPaymentPhysicalExitAndStopDraining() throws Exception {
+        var source = new TestClock();
+        Path scenario = scenario(dir, flow(0, 5, 10, 10) + "," + flow(200, 5, 10, 10), "");
+        try (var app = DashboardApplication.open(new DashboardApplication.Files(AIRPORT, PRICE, scenario),
+                clock(source), null, dir.resolve("backups"))) {
+            var frame = frame(app);
+            try {
+                start(frame);
+                await(() -> !app.core.dashboard().activeSessions().isEmpty());
+                var visit = onlyVisit(app);
+                advance(app, source, 5);
+                await(() -> app.core.findSession(visit.sessionId()).orElseThrow().status() == SessionStatus.PARKED);
+                click(frame, "trafficStopButton");
+                assertEquals(TrafficSimulationRuntime.State.DRAINING, app.traffic.status().state());
+                var history = history(frame);
+                selectVisit(history, visit.plateNumber());
+                advance(app, source, 10);
+                await(() -> app.core.findSession(visit.sessionId()).orElseThrow().status() == SessionStatus.AWAITING_EXIT);
+                await(() -> rowStatus(history, visit.plateNumber()).equals("AWAITING_EXIT"));
+                selectVisit(history, visit.plateNumber());
+                await(() -> enabled(history, "payButton"));
+                click(history, "payButton");
+                await(() -> app.core.findSession(visit.sessionId()).orElseThrow().amountDue().signum() == 0);
+                assertEquals(SessionStatus.AWAITING_EXIT, app.core.findSession(visit.sessionId()).orElseThrow().status());
+                assertEquals(1, app.core.getPayments(visit.sessionId()).size());
+                await(() -> enabled(history, "exitButton"));
+                click(history, "exitButton");
+                await(() -> text(history, "message").contains("Exit authorized"));
+                assertEquals(SessionStatus.AWAITING_EXIT, app.core.findSession(visit.sessionId()).orElseThrow().status());
+                advance(app, source, 10);
+                await(() -> app.core.findSession(visit.sessionId()).orElseThrow().status() == SessionStatus.CLOSED);
+                await(() -> app.traffic.status().state() == TrafficSimulationRuntime.State.IDLE);
+                await(() -> rowStatus(history, visit.plateNumber()).equals("CLOSED"));
+                assertEquals(1, app.core.getVisitHistory(Instant.MIN, app.clock.instant().plusSeconds(1)).size());
+                assertEquals(1, app.core.getPayments(visit.sessionId()).size(), "Automatic exit must not pay twice");
+                assertNotNull(app.core.findSession(visit.sessionId()).orElseThrow().exitTime());
+                await(() -> enabled(frame, "trafficStartButton"));
+                capture(frame, "gui-history.png");
+                start(frame);
+                await(() -> app.core.getVisitHistory(Instant.MIN, app.clock.instant().plusSeconds(1)).size() == 2);
+            } finally { close(frame); }
+            await(() -> app.traffic.status().state() == TrafficSimulationRuntime.State.CLOSED);
+            assertTrue(app.core.getDevices().stream().allMatch(d -> d.operationalStatus() == DeviceView.Status.OFFLINE));
+        }
+    }
+
+    @Test void entryFormUsesConfiguredHallAndSubmitsSelectedTariff() throws Exception {
+        try (var app = DashboardApplication.open(new DashboardApplication.Files(AIRPORT, PRICE,
+                scenario(dir, flow(300, 5, 10, 10), "")), clock(new TestClock()), null, dir.resolve("backups"))) {
+            var frame = frame(app);
+            try {
+                edt(() -> {
+                    var halls = (JComboBox<?>) field(frame, "hallChoice");
+                    assertEquals(new Hall("H1"), halls.getItemAt(1));
+                    halls.setSelectedItem(new Hall("H2"));
+                    ((JTextField) field(frame, "vehicleField")).setText("GUI-MANUAL");
+                    ((JComboBox<?>) field(frame, "tariffChoice")).setSelectedItem("H1");
+                    return null;
+                });
+                click(frame, "entrySaveButton");
+                await(() -> enabled(frame, "entrySaveButton"));
+                assertEquals(1, app.core.dashboard().activeSessions().size(), text(frame, "operationStatus"));
+                var details = app.core.getVisitHistory(Instant.MIN, app.clock.instant().plusSeconds(1)).getFirst();
+                assertEquals(new Hall("H2"), details.session().hall());
+                assertEquals("H1", details.session().selectedTariffOptionId());
+                assertNull(details.originalRequest().flightNumber());
+                assertNull(details.originalRequest().airline());
+            } finally { close(frame); }
+        }
+    }
+
+    @Test void deviceFaultAndRepairRemainVisibleAsStoredAlerts() throws Exception {
+        var source = new TestClock();
+        Path scenario = scenario(dir, flow(0, 10, 20, 10),
+                "{\"spaceId\":\"MID-001\",\"device\":\"SENSOR\",\"atSeconds\":2,\"repairAfterSeconds\":5}");
+        try (var app = DashboardApplication.open(new DashboardApplication.Files(AIRPORT, PRICE, scenario),
+                clock(source), null, dir.resolve("backups"))) {
+            var frame = frame(app);
+            try {
+                start(frame); await(() -> !app.core.dashboard().activeSessions().isEmpty());
+                advance(app, source, 2);
+                await(() -> app.core.getAlerts().stream().anyMatch(a -> a.type() == AlertView.Type.DEVICE_FAULT && a.active()));
+                var alerts = (StoredAlertsPanel) field(frame, "storedAlerts");
+                await(() -> edt(() -> { alerts.refreshData(); return ((javax.swing.table.DefaultTableModel) field(alerts, "model")).getRowCount() > 0; }));
+                advance(app, source, 5);
+                await(() -> app.core.getAlerts().stream().anyMatch(a -> a.type() == AlertView.Type.DEVICE_FAULT && !a.active()));
+                assertTrue(app.core.getDevices().stream().filter(d -> d.locationId().equals("MID-001"))
+                        .allMatch(d -> d.operationalStatus() == DeviceView.Status.ONLINE));
+            } finally { close(frame); }
+        }
+    }
+
+    @Test void idleMonitorFailureAppearsWithoutAnotherUserAction() throws Exception {
+        var source = new TestClock(); var clock = clock(source);
+        var core = new EntryParkingService(AirportLayout.load(AIRPORT), clock, PricingConfig.load(PRICE),
+                Duration.ofMinutes(10), Duration.ofMinutes(15), Optional.empty());
+        var failure = new AtomicReference<Optional<RuntimeException>>(Optional.empty());
+        try (var runtime = new TrafficSimulationRuntime(core, clock, scenario(dir, flow(300, 5, 10, 10), ""), failure::get, ignored -> {})) {
+            var frame = edt(() -> new DashboardFrame(core, clock, runtime, null));
+            try {
+                start(frame);
+                await(() -> !core.getDevices().isEmpty());
+                click(frame, "trafficStopButton");
+                await(() -> runtime.status().state() == TrafficSimulationRuntime.State.IDLE);
+                failure.set(Optional.of(new IllegalStateException("test storage unavailable")));
+                await(() -> text(frame, "trafficRuntimeStateLabel").equals("FAILED"));
+                assertTrue(text(frame, "trafficRuntimeFailureLabel").contains("test storage unavailable"));
+                assertFalse(enabled(frame, "trafficStartButton"));
+                assertTrue(core.getDevices().stream().allMatch(d -> d.operationalStatus() == DeviceView.Status.OFFLINE));
+            } finally { close(frame); }
+        }
+    }
+
+    @Test void memberInvoicePageShowsDeclineAndRetriesSettlement() throws Exception {
+        var source = new TestClock(); var clock = clock(source);
+        var core = new EntryParkingService(AirportLayout.load(AIRPORT), clock, PricingConfig.load(PRICE),
+                Duration.ofMinutes(10), Duration.ofMinutes(15),
+                Optional.of(MemberDirectory.load(Path.of("files/config/members-demo.json"), clock)));
+        core.setMemberSettlementSimulator(invoice -> false);
+        var entry = core.enter(new EntryRequest(UUID.randomUUID(), new Vehicle("GUI-MEMBER", "US"), null,
+                new Hall("H1"), null, null, "SUB-DEMO", false, false));
+        var sensor = new SimulatedSpaceSensor("invoice-sensor", entry.spaceId(), clock, core);
+        sensor.subscribe(core::onDeviceEvent); sensor.start();
+        sensor.simulatePresence(entry.sessionId(), true);
+        source.advance(20); sensor.simulatePresence(entry.sessionId(), false);
+        assertFalse(core.getInvoices("SUB-DEMO").getFirst().paid());
+        var frame = edt(() -> new DashboardFrame(core, clock));
+        try {
+            var history = history(frame);
+            await(() -> edt(() -> {
+                history.refreshData();
+                JTable invoices = (JTable) field(history, "invoicesTable");
+                if (invoices.getRowCount() == 0) return false;
+                assertEquals("UNPAID", invoices.getValueAt(0, 4));
+                invoices.setRowSelectionInterval(0, 0); return true;
+            }));
+            core.setMemberSettlementSimulator(invoice -> true);
+            click(history, "settleButton");
+            await(() -> core.getInvoices("SUB-DEMO").getFirst().paid());
+            await(() -> edt(() -> "PAID".equals(((JTable) field(history, "invoicesTable")).getValueAt(0, 4))));
+        } finally { close(frame); sensor.stop(); }
+    }
+
+    private static void capture(DashboardFrame frame, String name) throws Exception {
+        if (!Boolean.getBoolean("mia.gui.capture")) return;
+        edt(() -> {
+            frame.setSize(1440, 1000); frame.addNotify(); frame.validate();
+            ((java.awt.CardLayout) field(frame, "pageLayout")).show((JPanel) field(frame, "pageDeck"), "Vehicles & Sessions");
+            ((JTabbedPane) field(frame, "vehiclesTabs")).setSelectedIndex(1);
+            frame.validate();
+            var image = new java.awt.image.BufferedImage(1440, 1000, java.awt.image.BufferedImage.TYPE_INT_RGB);
+            var graphics = image.createGraphics(); frame.getRootPane().printAll(graphics); graphics.dispose();
+            javax.imageio.ImageIO.write(image, "png", Path.of("target", name).toFile());
+            ((JTabbedPane) field(frame, "vehiclesTabs")).setSelectedIndex(2);
+            frame.validate();
+            graphics = image.createGraphics(); frame.getRootPane().printAll(graphics); graphics.dispose();
+            javax.imageio.ImageIO.write(image, "png", Path.of("target", "gui-entry.png").toFile());
+            return null;
+        });
+    }
+}

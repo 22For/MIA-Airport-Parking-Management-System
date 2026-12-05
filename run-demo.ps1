@@ -1,3 +1,9 @@
+param(
+    [string]$AirportJson = 'files/config/airport-operations.json',
+    [string]$PricingJson = 'files/config/pricing-operations.json',
+    [string]$TrafficJson = 'files/config/traffic-scenario.json'
+)
+
 $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 try {
@@ -17,25 +23,12 @@ try {
     $env:JAVA_HOME = $jdkHome
     $env:PATH = "$(Join-Path $jdkHome 'bin');$env:PATH"
 
-    & mvn -q -DskipTests compile
+    & mvn -q -DskipTests compile dependency:build-classpath '-Dmdep.outputFile=target/runtime-classpath.txt' '-Dmdep.includeScope=runtime'
     if ($LASTEXITCODE -ne 0) { throw 'Maven compilation failed.' }
 
-    # Locate Maven's local repository and add Jackson, which AirportLayout uses.
-    $mavenCommand = Get-Command mvn -ErrorAction Stop
-    $mavenHome = Split-Path (Split-Path $mavenCommand.Source -Parent) -Parent
-    $repositoryCandidates = @(
-        (Join-Path $mavenHome 'repository'),
-        (Join-Path $env:USERPROFILE '.m2\repository')
-    )
-    $jacksonVersion = '2.18.6'
-    $jacksonJars = @()
-    foreach ($artifact in @('jackson-databind', 'jackson-core', 'jackson-annotations')) {
-        $relativeJar = "com\fasterxml\jackson\core\$artifact\$jacksonVersion\$artifact-$jacksonVersion.jar"
-        $jar = $repositoryCandidates | ForEach-Object { Join-Path $_ $relativeJar } | Where-Object { Test-Path $_ } | Select-Object -First 1
-        if (-not $jar) { throw "Missing dependency $artifact $jacksonVersion. Run 'mvn compile' with network access, then retry." }
-        $jacksonJars += $jar
-    }
-
-    $runtimeClasspath = (@((Join-Path $PSScriptRoot 'target\classes')) + $jacksonJars) -join ';'
-    & java -cp $runtimeClasspath mia.parking.gui.ParkingDashboardApp
+    # Maven supplies all runtime libraries, including Java-time JSON support and the MySQL driver.
+    $dependencies = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'target\runtime-classpath.txt') -Raw).Trim()
+    $runtimeClasspath = (Join-Path $PSScriptRoot 'target\classes') + ';' + $dependencies
+    & java -cp $runtimeClasspath mia.parking.gui.ParkingDashboardApp $AirportJson $PricingJson $TrafficJson
+    if ($LASTEXITCODE -ne 0) { throw 'The GUI process failed.' }
 } finally { Pop-Location }

@@ -11,8 +11,9 @@ import java.util.concurrent.*;
 
 /** Composition owns this resource. A storage failure stops the monitor and requires Core recovery. */
 public final class CoreMonitor implements AutoCloseable {
+    private volatile Thread workerThread;
     private final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor(r -> {
-        Thread t = new Thread(r, "mia-core-monitor"); t.setDaemon(true); return t;
+        Thread t = new Thread(r, "mia-core-monitor"); t.setDaemon(true); workerThread = t; return t;
     });
     private volatile RuntimeException failure;
     public CoreMonitor(EntryParkingService core, Duration interval) {
@@ -27,6 +28,16 @@ public final class CoreMonitor implements AutoCloseable {
     public Optional<RuntimeException> failure() { return Optional.ofNullable(failure); }
     @Override public void close() {
         worker.shutdown();
-        // Do not interrupt an in-flight database COMMIT. The daemon exits after that check completes.
+        // Composition closes this resource off the UI thread. A commit must finish before exit.
+        if (Thread.currentThread() == workerThread) return;
+        boolean interrupted = false;
+        try {
+            while (!worker.isTerminated()) {
+                try { worker.awaitTermination(1, TimeUnit.SECONDS); }
+                catch (InterruptedException ex) { interrupted = true; }
+            }
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
+        }
     }
 }
