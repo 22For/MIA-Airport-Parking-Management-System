@@ -2,32 +2,22 @@
  * Team member 2 (Devices): Zhuoyan Zhu (2026248025)
  * Team member 3 (GUI): Meizhu Pan (2026248067)
  */
-package mia.parking.demo;
+package mia.parking.simulation;
 
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Comparator;
-import java.util.PriorityQueue;
 import java.util.concurrent.TimeUnit;
 
-/** Orders simultaneous actions by insertion and optionally paces them against monotonic real time. */
+/** Advances the standalone demonstration clock and optionally paces its playback. */
 final class TrafficTimeline {
-    private record Action(Instant at, long order, Runnable task) {}
-
     private final OperationsDemoClock clock;
     private final double speed;
-    private final PriorityQueue<Action> actions = new PriorityQueue<>(
-            Comparator.comparing(Action::at).thenComparingLong(Action::order));
-    private long nextOrder;
+    private final TrafficSchedule schedule;
 
-    TrafficTimeline(OperationsDemoClock clock, double speed) {
+    TrafficTimeline(OperationsDemoClock clock, double speed, TrafficSchedule schedule) {
         this.clock = clock;
         this.speed = speed;
-    }
-
-    void at(Instant time, Runnable task) {
-        if (time.isBefore(clock.instant())) throw new IllegalArgumentException("Cannot schedule an action in the past");
-        actions.add(new Action(time, nextOrder++, task));
+        this.schedule = schedule;
     }
 
     void play(Runnable beforeAction, Duration selfTestInterval, Runnable selfTest) throws InterruptedException {
@@ -35,19 +25,18 @@ final class TrafficTimeline {
         long realStart = System.nanoTime();
         try {
             Instant nextSelfTest = selfTestInterval.isZero() ? null : simulatedStart.plus(selfTestInterval);
-            while (!actions.isEmpty()) {
+            for (Instant next = schedule.nextTime(); next != null; next = schedule.nextTime()) {
                 checkInterrupted();
                 Instant at;
                 Runnable task;
                 // A self-test at the same instant samples device health before that instant's scenario events.
-                if (nextSelfTest != null && !nextSelfTest.isAfter(actions.element().at())) {
+                if (nextSelfTest != null && !nextSelfTest.isAfter(next)) {
                     at = nextSelfTest;
                     task = selfTest;
                     nextSelfTest = nextSelfTest.plus(selfTestInterval);
                 } else {
-                    Action action = actions.remove();
-                    at = action.at();
-                    task = action.task();
+                    at = next;
+                    task = schedule.take();
                 }
                 if (speed > 0) waitUntil(realStart, Duration.between(simulatedStart, at));
                 checkInterrupted();
@@ -58,7 +47,7 @@ final class TrafficTimeline {
             }
             checkInterrupted();
         } finally {
-            actions.clear();
+            schedule.clear();
         }
     }
 

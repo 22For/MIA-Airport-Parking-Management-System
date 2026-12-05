@@ -2,7 +2,7 @@
  * Team member 2 (Devices): Zhuoyan Zhu (2026248025)
  * Team member 3 (GUI): Meizhu Pan (2026248067)
  */
-package mia.parking.demo;
+package mia.parking.simulation;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -37,7 +37,7 @@ class TrafficSimulationDemoTest {
         var layout = AirportLayout.load(OPERATIONS);
         var scenario = TrafficScenario.load(Path.of("files/config/traffic-scenario.json"));
         var log = new ArrayList<String>();
-        var core = TrafficSimulationDemo.run(layout, PricingConfig.load(Path.of("files/config/pricing-operations.json")),
+        var core = TrafficPlayback.run(layout, PricingConfig.load(Path.of("files/config/pricing-operations.json")),
                 scenario, log::add);
         var visits = visits(core);
         assertEquals(8, visits.size());
@@ -89,7 +89,7 @@ class TrafficSimulationDemoTest {
         var log = new ArrayList<String>();
         var scenario = new TrafficScenario(0, "EAST", "WEST", List.of(flow(7, 0), flow(1, 45)), List.of(), 0, 0);
         var layout = AirportLayout.load(SIX_BAY);
-        var core = TrafficSimulationDemo.run(layout, PricingConfig.load(STANDARD), scenario, log::add);
+        var core = TrafficPlayback.run(layout, PricingConfig.load(STANDARD), scenario, log::add);
         var visits = visits(core);
         assertEquals(7, visits.size());
         assertTrue(visits.stream().allMatch(v -> "EAST".equals(v.entranceGateId()) && "WEST".equals(v.exitGateId())));
@@ -103,7 +103,7 @@ class TrafficSimulationDemoTest {
     @Test void excessArrivalsWaitInOrderUntilAnActiveJourneyEnds() throws Exception {
         var log = new ArrayList<String>();
         var scenario = new TrafficScenario(0, "WEST", "EAST", List.of(flow(2, 0), flow(1, 1)), List.of(), 1, 0);
-        var core = TrafficSimulationDemo.run(AirportLayout.load(SIX_BAY), PricingConfig.load(STANDARD), scenario, log::add);
+        var core = TrafficPlayback.run(AirportLayout.load(SIX_BAY), PricingConfig.load(STANDARD), scenario, log::add);
         var visits = visits(core);
         assertEquals(3, visits.size());
         assertTrue(visits.stream().allMatch(v -> v.session().status() == SessionStatus.CLOSED));
@@ -118,7 +118,7 @@ class TrafficSimulationDemoTest {
         var log = new ArrayList<String>();
         var fault = new TrafficScenario.BayFault("A-G01-001", TrafficScenario.BayDevice.CAMERA, 1, 19);
         var scenario = new TrafficScenario(0, "WEST", "EAST", List.of(flow(1, 0), flow(1, 1)), List.of(fault), 1, 0);
-        var core = TrafficSimulationDemo.run(AirportLayout.load(SIX_BAY), PricingConfig.load(STANDARD), scenario, log::add);
+        var core = TrafficPlayback.run(AirportLayout.load(SIX_BAY), PricingConfig.load(STANDARD), scenario, log::add);
         var visits = visits(core);
         var missed = byPlate(visits, "FLOW-1-1").session();
         var later = byPlate(visits, "FLOW-2-1").session();
@@ -133,7 +133,7 @@ class TrafficSimulationDemoTest {
     @Test void aBlockedExitReleasesTheTrafficSlotWhileCoreKeepsTheUnclosedVisit() throws Exception {
         var slowExit = new TrafficScenario.Flow(1, 0, 0, "H1", VehicleKind.CAR, 5, 30, 930, null, null, 0);
         var scenario = new TrafficScenario(0, "WEST", "EAST", List.of(slowExit, flow(1, 1)), List.of(), 1, 0);
-        var core = TrafficSimulationDemo.run(AirportLayout.load(SIX_BAY), PricingConfig.load(STANDARD),
+        var core = TrafficPlayback.run(AirportLayout.load(SIX_BAY), PricingConfig.load(STANDARD),
                 scenario, ignored -> {});
         var visits = visits(core);
         var late = byPlate(visits, "FLOW-1-1").session();
@@ -152,7 +152,7 @@ class TrafficSimulationDemoTest {
         var fault = new TrafficScenario.BayFault("A-G01-001", TrafficScenario.BayDevice.SENSOR, 11, 16);
         var scenario = new TrafficScenario(0, "WEST", "EAST", List.of(flow(1, 0)), List.of(fault), 0, 10);
         List<List<DeviceView>> ticks = new ArrayList<>();
-        TrafficSimulationDemo.run(layout, core, clock, scenario, line -> {
+        TrafficPlayback.run(core, clock, scenario, line -> {
             if (line.contains("Periodic self-test")) ticks.add(core.getDevices());
         });
 
@@ -181,7 +181,7 @@ class TrafficSimulationDemoTest {
         var outcome = new AtomicReference<Exception>();
         Thread worker = Thread.ofPlatform().daemon().start(() -> {
             try {
-                TrafficSimulationDemo.run(layout, core, clock, scenario, line -> {
+                TrafficPlayback.run(core, clock, scenario, line -> {
                     if (line.contains("FLOW-1-1 entered")) firstEntered.countDown();
                 });
             } catch (Exception failure) {
@@ -208,11 +208,12 @@ class TrafficSimulationDemoTest {
 
     @Test void pacedPlaybackWaitsAndKeepsTheLogicalTimeAndOrderOfTiedActions() throws Exception {
         var clock = new OperationsDemoClock();
-        var timeline = new TrafficTimeline(clock, 20);
+        var schedule = new TrafficSchedule();
+        var timeline = new TrafficTimeline(clock, 20, schedule);
         Instant tiedTime = clock.instant().plusSeconds(1);
         var order = new ArrayList<Integer>();
-        timeline.at(tiedTime, () -> order.add(1));
-        timeline.at(tiedTime, () -> order.add(2));
+        schedule.at(tiedTime, TrafficSchedule.Type.VEHICLE, () -> order.add(1));
+        schedule.at(tiedTime, TrafficSchedule.Type.VEHICLE, () -> order.add(2));
 
         long startNanos = System.nanoTime();
         timeline.play(() -> assertEquals(tiedTime, clock.instant()), Duration.ZERO, () -> fail("unexpected self-test"));
@@ -222,9 +223,10 @@ class TrafficSimulationDemoTest {
 
     @Test void theTimelineDiscardsPendingActionsIfInterruptedBeforeAnAction() throws Exception {
         var clock = new OperationsDemoClock();
-        var timeline = new TrafficTimeline(clock, 0);
-        timeline.at(clock.instant(), () -> fail("cancelled action ran"));
-        timeline.at(clock.instant().plusSeconds(1), () -> fail("future action ran"));
+        var schedule = new TrafficSchedule();
+        var timeline = new TrafficTimeline(clock, 0, schedule);
+        schedule.at(clock.instant(), TrafficSchedule.Type.VEHICLE, () -> fail("cancelled action ran"));
+        schedule.at(clock.instant().plusSeconds(1), TrafficSchedule.Type.VEHICLE, () -> fail("future action ran"));
         assertThrows(InterruptedException.class,
                 () -> timeline.play(() -> Thread.currentThread().interrupt(), Duration.ZERO, () -> {}));
         timeline.play(() -> fail("pending work survived interruption"), Duration.ZERO, () -> fail("unexpected self-test"));
