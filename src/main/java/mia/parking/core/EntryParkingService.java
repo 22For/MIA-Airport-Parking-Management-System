@@ -35,6 +35,7 @@ public final class EntryParkingService implements ParkingService, MembershipMana
 
     @Override public void reportDeviceStatus(DeviceView device) {
         Objects.requireNonNull(device);
+        List<ParkingViewListener> observers;
         boolean notify = false;
         synchronized (this) {
             ensureUsable();
@@ -47,8 +48,16 @@ public final class EntryParkingService implements ParkingService, MembershipMana
             if (device.operationalStatus() == DeviceView.Status.OFFLINE || device.operationalStatus() == DeviceView.Status.FAULT)
                 entranceBindings.forEach((id, binding) -> { if (binding.gate().deviceId().equals(device.deviceId())) entrancePassages.remove(id); });
             notify = true; // C refreshes live status from the same shared Core snapshot notification.
+            observers = List.copyOf(listeners);
         }
         if (notify) publish();
+        for (ParkingViewListener listener : observers) {
+            try { listener.onDeviceStatusChanged(device); }
+            catch (RuntimeException ex) {
+                System.getLogger(getClass().getName()).log(System.Logger.Level.WARNING,
+                        "Device status listener failed", ex);
+            }
+        }
     }
     private record Accepted(EntryRequest request, EntryResult result) {}
     private final AirportLayout layout;
@@ -303,6 +312,13 @@ public final class EntryParkingService implements ParkingService, MembershipMana
             processBilling();
         }
         publish();
+        for (ParkingViewListener listener : listeners) {
+            try { listener.onDeviceEvent(event); }
+            catch (RuntimeException ex) {
+                System.getLogger(getClass().getName()).log(System.Logger.Level.WARNING,
+                        "Device event listener failed", ex);
+            }
+        }
     }
 
     private void applyBayEvent(DeviceEvent event) {

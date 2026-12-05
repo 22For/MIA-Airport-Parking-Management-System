@@ -70,9 +70,11 @@ public final class AirportLayout {
         zoneViews = config.zones().stream()
                 .map(z -> new mia.parking.dto.ZoneView(z.zoneId(), z.floor())).toList();
         Set<String> zones = new HashSet<>(), groups = new HashSet<>();
-        for (Zone zone : config.zones()) {
+        List<Zone> orderedZones = config.zones().stream().sorted(Comparator.comparing(Zone::zoneId)).toList();
+        for (Zone zone : orderedZones) {
             unique(zones, zone.zoneId(), "zone");
-            for (Group group : zone.groups()) {
+            List<Group> orderedGroups = zone.groups().stream().sorted(Comparator.comparing(Group::groupId)).toList();
+            for (Group group : orderedGroups) {
                 unique(groups, group.groupId(), "group");
                 if (group.numberOfSpaces() <= 0) throw new IllegalArgumentException("Invalid count: " + group.groupId());
                 checkDistances(group.distancesToHalls(), hallIds, group.groupId());
