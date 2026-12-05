@@ -1,6 +1,6 @@
-/* Team member 1 (Core): [NAME]
- * Team member 2 (Devices): [NAME]
- * Team member 3 (GUI): [NAME]
+/* Team member 1 (Core): Yanli Zhang (2026248006)
+ * Team member 2 (Devices): Zhuoyan Zhu (2026248025)
+ * Team member 3 (GUI): Meizhu Pan (2026248067)
  */
 package mia.parking.gui;
 
@@ -153,7 +153,11 @@ public final class ParkingGridPanel extends JPanel {
             metadata.put(space.spaceId(), new ParkingSpace(space.spaceId(), space.hall(), space.zone(), space.floor(),
                     space.chargingAvailable(), space.accessible()));
         }
-        for (SessionView session : snapshot.activeSessions()) sessions.put(session.spaceId(), session);
+        // Awaiting-exit visits remain active after releasing the bay; list order is not ownership.
+        for (SessionView session : snapshot.activeSessions()) {
+            if (session.status() == SessionStatus.ASSIGNED || session.status() == SessionStatus.PARKED)
+                sessions.put(session.spaceId(), session);
+        }
 
         List<SpaceView> ordered = orderedSpaces();
         List<String> zones = ordered.stream().map(SpaceView::zone).distinct().sorted().toList();

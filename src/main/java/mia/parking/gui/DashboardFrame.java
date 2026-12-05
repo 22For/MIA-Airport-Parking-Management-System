@@ -1,6 +1,6 @@
-/* Team member 1 (Core): [NAME]
- * Team member 2 (Devices): [NAME]
- * Team member 3 (GUI): [NAME]
+/* Team member 1 (Core): Yanli Zhang (2026248006)
+ * Team member 2 (Devices): Zhuoyan Zhu (2026248025)
+ * Team member 3 (GUI): Meizhu Pan (2026248067)
  */
 package mia.parking.gui;
 
@@ -1281,9 +1281,11 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
             updateOccupancy(snapshot);
             long reserved = snapshot.spaces().stream().filter(s -> s.occupancy() == OccupancyStatus.RESERVED).count();
             long occupied = snapshot.spaces().stream().filter(s -> s.occupancy() == OccupancyStatus.OCCUPIED).count();
-            long disabled = snapshot.spaces().stream().filter(s -> s.operation() == OperationalStatus.DISABLED).count();
+            // Disabled bays may also be occupied or reserved, so count availability directly.
+            long available = snapshot.spaces().stream().filter(s -> s.occupancy() == OccupancyStatus.FREE
+                    && s.operation() == OperationalStatus.ENABLED).count();
             totalValue.setText(Integer.toString(snapshot.spaces().size())); reservedValue.setText(Long.toString(reserved));
-            occupiedValue.setText(Long.toString(occupied)); availableValue.setText(Long.toString(Math.max(0, snapshot.spaces().size() - reserved - occupied - disabled)));
+            occupiedValue.setText(Long.toString(occupied)); availableValue.setText(Long.toString(available));
             parkingModel.setRowCount(0);
             Map<String, SpaceView> spacesById = new HashMap<>();
             snapshot.spaces().forEach(space -> spacesById.put(space.spaceId(), space));
