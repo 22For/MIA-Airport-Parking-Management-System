@@ -292,6 +292,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         JPanel vehicles = addSubmenu(side, "Vehicles & Sessions");
         addSubNav(vehicles, "Vehicles & Sessions", "Active Vehicles");
         addSubNav(vehicles, "Vehicles & Sessions", "Session History & Billing");
+        addSubNav(vehicles, "Vehicles & Sessions", "Members & Monthly Plans");
         addSubNav(vehicles, "Vehicles & Sessions", "Add Parking");
 
         addNav(side, "Security & Devices", "Security & Devices", "S", true);
@@ -404,7 +405,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         pageLayout.show(pageDeck, card);
         if (page.equals("Dashboard")) dashboardScroll.getVerticalScrollBar().setValue(0);
         if (card.equals("Vehicles & Sessions")) {
-            vehiclesTabs.setSelectedIndex(page.equals("Session History & Billing") ? 1 : page.equals("Add Parking") ? 2 : 0);
+            vehiclesTabs.setSelectedIndex(page.equals("Session History & Billing") ? 1 : page.equals("Add Parking") ? 2 : page.equals("Members & Monthly Plans") ? 3 : 0);
         } else if (card.equals("Security & Devices")) {
             securityTabs.setSelectedIndex(page.equals("Device Management") ? 1 : 0);
             refreshDevices();
@@ -551,8 +552,9 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         vehiclesTabs.addTab("Active Vehicles", buildActiveVehiclesTab());
         vehiclesTabs.addTab("Session History & Billing", buildSessionHistoryTab());
         vehiclesTabs.addTab("Add Parking", buildAddParkingPage());
+        vehiclesTabs.addTab("Members & Monthly Plans", new MemberManagementPanel(service, guiTasks));
         vehiclesTabs.addChangeListener(e -> syncTabNavigation("Vehicles & Sessions", vehiclesTabs,
-                new String[]{"Active Vehicles", "Session History & Billing", "Add Parking"}));
+                new String[]{"Active Vehicles", "Session History & Billing", "Add Parking", "Members & Monthly Plans"}));
         tabsCard.add(vehiclesTabs, BorderLayout.CENTER);
         tabsCard.setPreferredSize(new Dimension(0, 610));
         tabsCard.setMaximumSize(new Dimension(Integer.MAX_VALUE, 720));
