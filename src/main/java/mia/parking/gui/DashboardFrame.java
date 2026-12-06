@@ -441,7 +441,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
             button.setHorizontalAlignment(collapsed ? SwingConstants.CENTER : SwingConstants.LEFT);
         });
         navigationExpanders.values().forEach(button -> button.setVisible(!collapsed));
-        sidebarToggle.setText(collapsed ? "›" : "‹");
+        sidebarToggle.repaint();
         sidebarToggle.setToolTipText(collapsed ? "Expand sidebar" : "Collapse sidebar");
         refreshSidebar();
         sidebarScroll.revalidate();
@@ -873,13 +873,27 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     }
 
     private JButton primaryButton(String text) {
-        JButton button = new JButton(text);
+        JButton button = new JButton(text) {
+            @Override protected void paintComponent(Graphics graphics) {
+                Graphics2D g = (Graphics2D) graphics.create();
+                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                g.setColor(!isEnabled() ? new Color(150, 171, 213)
+                        : getModel().isPressed() ? BLUE.darker()
+                        : getModel().isRollover() ? BLUE.brighter() : BLUE);
+                g.fillRoundRect(0, 0, getWidth(), getHeight(), 10, 10);
+                g.dispose();
+                super.paintComponent(graphics);
+            }
+        };
         button.setBackground(BLUE);
         button.setForeground(Color.WHITE);
         button.setFocusPainted(false);
-        button.setOpaque(true);
-        button.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(BLUE),
-                new EmptyBorder(7, 14, 7, 14)));
+        // Native Windows button painting otherwise replaces the blue fill with white.
+        button.setOpaque(false);
+        button.setContentAreaFilled(false);
+        button.setBorderPainted(false);
+        button.setRolloverEnabled(true);
+        button.setBorder(new EmptyBorder(7, 14, 7, 14));
         return button;
     }
 
@@ -908,11 +922,25 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         brand.setForeground(Color.WHITE);
         brand.setFont(brand.getFont().deriveFont(Font.BOLD, 19f));
         brand.setPreferredSize(new Dimension(155, 30));
-        sidebarToggle = new JButton("‹");
-        sidebarToggle.setForeground(Color.WHITE);
-        sidebarToggle.setBackground(new Color(255, 255, 255, 36));
-        sidebarToggle.setFocusPainted(false);
-        sidebarToggle.setBorder(BorderFactory.createEmptyBorder(4, 10, 4, 10));
+        sidebarToggle = primaryButton("");
+        sidebarToggle.setPreferredSize(new Dimension(32, 30));
+        sidebarToggle.setBorder(new EmptyBorder(6, 8, 6, 8));
+        sidebarToggle.getAccessibleContext().setAccessibleName("Toggle sidebar");
+        sidebarToggle.setIcon(new Icon() {
+            @Override public int getIconWidth() { return 12; }
+            @Override public int getIconHeight() { return 14; }
+            @Override public void paintIcon(Component c, Graphics graphics, int x, int y) {
+                Graphics2D g = (Graphics2D) graphics.create();
+                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                g.setColor(Color.WHITE);
+                g.setStroke(new BasicStroke(2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                int edge = sidebarCollapsed ? x + 3 : x + 9;
+                int tip = sidebarCollapsed ? x + 9 : x + 3;
+                g.drawLine(edge, y + 2, tip, y + 7);
+                g.drawLine(tip, y + 7, edge, y + 12);
+                g.dispose();
+            }
+        });
         sidebarToggle.setToolTipText("Collapse sidebar");
         sidebarToggle.addActionListener(e -> setSidebarCollapsed(!sidebarCollapsed));
         JLabel title = new JLabel("MIA INTERNATIONAL AIRPORT   /   CONTROL CENTER");
