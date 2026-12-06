@@ -9,13 +9,23 @@ import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import mia.parking.contract.Nullable;
 import mia.parking.core.EntryParkingService;
+import mia.parking.domain.ErrorCode;
+import mia.parking.domain.SessionStatus;
+import mia.parking.dto.SessionView;
+import mia.parking.service.ParkingException;
 
 /** Owns one set of simulated devices and executes traffic against the application's clock. */
 public final class TrafficSimulationRuntime implements AutoCloseable {
@@ -25,6 +35,7 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
     public record Status(State state, int remainingVehicleTasks, @Nullable String failureMessage) {}
 
     private record Work(State state, boolean start, boolean stop) {}
+    private record Continuation(UUID sessionId, SessionStatus expected, CompletableFuture<SessionView> result) {}
 
     private static final Duration CLOCK_POLL_INTERVAL = Duration.ofMillis(25);
     private final Object control = new Object();
@@ -33,6 +44,7 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
     private final Duration selfTestInterval;
     private final TrafficRun traffic;
     private final Thread worker;
+    private final Map<UUID, Continuation> continuations = new LinkedHashMap<>();
     private State state = State.IDLE;
     private boolean startPending;
     private boolean stopPending;
@@ -82,9 +94,36 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
         }
     }
 
+    /**
+     * Simulate one step for an existing visit on the traffic worker. Pass the stage shown by the
+     * caller so a stale or repeated click cannot advance the next stage. ASSIGNED observes arrival
+     * (including any missing entrance passage), PARKED observes departure, and AWAITING_EXIT
+     * requests Core authorization and observes the exit. Use the ordinary payment flow before exit.
+     * Expected Core rejections complete the stage exceptionally with a ParkingException.
+     */
+    public CompletionStage<SessionView> continueSession(UUID sessionId, SessionStatus expected) {
+        Objects.requireNonNull(sessionId, "sessionId");
+        Objects.requireNonNull(expected, "expected");
+        synchronized (control) {
+            if (closing || state == State.FAILED || state == State.DRAINING)
+                throw new IllegalStateException("Traffic runtime is unavailable for new work", failure);
+            var pending = continuations.get(sessionId);
+            if (pending != null) {
+                if (pending.expected() != expected)
+                    throw new ParkingException(ErrorCode.INVALID_STATE, "This vehicle already has a pending observation");
+                return pending.result().minimalCompletionStage();
+            }
+            var result = new CompletableFuture<SessionView>();
+            continuations.put(sessionId, new Continuation(sessionId, expected, result));
+            if (state == State.IDLE) state = State.RUNNING;
+            control.notifyAll();
+            return result.minimalCompletionStage();
+        }
+    }
+
     public Status status() {
         synchronized (control) {
-            return new Status(state, remainingVehicleTasks, failure == null ? null : failure.getMessage());
+            return new Status(state, remainingVehicleTasks + continuations.size(), failure == null ? null : failure.getMessage());
         }
     }
 
@@ -126,11 +165,16 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
                 if (cause == null) cause = closeFailure;
                 else if (cause != closeFailure) cause.addSuppressed(closeFailure);
             } finally {
+                List<Continuation> unfinished;
                 synchronized (control) {
                     remainingVehicleTasks = 0;
                     failure = cause;
                     state = closing ? State.CLOSED : State.FAILED;
+                    unfinished = List.copyOf(continuations.values());
+                    continuations.clear();
                 }
+                var reason = cause == null ? new CancellationException("Traffic runtime closed") : cause;
+                unfinished.forEach(continuation -> continuation.result().completeExceptionally(reason));
             }
         }
     }
@@ -151,16 +195,22 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
             if (work.stop()) traffic.stopAdmissions();
 
             Instant nextAction = schedule.nextTime();
+            Continuation continuation;
             synchronized (control) {
                 remainingVehicleTasks = schedule.vehicleTasks();
                 if (closing || state != work.state()) continue;
-                boolean finished = state == State.RUNNING && nextAction == null;
-                boolean drained = state == State.DRAINING && remainingVehicleTasks == 0;
+                continuation = continuations.values().stream().findFirst().orElse(null);
+                boolean finished = state == State.RUNNING && nextAction == null && continuation == null;
+                boolean drained = state == State.DRAINING && remainingVehicleTasks == 0 && continuation == null;
                 if (finished || drained) {
                     state = State.IDLE;
                     nextSelfTest = null;
                     continue;
                 }
+            }
+            if (continuation != null) {
+                runContinuation(continuation);
+                continue;
             }
             // A tie samples current device health before processing scenario actions at that instant.
             boolean selfTestFirst = nextSelfTest != null && (nextAction == null || !nextSelfTest.isAfter(nextAction));
@@ -183,6 +233,21 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
             } else {
                 schedule.take().run();
             }
+        }
+    }
+
+    private void runContinuation(Continuation continuation) {
+        try {
+            var session = traffic.continueSession(continuation.sessionId(), continuation.expected());
+            synchronized (control) {
+                continuations.remove(continuation.sessionId());
+            }
+            continuation.result().complete(session);
+        } catch (ParkingException rejection) {
+            synchronized (control) {
+                continuations.remove(continuation.sessionId());
+            }
+            continuation.result().completeExceptionally(rejection);
         }
     }
 

@@ -102,10 +102,26 @@ var traffic = new TrafficSimulationRuntime(core, clock,
 Call `start()` to request a background run. `stop()` drops arrivals, including cars waiting
 for a slot, and lets admitted vehicles finish their scheduled tasks. It also cancels future
 scenario fault injections. Repairs already scheduled can finish while the runtime is idle.
-Use `status()` for the run state, remaining admitted-vehicle tasks, and any failure message.
+Use `status()` for the run state, remaining vehicle tasks, and any failure message.
 The runtime keeps checking the Core monitor while idle and takes the devices offline if it fails.
 An unresolved parking session stays in Core for the operator. Keep the runtime for the
 application's lifetime so successive runs reuse the same registered devices and bindings.
+
+For a manually assigned or recovered vehicle, call
+`traffic.continueSession(session.sessionId(), session.status())` with the selected Core session.
+Each call performs one step on the traffic worker using the existing devices and clock.
+
+| Current status | Simulated action |
+| --- | --- |
+| `ASSIGNED` | Cross the configured entrance if passage has not been recorded, then observe arrival at the assigned bay. |
+| `PARKED` | Observe departure from the assigned bay so Core can calculate the bill. |
+| `AWAITING_EXIT` | Request authorization at the configured exit and report actual passage after Core opens the gate. |
+
+Use the existing billing controls to settle the balance before continuing an exit. The
+returned `CompletionStage<SessionView>` carries the updated visit or a rejection from Core.
+From Swing, disable the action while it is pending and dispatch the result back to the EDT
+before refreshing the view. An observation queued before Stop is drained. Closing cancels
+pending observations, and operators can continue the persisted visit after a restart.
 
 When the window closes, call `traffic.close()` off the Swing event-dispatch thread and
 close the persistent runtime afterward. Closure stops pending work, waits for the driver
