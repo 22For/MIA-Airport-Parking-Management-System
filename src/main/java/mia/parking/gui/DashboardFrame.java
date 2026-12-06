@@ -484,7 +484,14 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     }
 
     private JScrollPane buildPageScroll(String title, String description) {
-        JPanel content = new JPanel();
+        JPanel content = new JPanel() {
+            @Override protected void addImpl(Component component, Object constraints, int index) {
+                // BoxLayout shares one horizontal alignment axis across every row.
+                // Mixing LEFT metrics with CENTER cards shifts the metrics to the right.
+                if (component instanceof JComponent child) child.setAlignmentX(Component.LEFT_ALIGNMENT);
+                super.addImpl(component, constraints, index);
+            }
+        };
         content.setBackground(CANVAS);
         content.setBorder(new EmptyBorder(18, 18, 24, 18));
         content.setLayout(new BoxLayout(content, BoxLayout.Y_AXIS));
