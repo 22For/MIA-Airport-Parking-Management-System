@@ -26,6 +26,48 @@ class GuiWorkflowTest {
     @TempDir Path dir;
     @BeforeEach void display() { assumeFalse(GraphicsEnvironment.isHeadless(), "Swing window tests need a display"); }
 
+    @Test void manualVisitContinuesThroughGuiAndUsesExistingBillingForPayment() throws Exception {
+        var source = new TestClock();
+        try (var app = DashboardApplication.open(new DashboardApplication.Files(AIRPORT, PRICE,
+                scenario(dir, flow(300, 5, 10, 10), "")), clock(source), null, dir.resolve("backups"))) {
+            var frame = frame(app);
+            try {
+                edt(() -> {
+                    ((JTextField)field(frame,"vehicleField")).setText("CONTINUE-GUI");
+                    ((JComboBox<?>)field(frame,"hallChoice")).setSelectedItem(new Hall("H1"));
+                    ((JComboBox<?>)field(frame,"tariffChoice")).setSelectedItem("H1");
+                    return null;
+                });
+                click(frame,"entrySaveButton"); await(() -> !app.core.dashboard().activeSessions().isEmpty());
+                var id = onlyVisit(app).sessionId();
+                await(() -> edt(() -> {
+                    JTable table = (JTable)field(frame,"activeVehicleTable");
+                    if(table.getRowCount()==0) return false;
+                    table.setRowSelectionInterval(0,0); return true;
+                }));
+                var panel = (ContinueVisitPanel)field(frame,"continueVisitPanel");
+                click(panel,"arrive");
+                await(() -> app.core.findSession(id).orElseThrow().status()==SessionStatus.PARKED);
+                await(() -> enabled(panel,"leave"));
+                source.advance(60); click(panel,"leave");
+                await(() -> app.core.findSession(id).orElseThrow().status()==SessionStatus.AWAITING_EXIT);
+                await(() -> enabled(panel,"exit")); click(panel,"exit");
+                await(() -> text(panel,"message").contains("PAYMENT_REQUIRED"));
+                assertTrue(app.core.getPayments(id).isEmpty());
+                assertTrue(app.core.exitObservation(id).isEmpty());
+                var history = history(frame); selectVisit(history,"CONTINUE-GUI");
+                await(() -> enabled(history,"payButton")); click(history,"payButton");
+                await(() -> app.core.findSession(id).orElseThrow().amountDue().signum()==0);
+                await(() -> enabled(panel,"exit")); click(panel,"exit");
+                await(() -> app.core.findSession(id).orElseThrow().status()==SessionStatus.CLOSED);
+                await(() -> rowStatus(history,"CONTINUE-GUI").equals("CLOSED"));
+                assertEquals(1,app.core.getPayments(id).size());
+                assertTrue(app.core.exitObservation(id).isPresent());
+                await(() -> !enabled(panel,"exit"));
+            } finally { close(frame); }
+        }
+    }
+
     @Test void buttonsDriveStartParkingCardPaymentPhysicalExitAndStopDraining() throws Exception {
         var source = new TestClock();
         Path scenario = scenario(dir, flow(0, 5, 10, 10) + "," + flow(200, 5, 10, 10), "");

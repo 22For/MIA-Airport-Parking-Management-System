@@ -19,6 +19,21 @@ final class GuiTasks implements AutoCloseable {
     });
     private final AtomicBoolean closed = new AtomicBoolean();
 
+    /** Start off the EDT and deliver completion on it, without blocking either worker. */
+    <T> void submitAsync(Work<CompletionStage<T>> work, Consumer<T> success, Consumer<Exception> failure) {
+        submit(work, stage -> stage.whenComplete((result, error) -> SwingUtilities.invokeLater(() -> {
+            if (closed.get()) return;
+            if (error == null) success.accept(result);
+            else failure.accept(unwrap(error));
+        })), error -> failure.accept(unwrap(error)));
+    }
+
+    private static Exception unwrap(Throwable error) {
+        while ((error instanceof CompletionException || error instanceof ExecutionException) && error.getCause() != null)
+            error = error.getCause();
+        return error instanceof Exception ex ? ex : new RuntimeException(error);
+    }
+
     <T> void submit(Work<T> work, Consumer<T> success, Consumer<Exception> failure) {
         if (closed.get()) return;
         try {

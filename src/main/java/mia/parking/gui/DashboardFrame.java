@@ -143,6 +143,8 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     private final JComboBox<String> gateFilter = new JComboBox<>();
     private final JLabel eventCountLabel = new JLabel("Waiting for device messages");
     private final JLabel selectedSessionLabel = new JLabel("Select a vehicle to view session details.");
+    private List<SessionView> activeVehicleRows = List.of();
+    private ContinueVisitPanel continueVisitPanel;
     private final JPanel trafficZonesPanel = new JPanel();
     private final JPanel trafficGatesPanel = new JPanel();
     private JPanel trafficChart;
@@ -605,6 +607,14 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         selectedSessionLabel.setForeground(INK);
         selectedSessionLabel.setFont(selectedSessionLabel.getFont().deriveFont(12f));
         details.add(selectedSessionLabel, BorderLayout.CENTER);
+        continueVisitPanel = new ContinueVisitPanel(guiTasks,
+                trafficRuntime == null ? null : trafficRuntime::continueSession, () -> {
+                    if (shutdownStarted.get()) return;
+                    refresh();
+                    historyBilling.refreshData();
+                    storedAlerts.refreshData();
+                });
+        details.add(continueVisitPanel, BorderLayout.SOUTH);
 
         panel.add(toolbar, BorderLayout.NORTH);
         panel.add(tableScroll, BorderLayout.CENTER);
@@ -1403,7 +1413,9 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     }
 
     private void refreshActiveVehicles(DashboardView snapshot) {
+        SessionView selected = selectedActiveSession();
         activeVehicleModel.setRowCount(0);
+        activeVehicleRows = List.copyOf(snapshot.activeSessions());
         Map<String, SpaceView> spaces = new HashMap<>();
         snapshot.spaces().forEach(space -> spaces.put(space.spaceId(), space));
         DateTimeFormatter time = DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault());
@@ -1424,10 +1436,26 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         setMetric(vehicleMetricValues, "Reserved / pending", Long.toString(reserved));
         setMetric(vehicleMetricValues, "Awaiting exit", Long.toString(awaitingExit));
         setMetric(vehicleMetricValues, "Sessions in current view", Integer.toString(snapshot.activeSessions().size()));
+        if (selected != null) for (int i = 0; i < activeVehicleRows.size(); i++) {
+            if (activeVehicleRows.get(i).sessionId().equals(selected.sessionId())) {
+                int viewRow = activeVehicleTable.convertRowIndexToView(i);
+                if (viewRow >= 0) activeVehicleTable.setRowSelectionInterval(viewRow, viewRow);
+                break;
+            }
+        }
         updateSelectedSessionDetails();
     }
 
+    private SessionView selectedActiveSession() {
+        int viewRow = activeVehicleTable.getSelectedRow();
+        if (viewRow < 0) return null;
+        int modelRow = activeVehicleTable.convertRowIndexToModel(viewRow);
+        return modelRow < activeVehicleRows.size() ? activeVehicleRows.get(modelRow) : null;
+    }
+
     private void updateSelectedSessionDetails() {
+        SessionView session = selectedActiveSession();
+        if (continueVisitPanel != null) continueVisitPanel.setSession(session);
         int selected = activeVehicleTable.getSelectedRow();
         if (selected < 0) {
             selectedSessionLabel.setText("Select a vehicle to view session details.");
@@ -1437,8 +1465,6 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         String plate = Objects.toString(activeVehicleModel.getValueAt(modelRow, 0), "—");
         String spaceId = Objects.toString(activeVehicleModel.getValueAt(modelRow, 1), "—").split(" / ", 2)[0];
         grid.selectSpace(spaceId);
-        SessionView session = latestSnapshot == null ? null : latestSnapshot.activeSessions().stream()
-                .filter(item -> item.plateNumber().equals(plate) && item.spaceId().equals(spaceId)).findFirst().orElse(null);
         if (session == null) {
             selectedSessionLabel.setText(plate + " · " + spaceId);
             return;
