@@ -1,0 +1,147 @@
+/* Team member 1 (Core): Yanli Zhang (2026248006)
+ * Team member 2 (Devices): Zhuoyan Zhu (2026248025)
+ * Team member 3 (GUI): Meizhu Pan (2026248067)
+ */
+package mia.parking.gui;
+
+import static mia.parking.gui.GuiTestSupport.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
+import java.awt.*;
+import java.awt.image.BufferedImage;
+import java.nio.file.*;
+import java.time.*;
+import java.util.*;
+import java.util.List;
+import javax.swing.*;
+import mia.parking.domain.*;
+import mia.parking.dto.*;
+import mia.parking.simulation.SimulatedSpaceSensor;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.io.TempDir;
+
+class UiRedesignTest {
+    @TempDir Path dir;
+    @BeforeAll static void nativeTheme() throws Exception { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()); UiTheme.install(); }
+    @BeforeEach void display() { assumeFalse(GraphicsEnvironment.isHeadless()); }
+
+    @Test void allPagesRemainReachableAtDesktopAndSmallWindowSizes() throws Exception {
+        try (var app=DashboardApplication.open(new DashboardApplication.Files(AIRPORT,PRICE,scenario(dir,flow(300,5,10,10),"")),clock(new TestClock()),null,dir.resolve("backups"))) {
+            var frame=frame(app);
+            try {
+                await(()->text(frame,"totalValue").equals("62"));
+                String[] pages={"Dashboard","Active Parking","Parking Spaces","Sessions & Billing","Alerts & Incidents","Members & Plans","Gates & Sensors","Statistics","Settings","New parking session","Activity log"};
+                for(int[] size:new int[][]{{1440,940},{1100,760},{980,640}}) for(String page:pages) {
+                    edt(()->{frame.setSize(size[0],size[1]); frame.addNotify();frame.navigateTo(page);frame.validate(); return null;});
+                    if(page.equals("Statistics")) await(()->edt(()->!((JLabel)field(field(frame,"statisticsPanel"),"message")).getText().startsWith("Loading")));
+                    edt(()->{
+                        JPanel deck=(JPanel)field(frame,"pageDeck"); assertEquals(1,Arrays.stream(deck.getComponents()).filter(Component::isVisible).count(),page);
+                        assertEquals(page,field(frame,"activePage"));
+                        JButton start=(JButton)field(frame,"trafficStartButton"); assertTrue(start.getWidth()>0);
+                        Rectangle area=SwingUtilities.convertRectangle(start.getParent(),start.getBounds(),frame.getRootPane());
+                        assertTrue(area.x>=0 && area.x+area.width<=frame.getRootPane().getWidth(),"Start control clipped: "+size[0]);
+                        if (page.equals("Dashboard")) {
+                            JPanel content=(JPanel)field(frame,"dashboardContent");
+                            JScrollPane viewport=(JScrollPane)field(frame,"dashboardScroll");
+                            assertTrue(content.getWidth()<=viewport.getViewport().getWidth(),"Dashboard must track viewport width");
+                            JLabel reserved=(JLabel)field(frame,"reservedValue");
+                            Rectangle metric=SwingUtilities.convertRectangle(reserved.getParent(),reserved.getBounds(),frame.getRootPane());
+                            assertTrue(metric.x+metric.width<=frame.getRootPane().getWidth(),"Reserved metric clipped");
+                        }
+                        capture(frame,page,size[0],size[1]); return null;
+                    });
+                }
+                click(frame,"sidebarToggle"); assertTrue(edt(()->(boolean)field(frame,"sidebarCollapsed")));
+                edt(()->{ frame.navigateTo("Parking Spaces");return null;});
+                click(frame,"sidebarToggle"); assertFalse(edt(()->(boolean)field(frame,"sidebarCollapsed")));
+            } finally {close(frame);}
+        }
+    }
+
+    @Test void twoReleasedVisitsCanShareABayWithoutOccupyingItOrOverwritingTheNextVehicle() throws Exception {
+        var source=new TestClock();
+        try(var app=DashboardApplication.open(new DashboardApplication.Files(AIRPORT,PRICE,scenario(dir,flow(300,5,10,10),"")),clock(source),null,dir.resolve("backups"))) {
+            String bay=null;
+            for(int i=1;i<=2;i++) {
+                var entry=app.core.enter(new EntryRequest(UUID.randomUUID(),new Vehicle("RELEASED-"+i,"US"),null,new Hall("H1"),null,null,null,false,false));
+                if(bay!=null)assertEquals(bay,entry.spaceId()); bay=entry.spaceId();
+                var sensor=new SimulatedSpaceSensor("ui-check-"+i,bay,app.clock,app.core);sensor.subscribe(app.core::onDeviceEvent);sensor.start();
+                sensor.simulatePresence(entry.sessionId(),true);source.advance(90);sensor.simulatePresence(entry.sessionId(),false);sensor.stop();
+                assertEquals(SessionStatus.AWAITING_EXIT,app.core.findSession(entry.sessionId()).orElseThrow().status());
+            }
+            var frame=frame(app);
+            try {
+                await(()->text(frame,"availableValue").equals("62")); assertEquals("0",text(frame,"occupiedValue"));
+                assertEquals(2,app.core.dashboard().activeSessions().size());
+                String id=bay;
+                edt(()->{var grid=(ParkingGridPanel)field(frame,"spacesGrid");grid.selectSpace(id);return null;});
+                var details=app.core.getBayDetails(id);assertTrue(details.observedVisits().isEmpty());assertNull(details.allocatedVisit());
+                var current=app.core.enter(new EntryRequest(UUID.randomUUID(),new Vehicle("CURRENT-OWNER","US"),null,new Hall("H1"),null,null,null,false,false));
+                assertEquals(id,current.spaceId());
+                await(()->text(frame,"reservedValue").equals("1"));assertEquals("61",text(frame,"availableValue"));
+                await(()->edt(()->{var grid=(ParkingGridPanel)field(frame,"spacesGrid");grid.selectSpace(id);var tiles=(Map<?,?>)field(grid,"tiles");return ((JButton)tiles.get(id)).getToolTipText().contains("CURRENT-OWNER");}));
+                assertTrue(SessionDetailsDialog.render(app.core.getSessionDetails(current.sessionId())).contains("Actual entrance crossing"));
+            }finally{close(frame);}
+        }
+    }
+
+    @Test void statisticsQueriesScopeAndPartialHourPackagesKeepTheirMeaning() throws Exception {
+        assertEquals("30 min",UiTheme.duration(Duration.ofMinutes(30)));
+        assertEquals("1 h 30 min",UiTheme.duration(Duration.ofMinutes(90)));
+        assertEquals("1 d 12 h",UiTheme.duration(Duration.ofHours(36)));
+        try(var app=DashboardApplication.open(new DashboardApplication.Files(AIRPORT,PRICE,scenario(dir,flow(300,5,10,10),"")),clock(new TestClock()),null,dir.resolve("backups"))) {
+            var frame=frame(app);
+            try {
+                var panel=(StatisticsPanel)field(frame,"statisticsPanel");
+                edt(()->{frame.navigateTo("Statistics");return null;});
+                await(()->edt(()->((JLabel)field(panel,"message")).getText().contains("history samples")));
+                edt(()->{((JComboBox<?>)field(panel,"zone")).setSelectedItem("PUBLIC");return null;});
+                await(()->edt(()->((JLabel)field(panel,"message")).getText().startsWith("Zone PUBLIC")));
+                assertEquals("No completed travel samples",text(panel,"entranceAverage"));
+                edt(()->{((JTextField)field(panel,"from")).setText("wrong date");panel.refreshData();return null;});
+                assertTrue(text(panel,"message").startsWith("Use yyyy-MM-dd"));
+            }finally{close(frame);}
+        }
+    }
+    @Test void wrongBayDetailsIdentifyTheObservedVehicleAndShowAnUnauthorizedLabel() throws Exception {
+        try(var app=DashboardApplication.open(new DashboardApplication.Files(AIRPORT,PRICE,scenario(dir,flow(300,5,10,10),"")),clock(new TestClock()),null,dir.resolve("backups"))) {
+            var owner=app.core.enter(new EntryRequest(UUID.randomUUID(),new Vehicle("ALLOCATED","US"),null,new Hall("H1"),null,null,null,false,false));
+            var observed=app.core.enter(new EntryRequest(UUID.randomUUID(),new Vehicle("OBSERVED","US"),null,new Hall("H1"),null,null,null,false,false));
+            var sensor=new SimulatedSpaceSensor("wrong-bay-check",owner.spaceId(),app.clock,app.core); sensor.subscribe(app.core::onDeviceEvent); sensor.start();
+            try { sensor.simulatePresence(observed.sessionId(),true); } catch(mia.parking.service.ParkingException expected) { }
+            var details=app.core.getBayDetails(owner.spaceId());
+            assertEquals("OBSERVED",details.observedVisits().getFirst().session().vehicle().plateNumber());
+            edt(()->{
+                var grid=new ParkingGridPanel();
+                try {
+                    grid.setSnapshot(app.core.dashboard()); grid.setConditions(app.core.getAlerts(),app.core.getIncidents()); grid.selectSpace(owner.spaceId()); grid.setDetails(details);
+                    var tiles=(Map<?,?>)field(grid,"tiles"); assertTrue(((JButton)tiles.get(owner.spaceId())).getText().contains("Unauthorized"));
+                    var fields=(JPanel)field(grid,"detailFields"); boolean found=false;
+                    for(Component child:fields.getComponents()) {var cell=(JPanel)child;var layout=(BorderLayout)cell.getLayout();
+                        if("License plate".equals(((JLabel)layout.getLayoutComponent(BorderLayout.NORTH)).getText())) {assertEquals("OBSERVED",((JLabel)layout.getLayoutComponent(BorderLayout.CENTER)).getText());found=true;} }
+                    assertTrue(found); assertTrue(((JButton)field(grid,"more")).isEnabled());
+                }finally{grid.stopAnimation();} return null;
+            }); sensor.stop();
+        }
+    }
+    @Test void unchangedLiveSnapshotsPreserveFilterMenusWithoutSelectionEvents() throws Exception {
+        var space = new SpaceView("BAY-1",new Hall("H1"),"ZONE",1,false,false,OccupancyStatus.FREE,OperationalStatus.ENABLED,2,"GROUP");
+        var snapshot = new DashboardView(START,List.of(space),List.of());
+        edt(()->{
+            var grid = new ParkingGridPanel();
+            try {
+                grid.setSnapshot(snapshot);
+                var changed = new java.util.concurrent.atomic.AtomicInteger();
+                for(String name:List.of("zoneSelector","floorSelector","groupSelector")) ((JComboBox<?>)field(grid,name)).addItemListener(e->changed.incrementAndGet());
+                grid.setSnapshot(snapshot); grid.setSnapshot(snapshot);
+                assertEquals(0,changed.get(),"A data refresh must not rebuild unchanged filter choices");
+            } finally {grid.stopAnimation();} return null;
+        });
+    }
+    private static void capture(DashboardFrame frame,String page,int width,int height)throws Exception {
+        if(!Boolean.getBoolean("mia.gui.capture"))return;
+        Path output=Path.of("target","ui-redesign-captures");Files.createDirectories(output);
+        var image=new BufferedImage(width,height,BufferedImage.TYPE_INT_RGB);var g=image.createGraphics();frame.getRootPane().printAll(g);g.dispose();
+        javax.imageio.ImageIO.write(image,"png",output.resolve(page.replaceAll("[^a-zA-Z0-9]+","-")+"-"+width+".png").toFile());
+    }
+}

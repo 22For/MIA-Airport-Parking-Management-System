@@ -28,7 +28,7 @@ final class HistoryBillingPanel extends JPanel {
     private final JTextField fromDate = new JTextField(9), toDate = new JTextField(9), search = new JTextField(12);
     private final JLabel message = new JLabel(" ");
     private final DefaultTableModel visitsModel = model("Plate", "Bay", "Status", "Balance", "Card paid",
-            "Deferred", "Plan", "Entry (UTC)", "Parked (UTC)", "Left bay (UTC)", "Exit (UTC)");
+            "Deferred", "Plan", "Registered (UTC)", "Parked (UTC)", "Left bay (UTC)", "Exit (UTC)");
     private final JTable visitsTable = table(visitsModel);
     private final DefaultTableModel paymentsModel = model("Payment ID", "Amount", "Status", "Paid at (UTC)", "Reference");
     private final JTable paymentsTable = table(paymentsModel);
@@ -50,7 +50,7 @@ final class HistoryBillingPanel extends JPanel {
         setBorder(new EmptyBorder(10, 10, 10, 10)); setBackground(Color.WHITE);
         JPanel filters = new JPanel(); filters.setLayout(new BoxLayout(filters, BoxLayout.Y_AXIS));
         JPanel dates = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 2));
-        dates.add(new JLabel("Entry date UTC · from")); dates.add(fromDate);
+        dates.add(new JLabel("Registration date UTC · from")); dates.add(fromDate);
         dates.add(new JLabel("through")); dates.add(toDate);
         fromDate.setToolTipText("yyyy-MM-dd; blank includes all earlier visits");
         toDate.setToolTipText("yyyy-MM-dd inclusive; blank includes the current simulation time");
@@ -70,15 +70,23 @@ final class HistoryBillingPanel extends JPanel {
         add(filters, BorderLayout.NORTH);
         JTabbedPane tabs = new JTabbedPane();
         JPanel visitsPage = new JPanel(new BorderLayout(0, 6));
-        JSplitPane split = new JSplitPane(JSplitPane.VERTICAL_SPLIT, new JScrollPane(visitsTable), new JScrollPane(paymentsTable));
-        split.setResizeWeight(.7); split.setDividerLocation(230); visitsPage.add(split);
-        JPanel actions = new JPanel(new FlowLayout(FlowLayout.LEFT));
+        visitsPage.add(new JScrollPane(visitsTable));
+        JPanel actions = new JPanel(new UiTheme.WrapLayout(8, 4));
         actions.add(payButton); actions.add(new JLabel("Exit gate")); actions.add(exitGate); actions.add(exitButton);
+        JButton detail = UiTheme.button("Movement & charges", false);
+        detail.addActionListener(e -> {
+            VisitRow selected = selectedVisit();
+            if (selected == null) message.setText("Select a visit to view its recorded movement and fee breakdown.");
+            else SessionDetailsDialog.open(this, service, tasks, selected.view().sessionId());
+        }); actions.add(detail);
         JPanel controls = new JPanel(new BorderLayout()); controls.add(actions, BorderLayout.NORTH);
         JLabel exitNote = new JLabel("Actual crossing is confirmed by the exit sensor.");
         exitNote.setBorder(new EmptyBorder(0, 6, 2, 0)); controls.add(exitNote, BorderLayout.SOUTH);
         visitsPage.add(controls, BorderLayout.SOUTH);
-        tabs.addTab("Visits & card receipts", visitsPage);
+        tabs.addTab("Visits", visitsPage);
+        JPanel receipts = new JPanel(new BorderLayout(0, 8));
+        receipts.add(new JLabel("Card receipts for the visit selected on the Visits tab."), BorderLayout.NORTH);
+        receipts.add(new JScrollPane(paymentsTable)); tabs.addTab("Selected card receipts", receipts);
         JPanel invoicePage = new JPanel(new BorderLayout());
         invoicePage.add(new JScrollPane(invoicesTable));
         JPanel invoiceActions = new JPanel(new FlowLayout(FlowLayout.LEFT));
@@ -225,7 +233,7 @@ final class HistoryBillingPanel extends JPanel {
                 return row < 0 || column < 0 ? null : Objects.toString(getValueAt(row, column), "");
             }
         };
-        table.setRowHeight(27); table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        UiTheme.table(table); table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         table.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
         for (int i = 0; i < table.getColumnCount(); i++) table.getColumnModel().getColumn(i).setPreferredWidth(145);
         return table;

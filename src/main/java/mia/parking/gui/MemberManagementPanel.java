@@ -44,15 +44,16 @@ final class MemberManagementPanel extends JPanel {
         form.add(new JLabel("Member number")); form.add(number);
         form.add(new JLabel("Display name")); form.add(name);
         form.add(new JLabel("Category")); form.add(category);
-        form.add(new JLabel("Valid from (ISO UTC, e.g. 2026-12-01T00:00:00Z)")); form.add(from);
-        form.add(new JLabel("Valid until (ISO UTC)")); form.add(until);
+        form.add(new JLabel("Valid from (UTC)")); form.add(from);
+        form.add(new JLabel("Valid until (UTC)")); form.add(until);
+        from.setToolTipText("ISO UTC, e.g. 2026-12-01T00:00:00Z"); until.setToolTipText("ISO UTC; this instant is excluded from eligibility");
         form.add(enabled); form.add(save);
         form.add(new JLabel("Monthly plan / price / period")); form.add(plans);
         form.add(create); form.add(buy);
         plans.setRenderer(new DefaultListCellRenderer() {
             @Override public Component getListCellRendererComponent(JList<?> l, Object v, int i, boolean s, boolean f) {
                 return super.getListCellRendererComponent(l, v instanceof MonthlyPlanView p
-                    ? p.id() + " · " + p.price() + " " + p.currency() + " · " + p.period() : v, i, s, f);
+                    ? p.id() + " · " + p.price() + " " + p.currency() + " · " + UiTheme.human(p.period()) : v, i, s, f);
             }
         });
         table.setAutoCreateRowSorter(true); table.setRowHeight(28);
@@ -63,13 +64,18 @@ final class MemberManagementPanel extends JPanel {
             loadPurchases();
         });
         JPanel top = new JPanel(new BorderLayout()); top.add(reload, BorderLayout.WEST); top.add(message);
-        JPanel body = new JPanel(); body.setLayout(new BoxLayout(body, BoxLayout.Y_AXIS));
+        JPanel body = new JPanel(new BorderLayout(0, 12));
         JScrollPane memberScroll = new JScrollPane(table); memberScroll.setPreferredSize(new Dimension(700,180));
-        body.add(memberScroll); body.add(form); body.add(new JLabel("Purchase history · effective dates returned by Core"));
+        JPanel editor = UiTheme.card("Member eligibility", "Times use ISO UTC, e.g. 2026-12-01T00:00:00Z"); editor.add(form);
+        JSplitPane directory = new JSplitPane(JSplitPane.VERTICAL_SPLIT, memberScroll, new JScrollPane(editor));
+        directory.setResizeWeight(.35); directory.setDividerLocation(190); directory.setBorder(null); body.add(directory);
         JTable purchaseTable = new JTable(purchases); purchaseTable.setRowHeight(28);
         JScrollPane purchaseScroll = new JScrollPane(purchaseTable); purchaseScroll.setPreferredSize(new Dimension(700,180));
-        body.add(purchaseScroll);
-        add(top, BorderLayout.NORTH); add(new JScrollPane(body));
+        JTabbedPane pages = new JTabbedPane(); pages.addTab("Member directory", body); pages.addTab("Purchase history", purchaseScroll);
+        add(top, BorderLayout.NORTH); add(pages);
+        UiTheme.table(table); UiTheme.table(purchaseTable);
+        table.setAutoResizeMode(JTable.AUTO_RESIZE_OFF); purchaseTable.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
+        for (JTable t : new JTable[]{table, purchaseTable}) for (int i=0;i<t.getColumnCount();i++) t.getColumnModel().getColumn(i).setPreferredWidth(170);
         reload.addActionListener(e -> refreshData());
         create.addActionListener(e -> { selected = null; table.clearSelection(); number.setEditable(true); number.setText(""); name.setText(""); from.setText(""); until.setText(""); purchases.setRowCount(0); });
         save.addActionListener(e -> saveMember());

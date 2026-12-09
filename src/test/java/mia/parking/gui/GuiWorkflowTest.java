@@ -215,13 +215,12 @@ class GuiWorkflowTest {
         if (!Boolean.getBoolean("mia.gui.capture")) return;
         edt(() -> {
             frame.setSize(1440, 1000); frame.addNotify(); frame.validate();
-            ((java.awt.CardLayout) field(frame, "pageLayout")).show((JPanel) field(frame, "pageDeck"), "Vehicles & Sessions");
-            ((JTabbedPane) field(frame, "vehiclesTabs")).setSelectedIndex(1);
+            frame.navigateTo("Sessions & Billing");
             frame.validate();
             var image = new java.awt.image.BufferedImage(1440, 1000, java.awt.image.BufferedImage.TYPE_INT_RGB);
             var graphics = image.createGraphics(); frame.getRootPane().printAll(graphics); graphics.dispose();
             javax.imageio.ImageIO.write(image, "png", Path.of("target", name).toFile());
-            ((JTabbedPane) field(frame, "vehiclesTabs")).setSelectedIndex(2);
+            frame.navigateTo("New parking session");
             frame.validate();
             graphics = image.createGraphics(); frame.getRootPane().printAll(graphics); graphics.dispose();
             javax.imageio.ImageIO.write(image, "png", Path.of("target", "gui-entry.png").toFile());

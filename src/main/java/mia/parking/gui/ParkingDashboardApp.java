@@ -37,6 +37,7 @@ public final class ParkingDashboardApp {
             try {
                 try { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()); }
                 catch (Exception ignored) { }
+                UiTheme.install();
                 var frame = new DashboardFrame(application.core, application.clock, application.traffic, application);
                 frame.setExtendedState(JFrame.MAXIMIZED_BOTH);
                 frame.setVisible(true);
