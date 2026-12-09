@@ -18,4 +18,10 @@ public interface ParkingViewListener {
  /** Called after commit, outside Core locks; GUI must dispatch to its UI thread. */
  void onDashboardChanged(DashboardView snapshot);
  void onError(ErrorCode code, String message);
+
+ /** Optional live device stream. Existing GUI listeners remain source-compatible. */
+ default void onDeviceEvent(DeviceEvent event) { }
+
+ /** Latest device health update, published independently of parking-space snapshots. */
+ default void onDeviceStatusChanged(DeviceView device) { }
 }

@@ -14,8 +14,11 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -25,10 +28,17 @@ import mia.parking.core.EntryParkingService;
 import mia.parking.core.persistence.CoreStore;
 import mia.parking.core.persistence.ParkingSnapshot;
 import mia.parking.core.pricing.PricingConfig;
-import mia.parking.domain.SessionStatus;
+import mia.parking.domain.ErrorCode;
+import mia.parking.domain.Hall;
 import mia.parking.domain.OperationalStatus;
+import mia.parking.domain.PaymentMethod;
+import mia.parking.domain.SessionStatus;
+import mia.parking.domain.Vehicle;
 import mia.parking.domain.VehicleKind;
 import mia.parking.dto.DeviceView;
+import mia.parking.dto.EntryRequest;
+import mia.parking.dto.PaymentRequest;
+import mia.parking.service.ParkingException;
 import mia.parking.simulation.TrafficSimulationRuntime.State;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -215,6 +225,151 @@ class TrafficSimulationRuntimeTest {
             assertTrue(history(core, clock).isEmpty());
             assertEquals(State.IDLE, runtime.status().state());
         }
+    }
+
+    @Test void operatorContinuesTheOriginalVisitOneObservationAtATime() throws Exception {
+        var clock = new TestClock();
+        var core = core(AirportLayout.load(AIRPORT), clock);
+        var entry = core.enter(manualEntry("MANUAL-1"));
+        var id = entry.sessionId();
+        try (var runtime = new TrafficSimulationRuntime(core, clock, scenario(List.of(flow(1, 0, 5, 5))),
+                Optional::empty, ignored -> {})) {
+            clock.advance(Duration.ofMinutes(1));
+            var parked = awaitResult(runtime.continueSession(id, SessionStatus.ASSIGNED));
+            assertEquals(SessionStatus.PARKED, parked.status());
+            assertEquals(START, parked.entryTime());
+            assertEquals(clock.instant(), parked.parkingStartTime());
+            var saved = history(core, clock).getFirst();
+            assertEquals("GB", saved.session().vehicle().countryCode());
+            assertEquals("WEST", saved.entranceGateId());
+            assertNotNull(saved.entrancePassedAt());
+            assertEquals(ErrorCode.INVALID_STATE, rejection(runtime.continueSession(id, SessionStatus.ASSIGNED)).code());
+            assertEquals(parked, core.findSession(id).orElseThrow());
+
+            clock.advance(Duration.ofMinutes(30));
+            var departed = awaitResult(runtime.continueSession(id, SessionStatus.PARKED));
+            assertEquals(SessionStatus.AWAITING_EXIT, departed.status());
+            assertEquals(clock.instant(), departed.leaveSpaceTime());
+            assertTrue(departed.amountDue().signum() > 0);
+            assertEquals(ErrorCode.PAYMENT_REQUIRED, rejection(runtime.continueSession(id, SessionStatus.AWAITING_EXIT)).code());
+            assertTrue(core.exitObservation(id).isEmpty());
+            assertTrue(core.getPayments(id).isEmpty());
+            core.pay(new PaymentRequest(UUID.randomUUID(), id, departed.amountDue(), departed.currency(), PaymentMethod.CARD));
+
+            clock.advance(Duration.ofMinutes(1));
+            var closed = awaitResult(runtime.continueSession(id, SessionStatus.AWAITING_EXIT));
+            assertEquals(SessionStatus.CLOSED, closed.status());
+            assertEquals(clock.instant(), closed.exitTime());
+            assertEquals("EAST", core.exitObservation(id).orElseThrow().gateId());
+            assertEquals(ErrorCode.INVALID_STATE, rejection(runtime.continueSession(id, SessionStatus.CLOSED)).code());
+            assertEquals(1, core.getPayments(id).size());
+            assertEquals(1, history(core, clock).size());
+            assertEquals(closed, core.findSession(id).orElseThrow());
+            await(() -> runtime.status().state() == State.IDLE);
+        }
+    }
+
+    @Test void aBayFaultBlocksContinuationUntilTheSameDevicesAreRepaired() throws Exception {
+        var clock = new TestClock();
+        var core = core(AirportLayout.load(AIRPORT), clock);
+        var entry = core.enter(manualEntry("FAULT-1"));
+        var fault = new TrafficScenario.BayFault(entry.spaceId(), TrafficScenario.BayDevice.SENSOR, 0, 30);
+        var scenario = new TrafficScenario(0, "WEST", "EAST", List.of(flow(1, 60, 5, 5)), List.of(fault), 1, 0);
+        try (var runtime = new TrafficSimulationRuntime(core, clock, scenario, Optional::empty, ignored -> {})) {
+            runtime.start();
+            await(() -> core.getDevices().stream().anyMatch(d -> d.locationId().equals(entry.spaceId())
+                    && d.operationalStatus() == DeviceView.Status.FAULT));
+            assertEquals(ErrorCode.DEVICE_FAILURE,
+                    rejection(runtime.continueSession(entry.sessionId(), SessionStatus.ASSIGNED)).code());
+            assertNull(history(core, clock).getFirst().entrancePassedAt());
+            assertEquals(SessionStatus.ASSIGNED, core.findSession(entry.sessionId()).orElseThrow().status());
+
+            runtime.stop();
+            clock.advance(Duration.ofSeconds(35));
+            await(() -> runtime.status().state() == State.IDLE && core.getDevices().stream()
+                    .allMatch(d -> d.operationalStatus() == DeviceView.Status.ONLINE));
+            assertEquals(SessionStatus.PARKED,
+                    awaitResult(runtime.continueSession(entry.sessionId(), SessionStatus.ASSIGNED)).status());
+        }
+    }
+
+    @ParameterizedTest @ValueSource(booleans = {false, true})
+    void stopDrainsAcceptedObservationsAndCloseCancelsPendingOnes(boolean close) throws Exception {
+        var clock = new TestClock();
+        var core = core(AirportLayout.load(AIRPORT), clock);
+        var first = core.enter(manualEntry("FIRST"));
+        var second = core.enter(manualEntry("SECOND"));
+        var reachedFirst = new CountDownLatch(1);
+        var releaseFirst = new CountDownLatch(1);
+        try (var runtime = new TrafficSimulationRuntime(core, clock, scenario(List.of(flow(1, 0, 5, 5))),
+                Optional::empty, line -> {
+                    if (!line.contains("FIRST arrived at")) return;
+                    reachedFirst.countDown();
+                    try {
+                        if (!releaseFirst.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("Test did not release the worker");
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException(ex);
+                    }
+                })) {
+            var firstResult = runtime.continueSession(first.sessionId(), SessionStatus.ASSIGNED);
+            Thread closer = null;
+            try {
+                assertTrue(reachedFirst.await(5, TimeUnit.SECONDS));
+                var duplicate = runtime.continueSession(first.sessionId(), SessionStatus.ASSIGNED);
+                var secondResult = runtime.continueSession(second.sessionId(), SessionStatus.ASSIGNED);
+                assertEquals(2, runtime.status().remainingVehicleTasks());
+                if (close) {
+                    closer = Thread.ofPlatform().daemon().start(runtime::close);
+                    await(() -> rejectsNewObservation(runtime, second.sessionId()));
+                    assertTrue(closer.isAlive());
+                } else {
+                    runtime.stop();
+                    assertEquals(State.DRAINING, runtime.status().state());
+                    assertTrue(rejectsNewObservation(runtime, second.sessionId()));
+                }
+                releaseFirst.countDown();
+                assertEquals(SessionStatus.PARKED, awaitResult(firstResult).status());
+                assertEquals(awaitResult(firstResult), awaitResult(duplicate));
+                if (close) {
+                    var rejected = assertThrows(ExecutionException.class, () -> awaitResult(secondResult));
+                    assertInstanceOf(java.util.concurrent.CancellationException.class, rejected.getCause());
+                    assertEquals(SessionStatus.ASSIGNED, core.findSession(second.sessionId()).orElseThrow().status());
+                    assertTrue(closer.join(Duration.ofSeconds(5)));
+                    assertEquals(State.CLOSED, runtime.status().state());
+                } else {
+                    assertEquals(SessionStatus.PARKED, awaitResult(secondResult).status());
+                    await(() -> runtime.status().state() == State.IDLE);
+                }
+                assertEquals(0, runtime.status().remainingVehicleTasks());
+            } finally {
+                releaseFirst.countDown();
+                if (closer != null) assertTrue(closer.join(Duration.ofSeconds(5)));
+            }
+        }
+    }
+
+    private static boolean rejectsNewObservation(TrafficSimulationRuntime runtime, UUID sessionId) {
+        try {
+            runtime.continueSession(sessionId, SessionStatus.ASSIGNED);
+            return false;
+        } catch (IllegalStateException unavailable) {
+            return true;
+        }
+    }
+
+    private static EntryRequest manualEntry(String plate) {
+        return new EntryRequest(UUID.randomUUID(), new Vehicle(plate, "GB"), null, new Hall("H1"),
+                null, null, null, false, false);
+    }
+
+    private static <T> T awaitResult(CompletionStage<T> stage) throws Exception {
+        return stage.toCompletableFuture().get(5, TimeUnit.SECONDS);
+    }
+
+    private static ParkingException rejection(CompletionStage<?> stage) {
+        return assertInstanceOf(ParkingException.class,
+                assertThrows(ExecutionException.class, () -> awaitResult(stage)).getCause());
     }
 
     private static TrafficScenario scenario(List<TrafficScenario.Flow> flows) {

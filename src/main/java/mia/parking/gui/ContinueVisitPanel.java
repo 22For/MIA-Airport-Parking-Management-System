@@ -1,0 +1,74 @@
+/* Team member 1 (Core): Yanli Zhang (2026248006)
+ * Team member 2 (Devices): Zhuoyan Zhu (2026248025)
+ * Team member 3 (GUI): Meizhu Pan (2026248067)
+ */
+package mia.parking.gui;
+
+import java.awt.*;
+import java.util.UUID;
+import java.util.concurrent.CompletionStage;
+import java.util.function.BiFunction;
+import javax.swing.*;
+import mia.parking.domain.SessionStatus;
+import mia.parking.dto.SessionView;
+import mia.parking.service.ParkingException;
+
+/** One device observation per click. Payment remains in History & Billing. */
+final class ContinueVisitPanel extends JPanel {
+    private final JButton arrive = new JButton("模拟到位");
+    private final JButton leave = new JButton("模拟离位");
+    private final JButton exit = new JButton("模拟实际出场");
+    private final JLabel message = new JLabel("选择会话后继续；出场前请先在账单页面支付。");
+    private final GuiTasks tasks;
+    private final BiFunction<UUID, SessionStatus, CompletionStage<SessionView>> continuation;
+    private final Runnable refresh;
+    private SessionView selected;
+    private boolean pending;
+
+    ContinueVisitPanel(GuiTasks tasks,
+            BiFunction<UUID, SessionStatus, CompletionStage<SessionView>> continuation, Runnable refresh) {
+        super(new BorderLayout(0, 6));
+        this.tasks = tasks; this.continuation = continuation; this.refresh = refresh;
+        setOpaque(false);
+        JPanel actions = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
+        actions.setOpaque(false); actions.add(new JLabel("Continue visit:"));
+        actions.add(arrive); actions.add(leave); actions.add(exit);
+        for (JButton button : new JButton[]{arrive, leave, exit}) button.setFont(new Font(Font.DIALOG, Font.PLAIN, 13));
+        message.setFont(new Font(Font.DIALOG, Font.PLAIN, 12));
+        add(actions, BorderLayout.NORTH); add(message, BorderLayout.CENTER);
+        arrive.addActionListener(e -> continueVisit(SessionStatus.ASSIGNED));
+        leave.addActionListener(e -> continueVisit(SessionStatus.PARKED));
+        exit.addActionListener(e -> continueVisit(SessionStatus.AWAITING_EXIT));
+        if (continuation == null) message.setText("设备运行时未连接，无法接续车辆。");
+        updateButtons();
+    }
+    void setSession(SessionView session) { selected = session; updateButtons(); }
+    private void updateButtons() {
+        boolean ready = !pending && continuation != null && selected != null;
+        arrive.setEnabled(ready && selected.status() == SessionStatus.ASSIGNED);
+        leave.setEnabled(ready && selected.status() == SessionStatus.PARKED);
+        exit.setEnabled(ready && selected.status() == SessionStatus.AWAITING_EXIT);
+    }
+    private void continueVisit(SessionStatus expected) {
+        if (pending || continuation == null || selected == null || selected.status() != expected) return;
+        // Capture exactly the ID and displayed state at click time, before any refresh/selection change.
+        SessionView clicked = selected;
+        pending = true; updateButtons();
+        message.setText(clicked.plateNumber() + " · 正在执行 " + expected + " 阶段…");
+        tasks.submitAsync(() -> continuation.apply(clicked.sessionId(), clicked.status()), result -> {
+            pending = false; selected = null; updateButtons();
+            message.setText(result.plateNumber() + " · 已完成，当前状态：" + result.status());
+            refresh.run();
+        }, error -> {
+            pending = false; selected = null; updateButtons();
+            String detail = error instanceof ParkingException ex ? ex.code() + ": " + ex.getMessage()
+                    : error.getClass().getSimpleName() + ": " + error.getMessage();
+            message.setText("<html>" + escape(clicked.plateNumber() + " · " + detail) + "</html>");
+            refresh.run();
+        });
+    }
+    private static String escape(String text) {
+        return text.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;");
+    }
+}
+

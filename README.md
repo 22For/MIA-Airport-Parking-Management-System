@@ -4,6 +4,32 @@
 - Team member 2 / Devices: Zhuoyan Zhu (2026248025)
 - Team member 3 / GUI: Meizhu Pan (2026248067)
 
+## Run the integrated Swing GUI
+
+Run **`mia.parking.gui.ParkingDashboardApp`** in IntelliJ with JDK 25 or newer and the repository
+root as the working directory. Empty Program arguments load `airport-operations.json`,
+`pricing-operations.json` and `traffic-scenario.json` from `files/config`.
+The default airport contains **62 bays across 12 groups**. Each group's `numberOfSpaces`
+is used unchanged; the grid's 50-cell pages only paginate the display.
+
+Optional GUI arguments are `[airport-json] [pricing-json] [traffic-json]` in that order.
+The traffic file must use gates, halls and fault target bays that exist in the airport.
+With no `MIA_DB_URL`, this is an in-memory demonstration. With the MySQL environment configured,
+the GUI recovers the deployment already stored in that database, including its layout and prices.
+It never reinitializes an existing deployment from the command-line JSON.
+
+The GUI now connects traffic Start/Stop/draining, parking allocation, card payments, exit
+authorization and physical exit observations. **Vehicles & Sessions** contains **Add Parking**
+and **Session History & Billing**, including card receipts and member invoices. **Security &
+Devices** includes stored alerts and incidents. Commands run off the Swing UI thread; closing
+waits for active device/Core operations and database commits.
+
+See [GUI setup, demonstration and recovery checks](docs/GUI_INTEGRATION.md) for exact steps,
+database setup, test commands and the boundary between restored Core data and a new traffic run.
+Validation on 2026-12-05: **322 tests passed, 0 failures/errors/skips**, including **57 real-MySQL
+cases**. The new configuration/GUI/shutdown cases and existing display regression cases all ran
+on a graphical Windows desktop; no Swing or database test was skipped in that run.
+
 ## Core operations completion
 
 Run **`mia.parking.demo.CoreOperationsDemo`** with empty Program arguments for the new numbered
@@ -23,7 +49,7 @@ Validation: **268 tests passed, 0 failures/errors/skips**, including **51 real-M
 1000 concurrent requests against the 1000-bay airport (900 unique reservations accepted under
 the 90% zone rule). Storage format 5 preserves the operational journal and upgrades formats 1-4
 without resetting the deployment. The original seven-bay edit, V1 pricing and A/B comparison remain
-separate. The A/B demos drive Core with simulated device events. Swing integration remains a separate step.
+separate. The A/B demos drive Core with simulated device events. The integrated Swing launcher is described above.
 
 ## Run configurable traffic
 
@@ -76,10 +102,26 @@ var traffic = new TrafficSimulationRuntime(core, clock,
 Call `start()` to request a background run. `stop()` drops arrivals, including cars waiting
 for a slot, and lets admitted vehicles finish their scheduled tasks. It also cancels future
 scenario fault injections. Repairs already scheduled can finish while the runtime is idle.
-Use `status()` for the run state, remaining admitted-vehicle tasks, and any failure message.
+Use `status()` for the run state, remaining vehicle tasks, and any failure message.
 The runtime keeps checking the Core monitor while idle and takes the devices offline if it fails.
 An unresolved parking session stays in Core for the operator. Keep the runtime for the
 application's lifetime so successive runs reuse the same registered devices and bindings.
+
+For a manually assigned or recovered vehicle, call
+`traffic.continueSession(session.sessionId(), session.status())` with the selected Core session.
+Each call performs one step on the traffic worker using the existing devices and clock.
+
+| Current status | Simulated action |
+| --- | --- |
+| `ASSIGNED` | Cross the configured entrance if passage has not been recorded, then observe arrival at the assigned bay. |
+| `PARKED` | Observe departure from the assigned bay so Core can calculate the bill. |
+| `AWAITING_EXIT` | Request authorization at the configured exit and report actual passage after Core opens the gate. |
+
+Use the existing billing controls to settle the balance before continuing an exit. The
+returned `CompletionStage<SessionView>` carries the updated visit or a rejection from Core.
+From Swing, disable the action while it is pending and dispatch the result back to the EDT
+before refreshing the view. An observation queued before Stop is drained. Closing cancels
+pending observations, and operators can continue the persisted visit after a restart.
 
 When the window closes, call `traffic.close()` off the Swing event-dispatch thread and
 close the persistent runtime afterward. Closure stops pending work, waits for the driver

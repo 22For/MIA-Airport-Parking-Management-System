@@ -1,0 +1,240 @@
+/* Team member 1 (Core): Yanli Zhang (2026248006)
+ * Team member 2 (Devices): Zhuoyan Zhu (2026248025)
+ * Team member 3 (GUI): Meizhu Pan (2026248067)
+ */
+package mia.parking.gui;
+
+import java.awt.*;
+import java.math.BigDecimal;
+import java.time.*;
+import java.time.format.DateTimeFormatter;
+import java.util.*;
+import java.util.List;
+import javax.swing.*;
+import javax.swing.border.EmptyBorder;
+import javax.swing.table.*;
+import mia.parking.domain.*;
+import mia.parking.dto.*;
+import mia.parking.service.*;
+
+/** Operator history and billing views, backed by the existing Core query/command interfaces. */
+final class HistoryBillingPanel extends JPanel {
+    private record VisitRow(CoreOperationsView.VisitDetails details, SessionView view, List<Payment> payments) {}
+    private record Data(List<VisitRow> visits, List<CoreOperationsView.InvoiceStatus> invoices, List<String> exitGates) {}
+    private final ParkingService service;
+    private final CoreOperationsService operations;
+    private final Clock clock;
+    private final GuiTasks tasks;
+    private final JTextField fromDate = new JTextField(9), toDate = new JTextField(9), search = new JTextField(12);
+    private final JLabel message = new JLabel(" ");
+    private final DefaultTableModel visitsModel = model("Plate", "Bay", "Status", "Balance", "Card paid",
+            "Deferred", "Plan", "Entry (UTC)", "Parked (UTC)", "Left bay (UTC)", "Exit (UTC)");
+    private final JTable visitsTable = table(visitsModel);
+    private final DefaultTableModel paymentsModel = model("Payment ID", "Amount", "Status", "Paid at (UTC)", "Reference");
+    private final JTable paymentsTable = table(paymentsModel);
+    private final DefaultTableModel invoicesModel = model("Invoice ID", "Member", "Issued (UTC)", "Amount", "Status", "Attempts");
+    private final JTable invoicesTable = table(invoicesModel);
+    private final JButton payButton = new JButton("Pay balance (simulated card)");
+    private final JButton exitButton = new JButton("Request exit");
+    private final JButton settleButton = new JButton("Retry invoice settlement");
+    private final JComboBox<String> exitGate = new JComboBox<>();
+    private List<VisitRow> visits = List.of();
+    private List<CoreOperationsView.InvoiceStatus> invoices = List.of();
+    private boolean refreshing, commandPending;
+    private UUID authorizedSession;
+
+    HistoryBillingPanel(ParkingService service, Clock clock, GuiTasks tasks) {
+        super(new BorderLayout(8, 8));
+        this.service = service; this.clock = clock; this.tasks = tasks;
+        operations = service instanceof CoreOperationsService value ? value : null;
+        setBorder(new EmptyBorder(10, 10, 10, 10)); setBackground(Color.WHITE);
+        JPanel filters = new JPanel(); filters.setLayout(new BoxLayout(filters, BoxLayout.Y_AXIS));
+        JPanel dates = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 2));
+        dates.add(new JLabel("Entry date UTC · from")); dates.add(fromDate);
+        dates.add(new JLabel("through")); dates.add(toDate);
+        fromDate.setToolTipText("yyyy-MM-dd; blank includes all earlier visits");
+        toDate.setToolTipText("yyyy-MM-dd inclusive; blank includes the current simulation time");
+        JButton refresh = new JButton("Refresh");
+        refresh.addActionListener(e -> refreshData());
+        dates.add(refresh); filters.add(dates);
+        JPanel searchRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 2));
+        searchRow.add(new JLabel("Search")); searchRow.add(search);
+        var sorter = new TableRowSorter<>(visitsModel); visitsTable.setRowSorter(sorter);
+        search.addActionListener(e -> sorter.setRowFilter(search.getText().isBlank() ? null
+                : RowFilter.regexFilter("(?i)" + java.util.regex.Pattern.quote(search.getText().trim()))));
+        JButton find = new JButton("Search"); find.addActionListener(e -> search.postActionEvent()); searchRow.add(find);
+        filters.add(searchRow);
+        widths(visitsTable, 180, 110, 135, 105, 105, 105, 75, 165, 165, 165, 165);
+        widths(paymentsTable, 280, 105, 90, 165, 290);
+        widths(invoicesTable, 280, 120, 165, 105, 95, 90);
+        add(filters, BorderLayout.NORTH);
+        JTabbedPane tabs = new JTabbedPane();
+        JPanel visitsPage = new JPanel(new BorderLayout(0, 6));
+        JSplitPane split = new JSplitPane(JSplitPane.VERTICAL_SPLIT, new JScrollPane(visitsTable), new JScrollPane(paymentsTable));
+        split.setResizeWeight(.7); split.setDividerLocation(230); visitsPage.add(split);
+        JPanel actions = new JPanel(new FlowLayout(FlowLayout.LEFT));
+        actions.add(payButton); actions.add(new JLabel("Exit gate")); actions.add(exitGate); actions.add(exitButton);
+        JPanel controls = new JPanel(new BorderLayout()); controls.add(actions, BorderLayout.NORTH);
+        JLabel exitNote = new JLabel("Actual crossing is confirmed by the exit sensor.");
+        exitNote.setBorder(new EmptyBorder(0, 6, 2, 0)); controls.add(exitNote, BorderLayout.SOUTH);
+        visitsPage.add(controls, BorderLayout.SOUTH);
+        tabs.addTab("Visits & card receipts", visitsPage);
+        JPanel invoicePage = new JPanel(new BorderLayout());
+        invoicePage.add(new JScrollPane(invoicesTable));
+        JPanel invoiceActions = new JPanel(new FlowLayout(FlowLayout.LEFT));
+        invoiceActions.add(settleButton);
+        invoiceActions.add(new JLabel("Member invoices include automatic settlement attempts."));
+        invoicePage.add(invoiceActions, BorderLayout.SOUTH); tabs.addTab("Member invoices", invoicePage);
+        add(tabs, BorderLayout.CENTER); add(message, BorderLayout.SOUTH);
+        visitsTable.getSelectionModel().addListSelectionListener(e -> { if (!e.getValueIsAdjusting()) showPayments(); });
+        invoicesTable.getSelectionModel().addListSelectionListener(e -> updateButtons());
+        exitGate.addActionListener(e -> updateButtons());
+        payButton.addActionListener(e -> paySelected());
+        exitButton.addActionListener(e -> exitSelected());
+        settleButton.addActionListener(e -> settleSelected());
+        if (operations == null) message.setText("History and billing are unavailable in preview mode.");
+        updateButtons();
+    }
+
+    void refreshData() {
+        if (operations == null || refreshing) return;
+        final Instant from, to;
+        try {
+            from = fromDate.getText().isBlank() ? Instant.MIN : LocalDate.parse(fromDate.getText().trim()).atStartOfDay(ZoneOffset.UTC).toInstant();
+            to = toDate.getText().isBlank() ? clock.instant().plusNanos(1)
+                    : LocalDate.parse(toDate.getText().trim()).plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
+            if (!to.isAfter(from)) throw new IllegalArgumentException("The end date must follow the start date.");
+        } catch (RuntimeException ex) { message.setText("Use valid dates in yyyy-MM-dd format. " + ex.getMessage()); return; }
+        refreshing = true;
+        tasks.submit(() -> {
+            List<VisitRow> rows = new ArrayList<>();
+            for (var visit : operations.getVisitHistory(from, to)) {
+                UUID id = visit.session().sessionId();
+                rows.add(new VisitRow(visit, service.findSession(id).orElseThrow(), service.getPayments(id)));
+            }
+            List<CoreOperationsView.InvoiceStatus> bills = new ArrayList<>();
+            var members = new TreeSet<String>();
+            for (var record : operations.getOperationalRecords())
+                if (record instanceof CoreRecord.Invoice invoice) members.add(invoice.membershipNumber());
+            for (String member : members) bills.addAll(operations.getInvoices(member));
+            List<String> gates = service.getDevices().stream().filter(d -> d.deviceType() == DeviceView.DeviceType.EXIT_SENSOR)
+                    .map(DeviceView::locationId).filter(service.getGateIds()::contains).distinct().sorted().toList();
+            return new Data(List.copyOf(rows), List.copyOf(bills), gates);
+        }, data -> {
+            refreshing = false;
+            UUID selection = selectedVisit() == null ? null : selectedVisit().view().sessionId();
+            UUID invoiceSelection = selectedInvoice() == null ? null : selectedInvoice().invoice().id();
+            visits = data.visits(); invoices = data.invoices();
+            visitsModel.setRowCount(0);
+            for (VisitRow row : visits) {
+                var session = row.details().session(); var view = row.view();
+                BigDecimal paid = row.payments().stream().filter(p -> p.status() == PaymentStatus.PAID)
+                        .map(Payment::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
+                visitsModel.addRow(new Object[]{view.plateNumber(), view.spaceId(), view.status(),
+                        money(view.currency(), view.amountDue()), money(view.currency(), paid),
+                        money(view.currency(), row.details().deferredAmount()), Objects.toString(session.selectedTariffOptionId(), "—"),
+                        time(view.entryTime()), time(view.parkingStartTime()), time(view.leaveSpaceTime()), time(view.exitTime())});
+                if (view.sessionId().equals(authorizedSession) && view.status() == SessionStatus.CLOSED) {
+                    message.setText("Physical exit confirmed for " + view.plateNumber() + " at " + time(view.exitTime()) + " UTC.");
+                    authorizedSession = null;
+                }
+            }
+            invoicesModel.setRowCount(0);
+            for (var bill : invoices) {
+                var invoice = bill.invoice();
+                invoicesModel.addRow(new Object[]{invoice.id(), invoice.membershipNumber(), time(invoice.at()),
+                        money(invoice.currency(), invoice.amount()), bill.paid() ? "PAID" : "UNPAID", bill.attempts()});
+            }
+            String gate = (String) exitGate.getSelectedItem();
+            exitGate.removeAllItems(); data.exitGates().forEach(exitGate::addItem);
+            if (gate != null && data.exitGates().contains(gate)) exitGate.setSelectedItem(gate);
+            for (int i = 0; i < visits.size(); i++) if (visits.get(i).view().sessionId().equals(selection)) {
+                int row = visitsTable.convertRowIndexToView(i);
+                if (row >= 0) visitsTable.setRowSelectionInterval(row, row);
+            }
+            for (int i = 0; i < invoices.size(); i++) if (invoices.get(i).invoice().id().equals(invoiceSelection))
+                invoicesTable.setRowSelectionInterval(i, i);
+            showPayments(); updateButtons();
+        }, ex -> { refreshing = false; message.setText("Could not load history: " + ex.getMessage()); });
+    }
+
+    private VisitRow selectedVisit() {
+        int selected = visitsTable.getSelectedRow();
+        if (selected < 0) return null;
+        int row = visitsTable.convertRowIndexToModel(selected);
+        return row < visits.size() ? visits.get(row) : null;
+    }
+    private CoreOperationsView.InvoiceStatus selectedInvoice() {
+        int row = invoicesTable.getSelectedRow();
+        return row >= 0 && row < invoices.size() ? invoices.get(row) : null;
+    }
+    private void showPayments() {
+        paymentsModel.setRowCount(0);
+        VisitRow row = selectedVisit();
+        if (row != null) for (Payment payment : row.payments())
+            paymentsModel.addRow(new Object[]{payment.paymentId(), money(payment.currency(), payment.amount()),
+                    payment.status(), time(payment.paidAt()), payment.reference()});
+        updateButtons();
+    }
+    private void updateButtons() {
+        VisitRow row = selectedVisit();
+        boolean canPay = row != null && (row.view().status() == SessionStatus.AWAITING_EXIT
+                || row.view().status() == SessionStatus.CLOSED || row.view().status() == SessionStatus.CANCELLED);
+        payButton.setEnabled(!commandPending && canPay && row.view().amountDue().signum() > 0);
+        exitButton.setEnabled(!commandPending && row != null
+                && (row.view().status() == SessionStatus.AWAITING_EXIT || row.view().status() == SessionStatus.CANCELLED)
+                && row.view().amountDue().signum() == 0 && exitGate.getSelectedItem() != null);
+        var invoice = selectedInvoice();
+        settleButton.setEnabled(!commandPending && invoice != null && !invoice.paid());
+    }
+    private void paySelected() {
+        VisitRow row = selectedVisit(); if (row == null || commandPending) return;
+        UUID id = row.view().sessionId(), requestId = UUID.randomUUID();
+        commandPending = true; updateButtons();
+        tasks.submit(() -> {
+            var current = service.findSession(id).orElseThrow();
+            return service.pay(new PaymentRequest(requestId, id, current.amountDue(), current.currency(), PaymentMethod.CARD));
+        }, result -> finish("Card payment: " + result.status() + " · Remaining " + money(result.currency(), result.remainingDue())),
+                ex -> finish("Payment failed: " + ex.getMessage()));
+    }
+    private void exitSelected() {
+        VisitRow row = selectedVisit(); String gate = (String) exitGate.getSelectedItem();
+        if (row == null || gate == null || commandPending) return;
+        UUID id = row.view().sessionId();
+        commandPending = true; updateButtons();
+        tasks.submit(() -> { service.requestExit(id, gate); return gate; },
+                value -> { authorizedSession = id; finish("Exit authorized at " + value + ". Waiting for the physical exit sensor."); },
+                ex -> finish("Exit refused: " + ex.getMessage()));
+    }
+    private void settleSelected() {
+        var invoice = selectedInvoice(); if (invoice == null || commandPending) return;
+        UUID requestId = UUID.randomUUID();
+        commandPending = true; updateButtons();
+        tasks.submit(() -> operations.settleInvoice(requestId, invoice.invoice().id()),
+                result -> finish(result.approved() ? "Invoice settled." : "Invoice settlement declined; it remains unpaid."),
+                ex -> finish("Settlement failed: " + ex.getMessage()));
+    }
+    private void finish(String text) { commandPending = false; message.setText(text); updateButtons(); refreshData(); }
+    private static DefaultTableModel model(String... columns) {
+        return new DefaultTableModel(columns, 0) { @Override public boolean isCellEditable(int row, int column) { return false; } };
+    }
+    private static JTable table(DefaultTableModel model) {
+        JTable table = new JTable(model) {
+            @Override public String getToolTipText(java.awt.event.MouseEvent event) {
+                int row = rowAtPoint(event.getPoint()), column = columnAtPoint(event.getPoint());
+                return row < 0 || column < 0 ? null : Objects.toString(getValueAt(row, column), "");
+            }
+        };
+        table.setRowHeight(27); table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        table.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
+        for (int i = 0; i < table.getColumnCount(); i++) table.getColumnModel().getColumn(i).setPreferredWidth(145);
+        return table;
+    }
+    private static void widths(JTable table, int... widths) {
+        for (int i = 0; i < widths.length; i++) table.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
+    }
+    private static String time(Instant at) {
+        return at == null ? "—" : DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneOffset.UTC).format(at);
+    }
+    private static String money(Currency currency, BigDecimal amount) { return currency.getCurrencyCode() + " " + amount.toPlainString(); }
+}

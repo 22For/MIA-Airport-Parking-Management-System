@@ -1,0 +1,52 @@
+/* Team member 1 (Core): Yanli Zhang (2026248006)
+ * Team member 2 (Devices): Zhuoyan Zhu (2026248025)
+ * Team member 3 (GUI): Meizhu Pan (2026248067)
+ */
+package mia.parking.gui;
+
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Instant;
+import javax.swing.*;
+import mia.parking.core.SimulationClock;
+import mia.parking.core.persistence.JdbcCoreStore;
+
+/** Launch the same GUI with configuration-backed memory or an existing MySQL deployment. */
+public final class ParkingDashboardApp {
+    private ParkingDashboardApp() {}
+
+    public static void main(String[] args) {
+        final DashboardApplication application;
+        try {
+            var files = DashboardApplication.Files.parse(args);
+            var clock = new SimulationClock(Clock.systemUTC(), Instant.now(), 60);
+            String url = System.getenv("MIA_DB_URL");
+            JdbcCoreStore store = null;
+            if (url != null && !url.isBlank()) {
+                store = JdbcCoreStore.fromEnvironment();
+                store.createSchema();
+            }
+            application = DashboardApplication.open(files, clock, store, Path.of("files/backups"));
+        } catch (Exception ex) {
+            SwingUtilities.invokeLater(() -> JOptionPane.showMessageDialog(null,
+                    "The parking dashboard could not start.\n\n" + ex.getMessage(),
+                    "MIA Airport Parking", JOptionPane.ERROR_MESSAGE));
+            return;
+        }
+        SwingUtilities.invokeLater(() -> {
+            try {
+                try { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()); }
+                catch (Exception ignored) { }
+                var frame = new DashboardFrame(application.core, application.clock, application.traffic, application);
+                frame.setExtendedState(JFrame.MAXIMIZED_BOTH);
+                frame.setVisible(true);
+            } catch (RuntimeException ex) {
+                Thread cleanup = new Thread(() -> {
+                    try { application.close(); } catch (Exception close) { ex.addSuppressed(close); }
+                }, "mia-failed-startup-cleanup");
+                cleanup.start();
+                JOptionPane.showMessageDialog(null, ex.getMessage(), "MIA startup failed", JOptionPane.ERROR_MESSAGE);
+            }
+        });
+    }
+}
