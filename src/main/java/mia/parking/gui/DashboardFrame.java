@@ -159,6 +159,12 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     private final Map<String, JLabel> vehicleMetricValues = new LinkedHashMap<>();
     private final Map<String, JLabel> securityMetricValues = new LinkedHashMap<>();
     private DashboardView latestSnapshot;
+    private Map<UUID, String> sessionDestinations = Map.of();
+    private Map<String, CoreRecord.Capacity> zoneCapacityStates = Map.of();
+    private record DisplaySnapshot(DashboardView dashboard, Map<UUID, String> destinations,
+            Map<String, CoreRecord.Capacity> capacities) {}
+    private final java.util.concurrent.ConcurrentMap<String, DeviceView> pendingDevices = new java.util.concurrent.ConcurrentHashMap<>();
+    private final AtomicBoolean devicesQueued = new AtomicBoolean();
     private Subscription subscription;
 
     private record LiveEvent(Instant occurredAt, String source, String gateId, String channel,
@@ -1371,11 +1377,42 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     @Override public void onDashboardChanged(DashboardView snapshot) {
         if (shutdownStarted.get()) return;
         pendingSnapshot.set(snapshot);
+        scheduleSnapshot();
+    }
+
+    private void scheduleSnapshot() {
+        if (shutdownStarted.get()) return;
         if (!snapshotQueued.compareAndSet(false, true)) return;
-        SwingUtilities.invokeLater(() -> {
-            snapshotQueued.set(false);
+        guiTasks.submit(() -> {
             DashboardView current = pendingSnapshot.getAndSet(null);
-            if (current != null && !shutdownStarted.get()) applySnapshot(current);
+            Map<UUID, String> destinations = new HashMap<>();
+            Map<String, CoreRecord.Capacity> capacities = new HashMap<>();
+            if (current != null && service instanceof CoreOperationsService core) {
+                core.getZoneCapacity().forEach(zone -> capacities.put(zone.zoneId(), zone.capacity()));
+                if (!current.activeSessions().isEmpty()) {
+                    Set<UUID> ids = new HashSet<>();
+                    current.activeSessions().forEach(s -> ids.add(s.sessionId()));
+                    Instant from = current.activeSessions().stream().map(SessionView::entryTime).min(Instant::compareTo).orElse(Instant.MIN);
+                    for (var visit : core.getVisitHistory(from, Instant.MAX)) {
+                        var session = visit.session();
+                        if (ids.contains(session.sessionId()) && session.hall() != null)
+                            destinations.put(session.sessionId(), "Hall " + session.hall());
+                    }
+                }
+            }
+            return new DisplaySnapshot(current, Map.copyOf(destinations), Map.copyOf(capacities));
+        }, display -> {
+            snapshotQueued.set(false);
+            if (shutdownStarted.get()) return;
+            sessionDestinations = display.destinations();
+            zoneCapacityStates = display.capacities();
+            if (display.dashboard() != null) applySnapshot(display.dashboard());
+            if (pendingSnapshot.get() != null) scheduleSnapshot();
+        }, error -> {
+            snapshotQueued.set(false);
+            if (shutdownStarted.get()) return;
+            operationStatus.setText("Could not refresh Core details: " + error.getMessage());
+            if (pendingSnapshot.get() != null) scheduleSnapshot();
         });
     }
 
@@ -1391,11 +1428,8 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
             totalValue.setText(Integer.toString(snapshot.spaces().size())); reservedValue.setText(Long.toString(reserved));
             occupiedValue.setText(Long.toString(occupied)); availableValue.setText(Long.toString(available));
             parkingModel.setRowCount(0);
-            Map<String, SpaceView> spacesById = new HashMap<>();
-            snapshot.spaces().forEach(space -> spacesById.put(space.spaceId(), space));
             for (SessionView s : snapshot.activeSessions()) {
-                SpaceView space = spacesById.get(s.spaceId());
-                String destination = space == null ? "—" : "Hall " + space.hall();
+                String destination = sessionDestinations.getOrDefault(s.sessionId(), "—");
                 parkingModel.addRow(new Object[]{s.plateNumber(), s.spaceId(), destination, s.status(),
                         DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneId.systemDefault()).format(s.entryTime())});
             }
@@ -1423,7 +1457,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
             SpaceView space = spaces.get(session.spaceId());
             String location = space == null ? session.spaceId()
                     : session.spaceId() + " / Zone " + space.zone() + " / " + Objects.toString(space.groupId(), "Ungrouped");
-            String hall = space == null ? "—" : "Hall " + space.hall();
+            String hall = sessionDestinations.getOrDefault(session.sessionId(), "—");
             String timing = session.status() == SessionStatus.ASSIGNED ? "Assigned " + time.format(session.entryTime())
                     : session.parkingStartTime() == null ? "—" : "Since " + time.format(session.parkingStartTime());
             activeVehicleModel.addRow(new Object[]{session.plateNumber(), location, hall,
@@ -1479,6 +1513,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     }
 
     private void refreshDevices() {
+        if (shutdownStarted.get()) return;
         List<DeviceView> devices = List.copyOf(knownDevices.values());
         deviceModel.setRowCount(0);
         securityDeviceModel.setRowCount(0);
@@ -1489,13 +1524,13 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
             knownDevices.put(device.deviceId(), device);
             String status = titleCase(device.operationalStatus().name());
             if (device.operationalStatus() == DeviceView.Status.ONLINE) online++;
-            if (device.operationalStatus() == DeviceView.Status.FAULT || device.operationalStatus() == DeviceView.Status.OFFLINE) faulted++;
+            if (device.operationalStatus() == DeviceView.Status.FAULT) faulted++;
             String deviceName = device.deviceId() + " · " + device.deviceType().name().replace('_', ' ');
             deviceModel.addRow(new Object[]{shortDeviceName(device), device.locationId(), status});
             securityDeviceModel.addRow(new Object[]{deviceName, device.locationId(), status,
                     device.lastSelfTestTime() == null ? "—" : time.format(device.lastSelfTestTime()),
                     device.lastErrorMessage() == null || device.lastErrorMessage().isBlank() ? "Reported" : device.lastErrorMessage()});
-            boolean failed = device.operationalStatus() == DeviceView.Status.FAULT || device.operationalStatus() == DeviceView.Status.OFFLINE;
+            boolean failed = device.operationalStatus() == DeviceView.Status.FAULT;
             String alertKey = device.deviceId() + ":" + device.operationalStatus();
             if (failed && activeDeviceAlerts.add(alertKey)) {
                 String message = device.lastErrorMessage() == null || device.lastErrorMessage().isBlank()
@@ -1506,7 +1541,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
             }
         }
         activeDeviceAlerts.removeIf(key -> devices.stream().noneMatch(device -> key.startsWith(device.deviceId() + ":")
-                && (device.operationalStatus() == DeviceView.Status.FAULT || device.operationalStatus() == DeviceView.Status.OFFLINE)));
+                && device.operationalStatus() == DeviceView.Status.FAULT));
         setMetric(securityMetricValues, "Devices online", online + " / " + devices.size());
         setMetric(securityMetricValues, "Device faults", Long.toString(faulted));
         deviceTable.revalidate(); deviceTable.repaint();
@@ -1672,7 +1707,9 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     }
 
     @Override public void onDeviceEvent(DeviceEvent event) {
+        if (shutdownStarted.get()) return;
         SwingUtilities.invokeLater(() -> {
+            if (shutdownStarted.get()) return;
             DeviceView device = knownDevices.get(event.deviceId());
             boolean gate = device != null ? isGateDevice(device)
                     : configuredGates.stream().anyMatch(id -> id.equals(event.deviceId()));
@@ -1691,10 +1728,22 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     }
 
     @Override public void onDeviceStatusChanged(DeviceView device) {
+        if (shutdownStarted.get()) return;
+        pendingDevices.put(device.deviceId(), device);
+        scheduleDeviceRefresh();
+    }
+
+    private void scheduleDeviceRefresh() {
+        if (shutdownStarted.get() || !devicesQueued.compareAndSet(false, true)) return;
         SwingUtilities.invokeLater(() -> {
-            knownDevices.put(device.deviceId(), device);
+            if (shutdownStarted.get()) { pendingDevices.clear(); devicesQueued.set(false); return; }
+            pendingDevices.forEach((id, device) -> {
+                if (pendingDevices.remove(id, device)) knownDevices.put(id, device);
+            });
             refreshDevices();
             refreshSettings();
+            devicesQueued.set(false);
+            if (!pendingDevices.isEmpty()) scheduleDeviceRefresh();
         });
     }
 
@@ -1722,17 +1771,22 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
 
     private JPanel occupancyRow(String title, List<SpaceView> spaces) {
         long disabled = spaces.stream().filter(s -> s.operation() == OperationalStatus.DISABLED).count();
-        long occupied = spaces.stream().filter(s -> s.operation() != OperationalStatus.DISABLED && s.occupancy() == OccupancyStatus.OCCUPIED).count();
-        long reserved = spaces.stream().filter(s -> s.operation() != OperationalStatus.DISABLED && s.occupancy() == OccupancyStatus.RESERVED).count();
-        long usable = Math.max(0, spaces.size() - disabled); int pct = usable == 0 ? 0 : (int) Math.round(occupied * 100.0 / usable);
-        String state = pct >= 90 ? "Access suspended" : pct >= 80 ? "Standby" : "";
+        long occupied = spaces.stream().filter(s -> s.occupancy() == OccupancyStatus.OCCUPIED).count();
+        long reserved = spaces.stream().filter(s -> s.occupancy() == OccupancyStatus.RESERVED).count();
+        int pct = spaces.isEmpty() ? 0 : (int) Math.round(occupied * 100.0 / spaces.size());
+        Set<String> zones = new HashSet<>(); spaces.forEach(s -> zones.add(s.zone()));
+        CoreRecord.Capacity capacity = zones.stream().map(zoneCapacityStates::get).filter(Objects::nonNull)
+                .max(Comparator.naturalOrder()).orElse(null);
+        String state = capacity == CoreRecord.Capacity.SUSPENDED ? "Access suspended"
+                : capacity == CoreRecord.Capacity.WARNING ? "Standby" : capacity == null ? "Capacity unavailable" : "Normal";
+        if (zones.size() > 1 && capacity != null && capacity != CoreRecord.Capacity.NORMAL) state += " in some zones";
         JLabel heading = new JLabel(title); heading.setForeground(INK); heading.setFont(heading.getFont().deriveFont(12f));
-        JLabel rate = new JLabel(pct + "%" + (state.isEmpty() ? "" : "  ·  " + state)); rate.setForeground(pct >= 90 ? new Color(195, 59, 68)
-                : pct >= 80 ? ORANGE : MUTED); rate.setFont(rate.getFont().deriveFont(11f));
+        JLabel rate = new JLabel(pct + "% occupied  ·  " + state); rate.setForeground(capacity == CoreRecord.Capacity.SUSPENDED ? new Color(195, 59, 68)
+                : capacity == CoreRecord.Capacity.WARNING ? ORANGE : MUTED); rate.setFont(rate.getFont().deriveFont(11f));
         JPanel top = new JPanel(new BorderLayout(8, 0)); top.setOpaque(false); top.add(heading, BorderLayout.WEST); top.add(rate, BorderLayout.EAST);
         JProgressBar bar = new RoundedProgressBar(); bar.setValue(pct);
         bar.setPreferredSize(new Dimension(0, 9)); bar.setMaximumSize(new Dimension(Integer.MAX_VALUE, 9)); bar.setBackground(new Color(235, 239, 245));
-        bar.setForeground(pct >= 90 ? new Color(216, 65, 75) : pct >= 80 ? ORANGE : GREEN);
+        bar.setForeground(capacity == CoreRecord.Capacity.SUSPENDED ? new Color(216, 65, 75) : capacity == CoreRecord.Capacity.WARNING ? ORANGE : GREEN);
         JPanel row = new JPanel(new BorderLayout(0, 6)); row.setOpaque(false); row.setBorder(new EmptyBorder(2, 0, 4, 0));
         JPanel progress = new JPanel(new BorderLayout()); progress.setOpaque(false); progress.add(bar, BorderLayout.CENTER);
         JLabel count = new JLabel(occupied + " occupied · " + reserved + " reserved" + (disabled == 0 ? "" : " · " + disabled + " disabled"));
@@ -1892,6 +1946,8 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
 
     private void requestRuntimeShutdown() {
         if (!shutdownStarted.compareAndSet(false, true)) return;
+        pendingSnapshot.set(null);
+        pendingDevices.clear();
         setEnabled(false);
         if (demoClockTimer != null) demoClockTimer.stop();
         if (trafficStatusTimer != null) trafficStatusTimer.stop();

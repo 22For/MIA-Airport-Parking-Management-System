@@ -120,8 +120,9 @@ class ParkingDisplayTest {
     }
 
     private static void assertAvailable(AtomicReference<DashboardFrame> frame, String expected) throws Exception {
-        // invokeAndWait runs after the snapshot update already queued by the service listener.
-        onEdt(() -> assertEquals(expected, ((JLabel) field(frame.get(), "availableValue")).getText()));
+        // Snapshot enrichment queries run off the EDT before rendering.
+        GuiTestSupport.await(() -> GuiTestSupport.edt(() -> expected.equals(
+                ((JLabel) field(frame.get(), "availableValue")).getText())));
     }
 
     private static String tooltip(ParkingGridPanel grid) throws ReflectiveOperationException {
