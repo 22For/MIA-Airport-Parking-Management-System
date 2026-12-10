@@ -97,8 +97,9 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
     /**
      * Simulate one step for an existing visit on the traffic worker. Pass the stage shown by the
      * caller so a stale or repeated click cannot advance the next stage. ASSIGNED observes arrival
-     * (including any missing entrance passage), PARKED observes departure, and AWAITING_EXIT
-     * requests Core authorization and observes the exit. Use the ordinary payment flow before exit.
+     * (including any missing entrance passage), and PARKED observes departure. AWAITING_EXIT
+     * and CANCELLED visits with an observed entrance can request Core authorization and
+     * observe the exit. Use the ordinary payment flow before exit.
      * Expected Core rejections complete the stage exceptionally with a ParkingException.
      */
     public CompletionStage<SessionView> continueSession(UUID sessionId, SessionStatus expected) {

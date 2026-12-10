@@ -329,13 +329,16 @@ final class TrafficRun implements AutoCloseable {
         SessionView current = session(sessionId);
         if (current.status() != expected)
             throw new ParkingException(ErrorCode.INVALID_STATE, "Parking session is now " + current.status());
-        if (expected == SessionStatus.CLOSED || expected == SessionStatus.CANCELLED)
+        if (expected == SessionStatus.CLOSED)
             throw new ParkingException(ErrorCode.INVALID_STATE, "This parking session has ended");
-        if (scenarioVisits.contains(sessionId))
+        // A pending scenario arrival will recheck the reservation after a no-show.
+        if (expected != SessionStatus.CANCELLED && scenarioVisits.contains(sessionId))
             throw new ParkingException(ErrorCode.INVALID_STATE, "This vehicle is already running in the traffic scenario");
         // The history projection carries the original country, vehicle kind and any recorded entrance passage.
         var details = core.getVisitHistory(current.entryTime(), current.entryTime().plusNanos(1)).stream()
                 .filter(visit -> visit.session().sessionId().equals(sessionId)).findFirst().orElseThrow();
+        if (expected == SessionStatus.CANCELLED && (details.entrancePassedAt() == null || details.exitGateId() != null))
+            throw new ParkingException(ErrorCode.INVALID_STATE, "A cancelled visit needs a recorded entrance and no recorded exit");
         Vehicle vehicle = details.session().vehicle();
         startDevices();
         try {
@@ -351,7 +354,7 @@ final class TrafficRun implements AutoCloseable {
                     requireOnlineBay(current.spaceId());
                     observeAssignedBay(current, vehicle, false);
                 }
-                case AWAITING_EXIT -> passExit(sessionId, vehicle);
+                case AWAITING_EXIT, CANCELLED -> passExit(sessionId, vehicle);
                 default -> throw new ParkingException(ErrorCode.INVALID_STATE, "This parking session has ended");
             }
         } catch (IllegalStateException fault) {
