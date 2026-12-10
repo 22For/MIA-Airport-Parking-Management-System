@@ -132,9 +132,11 @@ Each call performs one step on the traffic worker using the existing devices and
 | `ASSIGNED` | Cross the configured entrance if passage has not been recorded, then observe arrival at the assigned bay. |
 | `PARKED` | Observe departure from the assigned bay so Core can calculate the bill. |
 | `AWAITING_EXIT` | Request authorization at the configured exit and report actual passage after Core opens the gate. |
+| `CANCELLED` | For a visit with a recorded entrance and no recorded exit, request the same authorization and report actual passage. |
 
-Use the existing billing controls to settle the balance before continuing an exit. The
-returned `CompletionStage<SessionView>` carries the updated visit or a rejection from Core.
+Use the existing billing controls to settle the balance before continuing an exit.
+Core applies the effective exit deadline, including any extension granted by security.
+The returned `CompletionStage<SessionView>` carries the updated visit or a rejection from Core.
 From Swing, disable the action while it is pending and dispatch the result back to the EDT
 before refreshing the view. An observation queued before Stop is drained. Closing cancels
 pending observations, and operators can continue the persisted visit after a restart.

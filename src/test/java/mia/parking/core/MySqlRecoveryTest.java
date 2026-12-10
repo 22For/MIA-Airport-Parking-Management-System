@@ -11,6 +11,7 @@ import java.sql.*;
 import java.time.*;
 import java.util.*;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -27,6 +28,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import mia.parking.device.DeviceEvent;
 import mia.parking.domain.*;
 import mia.parking.dto.*;
+import mia.parking.service.ParkingException;
 import mia.parking.simulation.SimulatedGateDevice;
 import mia.parking.simulation.SimulatedExitSensor;
 import mia.parking.simulation.TrafficSimulationRuntime;
@@ -206,6 +208,66 @@ class MySqlRecoveryTest {
         assertEquals(Set.of(DeviceEventType.ENTRY_PASSED, DeviceEventType.SPACE_ARRIVED,
                 DeviceEventType.SPACE_LEFT, DeviceEventType.EXIT_DETECTED),
                 new HashSet<>(saved.events().stream().map(DeviceEvent::type).toList()));
+    }
+
+    @Test void aCancelledVisitWithRecordedAdmissionContinuesThroughDevicesAfterMySqlRestart(@TempDir Path dir) throws Exception {
+        var scenario = Files.writeString(dir.resolve("traffic.json"), """
+                {"speed":0,"entranceGateId":"WEST","exitGateId":"EAST",
+                 "flows":[{"count":1,"hallId":"H1","vehicleKind":"CAR","toBaySeconds":3600,"parkingSeconds":30}]}
+                """);
+        var core = initialize("standard");
+        var admitted = new CountDownLatch(1);
+        UUID id;
+        Instant originalEntrance;
+        try (var runtime = new TrafficSimulationRuntime(core, clock, scenario, Optional::empty, line -> {
+            if (line.contains(" entered for ")) admitted.countDown();
+        })) {
+            runtime.start();
+            assertTrue(admitted.await(10, TimeUnit.SECONDS));
+            var visit = core.getVisitHistory(START, time.get().plusNanos(1)).getFirst();
+            id = visit.session().sessionId();
+            originalEntrance = visit.entrancePassedAt();
+            assertNotNull(originalEntrance);
+            time.set(visit.session().arrivalDeadline().plusSeconds(1));
+            core.checkTimeouts();
+            var incident = core.getIncidents().stream()
+                    .filter(status -> status.incident().type() == CoreRecord.IncidentType.NO_SHOW
+                            && id.equals(status.incident().sessionId()))
+                    .findFirst().orElseThrow();
+            core.resolveIncident(new IncidentResolutionRequest(UUID.randomUUID(), incident.incident().id(), incident.version(),
+                    CoreRecord.Action.EXTEND_EXIT, "SECURITY", "Vehicle cleared to leave", time.get().plusSeconds(60)));
+            assertEquals(SessionStatus.CANCELLED, core.findSession(id).orElseThrow().status());
+        }
+
+        time.updateAndGet(now -> now.plusSeconds(20));
+        var recovered = EntryParkingService.recover(store, clock);
+        assertEquals(SessionStatus.CANCELLED, recovered.findSession(id).orElseThrow().status());
+        assertTrue(recovered.exitObservation(id).isEmpty());
+        try (var runtime = new TrafficSimulationRuntime(recovered, clock, scenario, Optional::empty, ignored -> {})) {
+            var closed = runtime.continueSession(id, SessionStatus.CANCELLED).toCompletableFuture().get(10, TimeUnit.SECONDS);
+            assertEquals(SessionStatus.CLOSED, closed.status());
+            assertEquals(time.get(), closed.exitTime());
+            assertNull(closed.parkingStartTime());
+            assertNull(closed.leaveSpaceTime());
+            var stale = assertThrows(ExecutionException.class,
+                    () -> runtime.continueSession(id, SessionStatus.CANCELLED).toCompletableFuture().get(10, TimeUnit.SECONDS));
+            assertEquals(ErrorCode.INVALID_STATE, assertInstanceOf(ParkingException.class, stale.getCause()).code());
+        }
+
+        var ended = EntryParkingService.recover(store, clock);
+        var visit = ended.getVisitHistory(START, time.get().plusNanos(1)).getFirst();
+        assertEquals(id, visit.session().sessionId());
+        assertEquals(SessionStatus.CLOSED, visit.session().status());
+        assertEquals(originalEntrance, visit.entrancePassedAt());
+        assertEquals(time.get(), visit.session().exitTime());
+        assertEquals("EAST", visit.exitGateId());
+        var saved = store.load().orElseThrow().snapshot();
+        assertEquals(1, saved.entries().size());
+        assertEquals(1, saved.exits().size());
+        assertEquals(3, saved.events().size());
+        assertEquals(Set.of(DeviceEventType.ENTRY_DETECTED, DeviceEventType.ENTRY_PASSED, DeviceEventType.EXIT_DETECTED),
+                new HashSet<>(saved.events().stream().map(DeviceEvent::type).toList()));
+        assertTrue(saved.payments().isEmpty());
     }
 
     @ParameterizedTest @CsvSource({"standard,15.00", "flexible,12.00"})

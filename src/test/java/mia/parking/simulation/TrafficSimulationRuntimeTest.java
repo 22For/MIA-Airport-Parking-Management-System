@@ -35,8 +35,10 @@ import mia.parking.domain.PaymentMethod;
 import mia.parking.domain.SessionStatus;
 import mia.parking.domain.Vehicle;
 import mia.parking.domain.VehicleKind;
+import mia.parking.dto.CoreRecord;
 import mia.parking.dto.DeviceView;
 import mia.parking.dto.EntryRequest;
+import mia.parking.dto.IncidentResolutionRequest;
 import mia.parking.dto.PaymentRequest;
 import mia.parking.service.ParkingException;
 import mia.parking.simulation.TrafficSimulationRuntime.State;
@@ -269,6 +271,55 @@ class TrafficSimulationRuntimeTest {
         }
     }
 
+    @Test void aCancelledScenarioVisitCanExitWithSecurityApprovalWhileArrivalIsStillQueued() throws Exception {
+        var clock = new TestClock();
+        var core = core(AirportLayout.load(AIRPORT), clock);
+        try (var runtime = new TrafficSimulationRuntime(core, clock, scenario(List.of(flow(1, 0, 3600, 5))),
+                Optional::empty, ignored -> {})) {
+            runtime.start();
+            await(() -> runtime.status().remainingVehicleTasks() > 0);
+            var admitted = history(core, clock).getFirst();
+            var id = admitted.session().sessionId();
+            assertNotNull(admitted.entrancePassedAt());
+            clock.advance(Duration.between(clock.instant(), admitted.session().arrivalDeadline().plusSeconds(1)));
+            core.checkTimeouts();
+            assertEquals(SessionStatus.CANCELLED, core.findSession(id).orElseThrow().status());
+            assertEquals(ErrorCode.DEADLINE_EXCEEDED,
+                    rejection(runtime.continueSession(id, SessionStatus.CANCELLED)).code());
+            assertTrue(core.exitObservation(id).isEmpty());
+
+            extendNoShow(core, id, clock.instant().plusSeconds(60));
+            var next = core.enter(manualEntry("NEXT"));
+            assertEquals(admitted.session().spaceId(), next.spaceId());
+            var closed = awaitResult(runtime.continueSession(id, SessionStatus.CANCELLED));
+            assertEquals(SessionStatus.CLOSED, closed.status());
+            assertEquals(clock.instant(), closed.exitTime());
+            assertNull(closed.parkingStartTime());
+            assertNull(closed.leaveSpaceTime());
+            assertEquals(SessionStatus.ASSIGNED, core.findSession(next.sessionId()).orElseThrow().status());
+            assertEquals(ErrorCode.INVALID_STATE, rejection(runtime.continueSession(id, SessionStatus.CANCELLED)).code());
+            assertEquals(closed, core.findSession(id).orElseThrow());
+            assertTrue(core.getPayments(id).isEmpty());
+        }
+    }
+
+    @Test void aCancelledReservationWithoutAnObservedEntranceCannotReportAnExit() throws Exception {
+        var clock = new TestClock();
+        var core = core(AirportLayout.load(AIRPORT), clock);
+        var entry = core.enter(manualEntry("NOT-ADMITTED"));
+        var id = entry.sessionId();
+        clock.advance(Duration.between(clock.instant(), entry.arrivalDeadline().plusSeconds(1)));
+        core.checkTimeouts();
+        extendNoShow(core, id, clock.instant().plusSeconds(60));
+        try (var runtime = new TrafficSimulationRuntime(core, clock, scenario(List.of(flow(1, 0, 5, 5))),
+                Optional::empty, ignored -> {})) {
+            assertEquals(ErrorCode.INVALID_STATE, rejection(runtime.continueSession(id, SessionStatus.CANCELLED)).code());
+            assertEquals(SessionStatus.CANCELLED, core.findSession(id).orElseThrow().status());
+            assertTrue(core.exitObservation(id).isEmpty());
+            assertTrue(core.getDevices().isEmpty());
+        }
+    }
+
     @Test void aBayFaultBlocksContinuationUntilTheSameDevicesAreRepaired() throws Exception {
         var clock = new TestClock();
         var core = core(AirportLayout.load(AIRPORT), clock);
@@ -361,6 +412,13 @@ class TrafficSimulationRuntimeTest {
     private static EntryRequest manualEntry(String plate) {
         return new EntryRequest(UUID.randomUUID(), new Vehicle(plate, "GB"), null, new Hall("H1"),
                 null, null, null, false, false);
+    }
+
+    private static void extendNoShow(EntryParkingService core, UUID sessionId, Instant until) {
+        var noShow = core.getIncidents().stream().filter(incident -> incident.incident().type() == CoreRecord.IncidentType.NO_SHOW
+                && sessionId.equals(incident.incident().sessionId())).findFirst().orElseThrow();
+        core.resolveIncident(new IncidentResolutionRequest(UUID.randomUUID(), noShow.incident().id(), noShow.version(),
+                CoreRecord.Action.EXTEND_EXIT, "SECURITY", "Vehicle cleared to leave", until));
     }
 
     private static <T> T awaitResult(CompletionStage<T> stage) throws Exception {
