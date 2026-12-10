@@ -427,24 +427,17 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         button.setFont(new Font("Segoe UI", active ? Font.BOLD : Font.PLAIN, 12));
     }
 
-    private JScrollPane buildPageScroll(String title, String description) {
-        JPanel content = new JPanel() {
-            @Override protected void addImpl(Component component, Object constraints, int index) {
-                // BoxLayout shares one horizontal alignment axis across every row.
-                // Mixing LEFT metrics with CENTER cards shifts the metrics to the right.
-                if (component instanceof JComponent child) child.setAlignmentX(Component.LEFT_ALIGNMENT);
-                super.addImpl(component, constraints, index);
-            }
-        };
+    private JScrollPane buildSettingsPage(String title, JPanel details) {
+        var content = new UiTheme.VerticalPanel();
+        content.setLayout(new BorderLayout());
         content.setBackground(CANVAS);
         content.setBorder(new EmptyBorder(18, 18, 24, 18));
-        content.setLayout(new BoxLayout(content, BoxLayout.Y_AXIS));
         JPanel heading = new JPanel(new BorderLayout(10, 0));
         heading.setOpaque(false);
         JLabel titleLabel = new JLabel(title);
         titleLabel.setForeground(INK);
         titleLabel.setFont(titleLabel.getFont().deriveFont(Font.BOLD, 22f));
-        JLabel subtitle = new JLabel(description);
+        JLabel subtitle = new JLabel("Values from the current deployment");
         subtitle.setForeground(MUTED);
         subtitle.setFont(subtitle.getFont().deriveFont(12f));
         JPanel titleStack = new JPanel();
@@ -454,25 +447,28 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         titleStack.add(Box.createVerticalStrut(4));
         titleStack.add(subtitle);
         JLabel updated = new JLabel("Current service snapshot");
+        updated.setVerticalAlignment(SwingConstants.TOP);
         updated.setForeground(MUTED);
         updated.setFont(updated.getFont().deriveFont(10f));
         pageSnapshotLabels.add(updated);
-        heading.add(titleStack, BorderLayout.WEST);
+        heading.add(titleStack, BorderLayout.CENTER);
         heading.add(updated, BorderLayout.EAST);
         heading.setBorder(new EmptyBorder(0, 0, 13, 0));
-        content.add(heading);
+        // Lay out the heading and its card at their preferred heights. Any extra
+        // viewport height stays below both components.
+        JPanel settings = new JPanel(new BorderLayout());
+        settings.setOpaque(false);
+        settings.add(heading, BorderLayout.NORTH);
+        settings.add(details, BorderLayout.CENTER);
+        content.add(settings, BorderLayout.NORTH);
         JScrollPane scroll = new JScrollPane(content,
                 ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED,
                 ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
         scroll.setBorder(null);
         scroll.setBackground(CANVAS);
-        scroll.getViewport().setBackground(CANVAS);
+        scroll.getViewport().setOpaque(false);
         scroll.getVerticalScrollBar().setUnitIncrement(18);
         return scroll;
-    }
-
-    private JPanel pageContent(JScrollPane scroll) {
-        return (JPanel) scroll.getViewport().getView();
     }
 
     private JPanel buildMetricStrip(String[] labels, Map<String, JLabel> values) {
@@ -627,13 +623,6 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         trafficSpeedChoice.setEnabled(idle);
     }
 
-    private JScrollPane buildSettingsPage(String title, JPanel details) {
-        JScrollPane scroll = buildPageScroll(title, "Values from the current deployment");
-        JPanel content = pageContent(scroll);
-        content.add(details);
-        return scroll;
-    }
-
     private JPanel buildAirportInfoTab() {
         JPanel panel = new JPanel(new GridLayout(0, 2, 16, 12));
         panel.setBackground(Color.WHITE);
@@ -677,6 +666,8 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         row.setBorder(new EmptyBorder(7, 2, 7, 2));
         JLabel key = new JLabel(label);
         key.setForeground(MUTED);
+        Dimension labelSize = key.getPreferredSize();
+        key.setPreferredSize(new Dimension(Math.max(155, labelSize.width + 10), labelSize.height));
         JLabel text = new JLabel(value);
         text.setForeground(INK);
         text.setFont(text.getFont().deriveFont(Font.BOLD, 12f));

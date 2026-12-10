@@ -88,7 +88,7 @@ class UiRedesignTest {
                             Rectangle metric=SwingUtilities.convertRectangle(reserved.getParent(),reserved.getBounds(),frame.getRootPane());
                             assertTrue(metric.x+metric.width<=frame.getRootPane().getWidth(),"Reserved metric clipped");
                         }
-                        capture(frame,page,size[0],size[1]); return null;
+                        capture(frame,page,size[0]); return null;
                     });
                 }
                 click(frame,"sidebarToggle"); assertTrue(edt(()->(boolean)field(frame,"sidebarCollapsed")));
@@ -96,6 +96,61 @@ class UiRedesignTest {
                 click(frame,"sidebarToggle"); assertFalse(edt(()->(boolean)field(frame,"sidebarCollapsed")));
             } finally {close(frame);}
         }
+    }
+
+    @Test void settingsContentStaysDirectlyBelowItsTitleWhenWindowGrows() throws Exception {
+        try (var app = DashboardApplication.open(new DashboardApplication.Files(AIRPORT, PRICE,
+                scenario(dir, flow(300, 5, 10, 10), "")), clock(new TestClock()), null, dir.resolve("backups"))) {
+            var frame = frame(app);
+            try {
+                await(() -> text(frame, "totalValue").equals("62"));
+                var firstLabels = Map.of("Settings", "Airport name", "Pricing Plans", "Active scheme",
+                        "System & Simulation", "Simulation time");
+                for (Dimension size : List.of(new Dimension(980, 640), new Dimension(1920, 1080))) {
+                    for (var entry : firstLabels.entrySet()) {
+                        edt(() -> {
+                            frame.setSize(size);
+                            frame.addNotify();
+                            frame.navigateTo(entry.getKey());
+                            frame.validate();
+                            JPanel deck = (JPanel) field(frame, "pageDeck");
+                            JScrollPane page = (JScrollPane) Arrays.stream(deck.getComponents())
+                                    .filter(Component::isVisible).findFirst().orElseThrow();
+                            Container content = (Container) page.getViewport().getView();
+                            JLabel subtitle = findLabel(content, "Values from the current deployment");
+                            JLabel firstField = findLabel(content, entry.getValue());
+                            JLabel updated = findLabel(content, "Core snapshot (UTC)");
+                            assertNotNull(subtitle);
+                            assertNotNull(firstField);
+                            assertNotNull(updated);
+                            Rectangle subtitleBounds = SwingUtilities.convertRectangle(
+                                    subtitle.getParent(), subtitle.getBounds(), content);
+                            Rectangle fieldBounds = SwingUtilities.convertRectangle(
+                                    firstField.getParent(), firstField.getBounds(), content);
+                            Rectangle updatedBounds = SwingUtilities.convertRectangle(
+                                    updated.getParent(), updated.getBounds(), content);
+                            int gap = fieldBounds.y - subtitleBounds.y - subtitleBounds.height;
+                            assertTrue(gap >= 0 && gap <= 48, entry.getKey() + " with " + size + ": gap " + gap);
+                            assertTrue(updatedBounds.y < fieldBounds.y, "Timestamp must stay in the heading");
+                            assertEquals(page.getViewport().getWidth(), content.getWidth());
+                            capture(frame, entry.getKey(), size.width);
+                            return null;
+                        });
+                    }
+                }
+            } finally { close(frame); }
+        }
+    }
+
+    private static JLabel findLabel(Container root, String text) {
+        for (Component child : root.getComponents()) {
+            if (child instanceof JLabel label && label.getText().startsWith(text)) return label;
+            if (child instanceof Container container) {
+                JLabel match = findLabel(container, text);
+                if (match != null) return match;
+            }
+        }
+        return null;
     }
 
     @Test void twoReleasedVisitsCanShareABayWithoutOccupyingItOrOverwritingTheNextVehicle() throws Exception {
@@ -181,10 +236,11 @@ class UiRedesignTest {
             } finally {grid.stopAnimation();} return null;
         });
     }
-    private static void capture(DashboardFrame frame,String page,int width,int height)throws Exception {
+    private static void capture(DashboardFrame frame,String page,int width)throws Exception {
         if(!Boolean.getBoolean("mia.gui.capture"))return;
         Path output=Path.of("target","ui-redesign-captures");Files.createDirectories(output);
-        var image=new BufferedImage(width,height,BufferedImage.TYPE_INT_RGB);var g=image.createGraphics();frame.getRootPane().printAll(g);g.dispose();
+        var root = frame.getRootPane();
+        var image=new BufferedImage(root.getWidth(),root.getHeight(),BufferedImage.TYPE_INT_RGB);var g=image.createGraphics();root.printAll(g);g.dispose();
         javax.imageio.ImageIO.write(image,"png",output.resolve(page.replaceAll("[^a-zA-Z0-9]+","-")+"-"+width+".png").toFile());
     }
 }
