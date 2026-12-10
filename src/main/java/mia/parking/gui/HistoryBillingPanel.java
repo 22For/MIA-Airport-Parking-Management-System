@@ -10,6 +10,8 @@ import java.time.*;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.List;
+import java.util.concurrent.CompletionStage;
+import java.util.function.BiFunction;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import javax.swing.table.*;
@@ -25,6 +27,8 @@ final class HistoryBillingPanel extends JPanel {
     private final CoreOperationsService operations;
     private final Clock clock;
     private final GuiTasks tasks;
+    private final BiFunction<UUID, SessionStatus, CompletionStage<SessionView>> continuation;
+    private final Runnable refreshViews;
     private final JTextField fromDate = new JTextField(9), toDate = new JTextField(9), search = new JTextField(12);
     private final JLabel message = new JLabel(" ");
     private final DefaultTableModel visitsModel = model("Plate", "Bay", "Status", "Balance", "Card paid",
@@ -36,16 +40,23 @@ final class HistoryBillingPanel extends JPanel {
     private final JTable invoicesTable = table(invoicesModel);
     private final JButton payButton = new JButton("Pay balance (simulated card)");
     private final JButton exitButton = new JButton("Request exit");
+    private final JButton passExitButton = UiTheme.button("Pass exit via devices", true);
     private final JButton settleButton = new JButton("Retry invoice settlement");
     private final JComboBox<String> exitGate = new JComboBox<>();
     private List<VisitRow> visits = List.of();
     private List<CoreOperationsView.InvoiceStatus> invoices = List.of();
-    private boolean refreshing, commandPending;
+    private boolean refreshing, refreshAgain, commandPending;
     private UUID authorizedSession;
 
     HistoryBillingPanel(ParkingService service, Clock clock, GuiTasks tasks) {
+        this(service, clock, tasks, null, () -> {});
+    }
+
+    HistoryBillingPanel(ParkingService service, Clock clock, GuiTasks tasks,
+            BiFunction<UUID, SessionStatus, CompletionStage<SessionView>> continuation, Runnable refreshViews) {
         super(new BorderLayout(8, 8));
         this.service = service; this.clock = clock; this.tasks = tasks;
+        this.continuation = continuation; this.refreshViews = refreshViews;
         operations = service instanceof CoreOperationsService value ? value : null;
         setBorder(new EmptyBorder(10, 10, 10, 10)); setBackground(Color.WHITE);
         JPanel filters = new JPanel(); filters.setLayout(new BoxLayout(filters, BoxLayout.Y_AXIS));
@@ -73,6 +84,9 @@ final class HistoryBillingPanel extends JPanel {
         visitsPage.add(new JScrollPane(visitsTable));
         JPanel actions = new JPanel(new UiTheme.WrapLayout(8, 4));
         actions.add(payButton); actions.add(new JLabel("Exit gate")); actions.add(exitGate); actions.add(exitButton);
+        actions.add(passExitButton);
+        passExitButton.setToolTipText(continuation == null ? "Device runtime is not connected."
+                : "Uses the simulation runtime's exit gate. Core checks payment, incidents and the exit deadline.");
         JButton detail = UiTheme.button("Movement & charges", false);
         detail.addActionListener(e -> {
             VisitRow selected = selectedVisit();
@@ -80,7 +94,7 @@ final class HistoryBillingPanel extends JPanel {
             else SessionDetailsDialog.open(this, service, tasks, selected.view().sessionId());
         }); actions.add(detail);
         JPanel controls = new JPanel(new BorderLayout()); controls.add(actions, BorderLayout.NORTH);
-        JLabel exitNote = new JLabel("Actual crossing is confirmed by the exit sensor.");
+        JLabel exitNote = new JLabel("<html>Request exit authorizes the selected gate; Pass exit uses the runtime gate and confirms physical crossing.<br>Cancelled visits require recorded entrance and no recorded exit. Security approval and payment rules still apply.</html>");
         exitNote.setBorder(new EmptyBorder(0, 6, 2, 0)); controls.add(exitNote, BorderLayout.SOUTH);
         visitsPage.add(controls, BorderLayout.SOUTH);
         tabs.addTab("Visits", visitsPage);
@@ -99,13 +113,15 @@ final class HistoryBillingPanel extends JPanel {
         exitGate.addActionListener(e -> updateButtons());
         payButton.addActionListener(e -> paySelected());
         exitButton.addActionListener(e -> exitSelected());
+        passExitButton.addActionListener(e -> passExitSelected());
         settleButton.addActionListener(e -> settleSelected());
         if (operations == null) message.setText("History and billing are unavailable in preview mode.");
         updateButtons();
     }
 
     void refreshData() {
-        if (operations == null || refreshing) return;
+        if (operations == null) return;
+        if (refreshing) { refreshAgain = true; return; }
         final Instant from, to;
         try {
             from = fromDate.getText().isBlank() ? Instant.MIN : LocalDate.parse(fromDate.getText().trim()).atStartOfDay(ZoneOffset.UTC).toInstant();
@@ -113,7 +129,7 @@ final class HistoryBillingPanel extends JPanel {
                     : LocalDate.parse(toDate.getText().trim()).plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
             if (!to.isAfter(from)) throw new IllegalArgumentException("The end date must follow the start date.");
         } catch (RuntimeException ex) { message.setText("Use valid dates in yyyy-MM-dd format. " + ex.getMessage()); return; }
-        refreshing = true;
+        refreshing = true; updateButtons();
         tasks.submit(() -> {
             List<VisitRow> rows = new ArrayList<>();
             for (var visit : operations.getVisitHistory(from, to)) {
@@ -163,7 +179,12 @@ final class HistoryBillingPanel extends JPanel {
             for (int i = 0; i < invoices.size(); i++) if (invoices.get(i).invoice().id().equals(invoiceSelection))
                 invoicesTable.setRowSelectionInterval(i, i);
             showPayments(); updateButtons();
-        }, ex -> { refreshing = false; message.setText("Could not load history: " + ex.getMessage()); });
+            finishRefresh();
+        }, ex -> { refreshing = false; message.setText("Could not load history: " + ex.getMessage()); updateButtons(); finishRefresh(); });
+    }
+
+    private void finishRefresh() {
+        if (refreshAgain) { refreshAgain = false; refreshData(); }
     }
 
     private VisitRow selectedVisit() {
@@ -192,8 +213,40 @@ final class HistoryBillingPanel extends JPanel {
         exitButton.setEnabled(!commandPending && row != null
                 && (row.view().status() == SessionStatus.AWAITING_EXIT || row.view().status() == SessionStatus.CANCELLED)
                 && row.view().amountDue().signum() == 0 && exitGate.getSelectedItem() != null);
+        passExitButton.setEnabled(!commandPending && !refreshing && continuation != null && row != null
+                && canPassExit(row.view(), row.details()));
         var invoice = selectedInvoice();
         settleButton.setEnabled(!commandPending && invoice != null && !invoice.paid());
+    }
+    private static boolean canPassExit(SessionView view, CoreOperationsView.VisitDetails visit) {
+        if (view.exitTime() != null || visit.session().exitTime() != null) return false;
+        return view.status() == SessionStatus.AWAITING_EXIT
+                || (view.status() == SessionStatus.CANCELLED && visit.entrancePassedAt() != null);
+    }
+
+    private void passExitSelected() {
+        VisitRow row = selectedVisit();
+        if (row == null || commandPending || continuation == null || !canPassExit(row.view(), row.details())) return;
+        UUID id = row.view().sessionId();
+        SessionStatus expected = row.view().status();
+        String plate = row.view().plateNumber();
+        commandPending = true; updateButtons();
+        message.setText(plate + " · Waiting for device exit confirmation…");
+        tasks.submitAsync(() -> {
+            // Query fresh persisted movement evidence off the EDT; never invent an arrival or exit.
+            var current = operations.getSessionDetails(id);
+            if (current.balance().status() != expected || !canPassExit(current.balance(), current.visit()))
+                throw new ParkingException(ErrorCode.INVALID_STATE, "Visit changed or no eligible physical exit remains. Refresh and select it again.");
+            return continuation.apply(id, expected);
+        }, result -> {
+            finish(plate + " · Device action completed: " + UiTheme.human(result.status()));
+            refreshViews.run();
+        }, error -> {
+            String detail = error instanceof ParkingException ex ? ex.code() + ": " + ex.getMessage()
+                    : error.getClass().getSimpleName() + ": " + error.getMessage();
+            finish("<html>" + UiTheme.html(plate + " · " + detail) + "</html>");
+            refreshViews.run();
+        });
     }
     private void paySelected() {
         VisitRow row = selectedVisit(); if (row == null || commandPending) return;

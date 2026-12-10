@@ -75,7 +75,13 @@ final class StatisticsPanel extends JPanel {
             DateTimeFormatter format = DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneOffset.UTC);
             message.setText((selected == null ? "Entire airport" : "Zone " + selected) + " · " + format.format(start) + " to " + format.format(end)
                     + " UTC · " + result.occupancy().size() + " history samples · blank dates: last 24 h");
-        }, ex -> { loading = false; refresh.setEnabled(true); zone.setEnabled(true); message.setText("History unavailable: " + ex.getMessage()); });
+        }, ex -> {
+            loading = false; refresh.setEnabled(true); zone.setEnabled(true);
+            // A failed scope query must not leave the previous zone's numbers under a new selection.
+            chart.setData(List.of()); daily.setRowCount(0); monthly.setRowCount(0);
+            entranceAverage.setText("Unavailable"); exitAverage.setText("Unavailable");
+            message.setText("History unavailable: " + ex.getMessage());
+        });
     }
     private static String average(Duration duration, long samples) {
         return duration == null ? "No completed travel samples" : UiTheme.duration(duration) + " · " + samples + " sample(s)";

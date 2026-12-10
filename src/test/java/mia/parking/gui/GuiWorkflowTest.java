@@ -58,7 +58,7 @@ class GuiWorkflowTest {
                 var history = history(frame); selectVisit(history,"CONTINUE-GUI");
                 await(() -> enabled(history,"payButton")); click(history,"payButton");
                 await(() -> app.core.findSession(id).orElseThrow().amountDue().signum()==0);
-                await(() -> enabled(panel,"exit")); click(panel,"exit");
+                await(() -> enabled(history,"passExitButton")); click(history,"passExitButton");
                 await(() -> app.core.findSession(id).orElseThrow().status()==SessionStatus.CLOSED);
                 await(() -> rowStatus(history,"CONTINUE-GUI").equals("CLOSED"));
                 assertEquals(1,app.core.getPayments(id).size());

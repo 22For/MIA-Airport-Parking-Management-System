@@ -475,7 +475,12 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     }
 
     private JPanel buildSessionHistoryTab() {
-        historyBilling = new HistoryBillingPanel(service, simulationClock, guiTasks);
+        historyBilling = new HistoryBillingPanel(service, simulationClock, guiTasks,
+                trafficRuntime == null ? null : trafficRuntime::continueSession, () -> {
+                    if (shutdownStarted.get()) return;
+                    refresh();
+                    storedAlerts.refreshData();
+                });
         return historyBilling;
     }
 
