@@ -18,6 +18,8 @@ final class LineIcon implements Icon {
         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
         g.setColor(c.getForeground()); g.setStroke(new BasicStroke(1.55f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
         switch (kind) {
+            case "Chevron right" -> g.drawPolyline(new int[]{7, 12, 7}, new int[]{6, 10, 14}, 3);
+            case "Chevron down" -> g.drawPolyline(new int[]{6, 10, 14}, new int[]{7, 12, 7}, 3);
             case "Dashboard" -> { for (int a : new int[]{2, 11}) for (int b : new int[]{2, 11}) g.drawRoundRect(a, b, 6, 6, 2, 2); }
             case "Active Parking" -> { g.drawRoundRect(2, 8, 16, 8, 3, 3); g.drawLine(5, 8, 7, 3); g.drawLine(7, 3, 14, 3); g.drawLine(14, 3, 16, 8); g.drawLine(5, 17, 5, 18); g.drawLine(15, 17, 15, 18); g.drawLine(5, 12, 7, 12); g.drawLine(13, 12, 15, 12); }
             case "Parking Spaces" -> { g.drawRoundRect(2, 2, 16, 16, 3, 3); g.drawLine(8, 15, 8, 6); g.drawRoundRect(8, 6, 6, 5, 2, 2); }

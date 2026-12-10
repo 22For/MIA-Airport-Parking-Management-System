@@ -151,11 +151,67 @@ class GuiWorkflowTest {
                 advance(app, source, 2);
                 await(() -> app.core.getAlerts().stream().anyMatch(a -> a.type() == AlertView.Type.DEVICE_FAULT && a.active()));
                 var alerts = (StoredAlertsPanel) field(frame, "storedAlerts");
-                await(() -> edt(() -> { alerts.refreshData(); return ((javax.swing.table.DefaultTableModel) field(alerts, "model")).getRowCount() > 0; }));
+                await(() -> edt(() -> {
+                    alerts.refreshData();
+                    var model = (javax.swing.table.DefaultTableModel) field(alerts, "model");
+                    for (int row = 0; row < model.getRowCount(); row++)
+                        if (model.getValueAt(row, 1) == AlertView.Type.DEVICE_FAULT
+                                && "MID-001".equals(model.getValueAt(row, 2))
+                                && "ACTIVE".equals(model.getValueAt(row, 3))) return true;
+                    return false;
+                }));
+                var grid = (ParkingGridPanel) field(frame, "spacesGrid");
+                edt(() -> { grid.selectSpace("MID-001"); return null; });
+                await(() -> edt(() -> {
+                    var tiles = (Map<?, ?>) field(grid, "tiles");
+                    var tile = (JButton) tiles.get("MID-001");
+                    var devices = (javax.swing.table.DefaultTableModel) field(frame, "securityDeviceModel");
+                    boolean fault = false;
+                    for (int row = 0; row < devices.getRowCount(); row++)
+                        if ("MID-001".equals(devices.getValueAt(row, 1))
+                                && "Fault".equalsIgnoreCase(devices.getValueAt(row, 2).toString())) fault = true;
+                    return fault && tile != null && tile.getToolTipText().contains("Disabled · Device fault");
+                }));
+                assertFalse(enabled(grid, "enableSpaceButton"));
+                assertEquals(OperationalStatus.DISABLED, app.core.getBayDetails("MID-001").space().operation());
                 advance(app, source, 5);
                 await(() -> app.core.getAlerts().stream().anyMatch(a -> a.type() == AlertView.Type.DEVICE_FAULT && !a.active()));
                 assertTrue(app.core.getDevices().stream().filter(d -> d.locationId().equals("MID-001"))
                         .allMatch(d -> d.operationalStatus() == DeviceView.Status.ONLINE));
+                await(() -> app.core.getBayDetails("MID-001").space().operation() == OperationalStatus.ENABLED);
+                await(() -> edt(() -> !((JButton)((Map<?, ?>)field(grid, "tiles")).get("MID-001"))
+                        .getToolTipText().contains("Disabled")));
+            } finally { close(frame); }
+        }
+    }
+
+    @Test void liveTrafficUsesTheAdmissionQueueAndPhysicalGateCrossings() throws Exception {
+        var source = new TestClock();
+        Path scenario = scenario(dir, flow(0, 5, 10, 10) + "," + flow(1, 5, 10, 10), "");
+        try (var app = DashboardApplication.open(new DashboardApplication.Files(AIRPORT, PRICE, scenario),
+                clock(source), null, dir.resolve("backups"))) {
+            var frame = frame(app);
+            try {
+                var traffic = (TrafficPanel) field(frame, "trafficPanel");
+                edt(() -> { frame.navigateTo("Traffic"); return null; });
+                await(() -> text(traffic, "entered").equals("0") && text(traffic, "exited").equals("0"));
+                start(frame);
+                await(() -> !app.core.dashboard().activeSessions().isEmpty());
+                var visit = onlyVisit(app);
+                advance(app, source, 1);
+                await(() -> text(traffic, "waiting").equals("1") && text(traffic, "mode").equals("Peak"));
+                await(() -> text(traffic, "entered").equals("1"));
+                assertEquals("0", text(traffic, "exited"));
+                advance(app, source, 4);
+                await(() -> app.core.findSession(visit.sessionId()).orElseThrow().status() == SessionStatus.PARKED);
+                advance(app, source, 10);
+                await(() -> app.core.findSession(visit.sessionId()).orElseThrow().status() == SessionStatus.AWAITING_EXIT);
+                var bill = app.core.findSession(visit.sessionId()).orElseThrow();
+                app.core.pay(new PaymentRequest(UUID.randomUUID(), bill.sessionId(), bill.amountDue(), bill.currency(), PaymentMethod.CARD));
+                advance(app, source, 10);
+                await(() -> text(traffic, "entered").equals("2") && text(traffic, "exited").equals("1"));
+                assertEquals("0", text(traffic, "waiting"));
+                assertEquals("Normal", text(traffic, "mode"));
             } finally { close(frame); }
         }
     }

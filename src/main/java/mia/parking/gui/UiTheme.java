@@ -18,7 +18,7 @@ final class UiTheme {
     static final Color INK = new Color(0x1E293B), MUTED = new Color(0x64748B), BORDER = new Color(0xE2E8F0);
     static final Color GREEN = new Color(0x14A38B), ORANGE = new Color(0xE6A23C), RED = new Color(0xDC2626);
     static final Color FREE = new Color(0xE7F5EF), PENDING = new Color(0xFFF1D6), OCCUPIED = new Color(0xDDEBFA);
-    static final Color DISABLED = new Color(0xE2E8F0), UNAUTHORIZED = new Color(0xFEE2E2), OVERTIME = new Color(0xFFE4CC);
+    static final Color DISABLED = new Color(0xE2E8F0), UNAUTHORIZED = new Color(0xFEE2E2);
     private UiTheme() {}
 
     static void install() {
@@ -74,6 +74,7 @@ final class UiTheme {
         heading.add(name);
         if (subtitle != null && !subtitle.isBlank()) {
             JLabel note = new JLabel(subtitle); note.setForeground(MUTED); note.setFont(new Font("Segoe UI", Font.PLAIN, 11));
+            note.setMaximumSize(new Dimension(Integer.MAX_VALUE, note.getPreferredSize().height));
             heading.add(Box.createVerticalStrut(3)); heading.add(note);
         }
         card.add(heading, BorderLayout.NORTH); return card;

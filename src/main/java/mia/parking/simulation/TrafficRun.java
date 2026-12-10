@@ -137,6 +137,8 @@ final class TrafficRun implements AutoCloseable {
         return schedule;
     }
 
+    int waitingVehicles() { return waiting.size(); }
+
     void stopAdmissions() {
         waiting.clear();
         schedule.stopAdmissions();

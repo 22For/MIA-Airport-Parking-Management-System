@@ -15,6 +15,8 @@ import mia.parking.gui.*;
 import mia.parking.service.*;
 
 public interface ParkingService {
+ /** Name of the loaded airport, if supplied by its configuration. */
+ default Optional<String> airportName() { return Optional.empty(); }
  /** Durable active/resolved incidents; legacy GUI previews have no incidents. */
  default List<AlertView> getAlerts() { return List.of(); }
  /** Configured Gate IDs for device binding; legacy services without a catalog return an empty list. */

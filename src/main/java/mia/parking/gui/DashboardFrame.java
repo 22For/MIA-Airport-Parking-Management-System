@@ -18,8 +18,6 @@ import javax.swing.table.TableRowSorter;
 import java.awt.*;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
-import java.awt.event.MouseAdapter;
-import java.awt.event.MouseEvent;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Clock;
@@ -42,11 +40,16 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     private static final Color MUTED = UiTheme.MUTED;
     static { applySoftTheme(); }
     private final ParkingService service;
+    private final String airportName;
     private final CardLayout pageLayout = new CardLayout();
     private final JPanel pageDeck = new JPanel(pageLayout);
     private final JPanel dashboardContent = new UiTheme.VerticalPanel();
     private final JScrollPane dashboardScroll = new JScrollPane(dashboardContent);
     private final Map<String, JButton> navigation = new LinkedHashMap<>();
+    private final Map<String, JButton> groupButtons = new LinkedHashMap<>();
+    private final Map<String, JPanel> groupChildren = new LinkedHashMap<>();
+    private final Map<String, String> pageGroups = new HashMap<>();
+    private String expandedGroup;
     private JPanel sidebarPanel;
     private JScrollPane sidebarScroll;
     private JButton sidebarToggle;
@@ -135,8 +138,6 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     private final JPanel airportInfoPanel = new JPanel();
     private final JPanel pricingPanel = new JPanel();
     private final JPanel simulationPanel = new JPanel();
-    private final JTabbedPane settingsTabs = new JTabbedPane();
-    private final Map<String, JLabel> trafficMetricValues = new LinkedHashMap<>();
     private final Map<String, JLabel> airportInfoValues = new LinkedHashMap<>();
     private final Map<String, JLabel> vehicleMetricValues = new LinkedHashMap<>();
     private final Map<String, JLabel> securityMetricValues = new LinkedHashMap<>();
@@ -149,7 +150,6 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     private final java.util.concurrent.ConcurrentMap<String, DeviceView> pendingDevices = new java.util.concurrent.ConcurrentHashMap<>();
     private final AtomicBoolean devicesQueued = new AtomicBoolean();
     private final ParkingGridPanel spacesGrid = new ParkingGridPanel();
-    private final List<JLabel> sidebarGroups = new ArrayList<>();
     private final DefaultListModel<LiveEvent> recentFeedModel = new DefaultListModel<>();
     private final JLabel activeAlertSummary = new JLabel("No active alerts");
     private final JLabel deviceHealthSummary = new JLabel("Waiting for device reports");
@@ -158,6 +158,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     private List<AlertView> currentAlerts = List.of();
     private List<CoreOperationsView.IncidentStatus> currentIncidents = List.of();
     private StatisticsPanel statisticsPanel;
+    private TrafficPanel trafficPanel;
     private AuditTrailPanel auditPanel;
     private Subscription subscription;
 
@@ -175,9 +176,11 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     /** Creates a Core-backed dashboard and owns the supplied runtime lifecycle. */
     public DashboardFrame(ParkingService service, SimulationClock simulationClock,
             TrafficSimulationRuntime trafficRuntime, AutoCloseable applicationRuntime) {
-        super("MIA Airport Parking | Operations Control Center");
+        super();
         UiTheme.install();
         this.service = Objects.requireNonNull(service, "service");
+        airportName = service.airportName().orElse("Airport Parking");
+        setTitle(airportName + " | Operations Control Center");
         this.simulationClock = Objects.requireNonNull(simulationClock, "simulationClock");
         this.trafficRuntime = trafficRuntime;
         this.applicationRuntime = applicationRuntime;
@@ -212,7 +215,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
             historyBilling.refreshData();
             storedAlerts.refreshData();
             refresh();
-            if (activePage.equals("Settings")) refreshSettings();
+            if (activePage.equals("Traffic")) trafficPanel.refresh();
         });
         demoClockTimer.start();
         if (trafficRuntime != null) {
@@ -247,7 +250,12 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         active.add(buildMetricStrip(new String[]{"Parked now", "Reserved / pending", "Awaiting exit", "Sessions in current view"}, vehicleMetricValues), BorderLayout.NORTH);
         active.add(buildActiveVehiclesTab());
         pageDeck.add(page("Active Parking", "Current visits include vehicles that released their bay and are waiting for the exit sensor.", active), "Active Parking");
-        pageDeck.add(page("Parking Spaces", "Live bay occupancy, observed vehicles and space availability.", spacesGrid), "Parking Spaces");
+        JPanel spaceContent = new UiTheme.VerticalPanel();
+        spaceContent.add(spacesGrid);
+        var spacesScroll = new JScrollPane(spaceContent, ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED,
+                ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
+        spacesScroll.setBorder(null);
+        pageDeck.add(page("Parking Spaces", "Live bay occupancy, observed vehicles and space availability.", spacesScroll), "Parking Spaces");
         pageDeck.add(page("Sessions & Billing", "Registration, physical movement, parking charges and member invoices.", buildSessionHistoryTab()), "Sessions & Billing");
         pageDeck.add(page("Members & Plans", "Manage member eligibility and transport operator monthly plans.", new MemberManagementPanel(service, guiTasks)), "Members & Plans");
         storedAlerts = new StoredAlertsPanel(service, guiTasks);
@@ -255,9 +263,13 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         safety.add(buildMetricStrip(new String[]{"Active alerts", "Open incidents", "Devices online", "Device faults"}, securityMetricValues), BorderLayout.NORTH);
         safety.add(storedAlerts); pageDeck.add(page("Alerts & Incidents", "Persisted conditions and security decisions. Acknowledging an incident does not clear it.", safety), "Alerts & Incidents");
         pageDeck.add(page("Gates & Sensors", "Device health and self-test reports from the shared runtime.", buildSecurityDevicesTab()), "Gates & Sensors");
+        trafficPanel = new TrafficPanel(service, trafficRuntime, guiTasks);
+        pageDeck.add(page("Traffic", "Physical entrance and exit counts and the current simulated admission queue.", trafficPanel), "Traffic");
         statisticsPanel = new StatisticsPanel(service, simulationClock, guiTasks, configuredZones);
         pageDeck.add(page("Statistics", "Historical occupancy, hall traffic and travel times from recorded Core observations.", statisticsPanel), "Statistics");
-        pageDeck.add(buildSettingsPage(), "Settings");
+        pageDeck.add(buildSettingsPage("Airport Information", buildAirportInfoTab()), "Settings");
+        pageDeck.add(buildSettingsPage("Pricing Plans", buildPricingTab()), "Pricing Plans");
+        pageDeck.add(buildSettingsPage("System & Simulation", buildSimulationTab()), "System & Simulation");
         pageDeck.add(page("New parking session", "Simulate arrival information. Core selects the bay; this does not confirm physical parking.", buildAddParkingPage()), "New parking session");
         JTabbedPane activityTabs = new JTabbedPane(); activityTabs.addTab("Live feed", buildEventPanel());
         auditPanel = new AuditTrailPanel(service, guiTasks); activityTabs.addTab("Recorded operations", auditPanel);
@@ -296,23 +308,74 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
 
     private JPanel buildSidebar() {
         JPanel side = new JPanel(); side.setBackground(Color.WHITE); side.setBorder(new EmptyBorder(20, 12, 16, 12)); side.setLayout(new BoxLayout(side, BoxLayout.Y_AXIS));
-        for (String[] group : new String[][]{{"OVERVIEW", "Dashboard"}, {"OPERATIONS", "Active Parking", "Parking Spaces", "Sessions & Billing", "Alerts & Incidents"},
-                {"MANAGEMENT", "Members & Plans", "Gates & Sensors", "Statistics", "Settings"}}) {
-            JLabel caption = new JLabel(group[0]); caption.setForeground(MUTED); caption.setFont(new Font("Segoe UI", Font.BOLD, 10));
-            caption.setBorder(new EmptyBorder(14, 12, 8, 0)); caption.setAlignmentX(Component.LEFT_ALIGNMENT); side.add(caption); sidebarGroups.add(caption);
-            for (int i = 1; i < group.length; i++) {
-                String key = group[i]; JButton item = UiTheme.button(key, false); item.putClientProperty("mia.custom", true);
-                item.setIcon(new LineIcon(key)); item.setIconTextGap(12); item.setHorizontalAlignment(SwingConstants.LEFT);
-                item.setBorder(new EmptyBorder(11, 12, 11, 8)); item.setMaximumSize(new Dimension(Integer.MAX_VALUE, 46)); item.setAlignmentX(Component.LEFT_ALIGNMENT);
-                item.setToolTipText(key); item.getAccessibleContext().setAccessibleName(key); item.addActionListener(e -> navigateTo(key));
-                item.addMouseListener(new MouseAdapter() {
-                    @Override public void mouseEntered(MouseEvent e) { if (!activePage.equals(key)) item.setBackground(CANVAS); }
-                    @Override public void mouseExited(MouseEvent e) { refreshSidebar(); }
-                });
-                navigation.put(key, item); side.add(item); side.add(Box.createVerticalStrut(3));
-            }
-        }
+        addNavigationGroup(side, "Dashboard", "Dashboard", new String[][]{
+                {"Airport overview", "Dashboard"}, {"Parking Spaces", "Parking Spaces"}, {"Activity log", "Activity log"}});
+        addNavigationGroup(side, "Vehicles & Sessions", "Active Parking", new String[][]{
+                {"Active Parking", "Active Parking"}, {"New parking session", "New parking session"},
+                {"Sessions & Billing", "Sessions & Billing"}, {"Members & Plans", "Members & Plans"}});
+        addNavigationGroup(side, "Security & Devices", "Alerts & Incidents", new String[][]{
+                {"Alerts & Incidents", "Alerts & Incidents"}, {"Gates & Sensors", "Gates & Sensors"}});
+        addNavigationGroup(side, "Traffic Statistics", "Statistics", new String[][]{
+                {"Live Traffic", "Traffic"}, {"Historical Statistics", "Statistics"}});
+        addNavigationGroup(side, "Settings", "Settings", new String[][]{
+                {"Airport Information", "Settings"}, {"Pricing Plans", "Pricing Plans"}, {"System & Simulation", "System & Simulation"}});
         side.add(Box.createVerticalGlue()); return side;
+    }
+
+    private void addNavigationGroup(JPanel side, String group, String icon, String[][] pages) {
+        JButton header = new JButton(group) {
+            private final Icon right = new LineIcon("Chevron right");
+            private final Icon down = new LineIcon("Chevron down");
+            @Override protected void paintComponent(Graphics graphics) {
+                super.paintComponent(graphics);
+                if (!sidebarCollapsed) {
+                    Icon chevron = group.equals(expandedGroup) ? down : right;
+                    chevron.paintIcon(this, graphics, getWidth() - 23, (getHeight() - chevron.getIconHeight()) / 2);
+                }
+            }
+        };
+        styleNavigationButton(header, group, 9, 23);
+        header.setIcon(new LineIcon(icon));
+        header.addActionListener(event -> {
+            if (sidebarCollapsed) {
+                expandedGroup = group;
+                setSidebarCollapsed(false);
+            } else {
+                expandedGroup = group.equals(expandedGroup) ? null : group;
+                refreshSidebar();
+            }
+        });
+        groupButtons.put(group, header);
+        side.add(header);
+        JPanel children = new JPanel();
+        children.setOpaque(false);
+        children.setLayout(new BoxLayout(children, BoxLayout.Y_AXIS));
+        children.setAlignmentX(Component.LEFT_ALIGNMENT);
+        for (String[] page : pages) {
+            String target = page[1];
+            JButton item = new JButton(page[0]);
+            styleNavigationButton(item, page[0], 32, 4);
+            item.addActionListener(event -> navigateTo(target));
+            navigation.put(target, item);
+            pageGroups.put(target, group);
+            children.add(item);
+        }
+        groupChildren.put(group, children);
+        children.setVisible(false);
+        side.add(children);
+        side.add(Box.createVerticalStrut(4));
+    }
+
+    private void styleNavigationButton(JButton item, String label, int indent, int end) {
+        UiTheme.button(item, false);
+        item.putClientProperty("mia.custom", true);
+        item.setIconTextGap(7);
+        item.setHorizontalAlignment(SwingConstants.LEFT);
+        item.setBorder(new EmptyBorder(8, indent, 8, end));
+        item.setMaximumSize(new Dimension(Integer.MAX_VALUE, 42));
+        item.setAlignmentX(Component.LEFT_ALIGNMENT);
+        item.setToolTipText(label);
+        item.getAccessibleContext().setAccessibleName(label);
     }
 
     void navigateTo(String page) {
@@ -323,10 +386,13 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
             case "Members & Monthly Plans" -> "Members & Plans";
             case "Security & Devices" -> "Alerts & Incidents";
             case "Device Management" -> "Gates & Sensors";
-            case "Traffic Statistics" -> "Statistics";
+            case "Traffic Statistics", "Live Traffic" -> "Traffic";
+            case "Airport Information" -> "Settings";
             default -> page;
         };
         pageLayout.show(pageDeck, activePage);
+        if (pageGroups.containsKey(activePage)) expandedGroup = pageGroups.get(activePage);
+        if (activePage.equals("Traffic")) trafficPanel.refresh();
         if (activePage.equals("Statistics")) statisticsPanel.refreshData();
         if (activePage.equals("Activity log")) auditPanel.refreshData();
         if (activePage.equals("Settings")) refreshSettings();
@@ -335,17 +401,30 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
 
     private void setSidebarCollapsed(boolean collapsed) {
         sidebarCollapsed = collapsed; sidebarScroll.setPreferredSize(new Dimension(collapsed ? 68 : 220, 0));
-        sidebarGroups.forEach(label -> label.setVisible(!collapsed));
-        navigation.forEach((key, button) -> { button.setText(collapsed ? "" : key); button.setHorizontalAlignment(collapsed ? SwingConstants.CENTER : SwingConstants.LEFT); });
-        sidebarToggle.setToolTipText(collapsed ? "Expand sidebar" : "Collapse sidebar"); sidebarScroll.revalidate(); sidebarScroll.repaint();
+        sidebarToggle.setToolTipText(collapsed ? "Expand sidebar" : "Collapse sidebar");
+        refreshSidebar();
+        sidebarScroll.revalidate(); sidebarScroll.repaint();
     }
 
     private void refreshSidebar() {
-        navigation.forEach((key, button) -> {
-            boolean active = key.equals(activePage) || key.equals("Active Parking") && activePage.equals("New parking session") || key.equals("Dashboard") && activePage.equals("Activity log");
-            button.setBackground(active ? new Color(0xE7EFF8) : Color.WHITE); button.setForeground(active ? DARK_BLUE : MUTED);
-            button.setFont(new Font("Segoe UI", active ? Font.BOLD : Font.PLAIN, 12));
+        groupButtons.forEach((group, button) -> {
+            boolean open = !sidebarCollapsed && group.equals(expandedGroup);
+            groupChildren.get(group).setVisible(open);
+            button.setHorizontalAlignment(sidebarCollapsed ? SwingConstants.CENTER : SwingConstants.LEFT);
+            button.setBorder(new EmptyBorder(8, 9, 8, sidebarCollapsed ? 9 : 23));
+            button.setText(sidebarCollapsed ? "" : group);
+            button.getAccessibleContext().setAccessibleDescription(open ? "Expanded" : "Collapsed");
+            styleNavigation(button, !open && group.equals(pageGroups.get(activePage)));
         });
+        navigation.forEach((page, button) -> styleNavigation(button, page.equals(activePage)));
+        sidebarPanel.revalidate();
+        sidebarPanel.repaint();
+    }
+
+    private void styleNavigation(JButton button, boolean active) {
+        button.setBackground(active ? new Color(0xE7EFF8) : Color.WHITE);
+        button.setForeground(active ? DARK_BLUE : INK);
+        button.setFont(new Font("Segoe UI", active ? Font.BOLD : Font.PLAIN, 12));
     }
 
     private JScrollPane buildPageScroll(String title, String description) {
@@ -548,19 +627,10 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         trafficSpeedChoice.setEnabled(idle);
     }
 
-    private JScrollPane buildSettingsPage() {
-        JScrollPane scroll = buildPageScroll("Settings & Airport Configuration", "Configuration summary, pricing and simulation state");
+    private JScrollPane buildSettingsPage(String title, JPanel details) {
+        JScrollPane scroll = buildPageScroll(title, "Values from the current deployment");
         JPanel content = pageContent(scroll);
-        JPanel tabsCard = titled("Configuration", "Values come from the current service catalog where available");
-        settingsTabs.setBackground(Color.WHITE);
-        settingsTabs.addTab("Airport Information", buildAirportInfoTab());
-        settingsTabs.addTab("Pricing Plans", buildPricingTab());
-        settingsTabs.addTab("System & Simulation", buildSimulationTab());
-
-        tabsCard.add(settingsTabs, BorderLayout.CENTER);
-        tabsCard.setPreferredSize(new Dimension(0, 560));
-        tabsCard.setMaximumSize(new Dimension(Integer.MAX_VALUE, 680));
-        content.add(tabsCard);
+        content.add(details);
         return scroll;
     }
 
@@ -570,6 +640,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         panel.setBorder(new EmptyBorder(18, 18, 18, 18));
         for (String field : new String[]{"Airport name", "Zones", "Floors", "Halls", "Gates", "Configured spaces"}) {
             JLabel value = new JLabel("—");
+            value.putClientProperty("html.disable", true);
             value.setForeground(INK);
             value.setFont(value.getFont().deriveFont(Font.BOLD, 13f));
             airportInfoValues.put(field, value);
@@ -617,12 +688,14 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
 
     private JPanel buildTopbar() {
         JPanel bar = new JPanel(new BorderLayout(8, 0)); bar.setBackground(Color.WHITE); bar.setBorder(new EmptyBorder(12, 16, 12, 16));
-        JPanel brand = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 0)); brand.setOpaque(false);
+        JPanel brand = new JPanel(new BorderLayout(10, 0)); brand.setOpaque(false);
         sidebarToggle = UiTheme.button("", false); sidebarToggle.setIcon(new LineIcon("Menu")); sidebarToggle.setToolTipText("Collapse sidebar");
         sidebarToggle.getAccessibleContext().setAccessibleName("Toggle sidebar"); sidebarToggle.addActionListener(e -> setSidebarCollapsed(!sidebarCollapsed));
-        JLabel name = new JLabel("MIA PARKING"); name.setForeground(DARK_BLUE); name.setFont(new Font("Segoe UI", Font.BOLD, 17));
-        brand.add(sidebarToggle); brand.add(name); bar.add(brand, BorderLayout.WEST);
-        JPanel controls = new JPanel(new UiTheme.WrapLayout(8, 4)); ((FlowLayout) controls.getLayout()).setAlignment(FlowLayout.RIGHT); controls.setOpaque(false);
+        JLabel name = new JLabel(airportName); name.setForeground(DARK_BLUE); name.setFont(new Font("Segoe UI", Font.BOLD, 17));
+        name.putClientProperty("html.disable", true);
+        name.setToolTipText(airportName);
+        brand.add(sidebarToggle, BorderLayout.WEST); brand.add(name); bar.add(brand);
+        JPanel controls = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 4)); controls.setOpaque(false);
         demoClockLabel.setForeground(MUTED); demoClockLabel.setFont(new Font("Segoe UI", Font.PLAIN, 11));
         demoClockLabel.setToolTipText("Simulation time (UTC)"); controls.add(demoClockLabel);
         trafficRuntimeStateLabel = new JLabel("IDLE"); trafficRuntimeStateLabel.setFont(new Font("Segoe UI", Font.BOLD, 11)); controls.add(trafficRuntimeStateLabel);
@@ -638,7 +711,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         trafficStartButton.addActionListener(e -> startTrafficSimulation()); trafficStopButton.addActionListener(e -> stopTrafficSimulation());
         controls.add(trafficStartButton); controls.add(trafficStopButton);
         if (trafficRuntime == null) { trafficRuntimeStateLabel.setText("PREVIEW"); trafficStartButton.setEnabled(false); trafficStopButton.setEnabled(false); trafficSpeedChoice.setEnabled(false); }
-        bar.add(controls); return bar;
+        bar.add(controls, BorderLayout.EAST); return bar;
     }
 
     private JPanel buildKpis() {
@@ -1016,8 +1089,6 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         deviceHealthSummary.setText(online + "/" + devices.size() + " devices online" + (faulted == 0 ? "" : " · " + faulted + " faults"));
         deviceTable.revalidate(); deviceTable.repaint();
         securityDeviceTable.revalidate(); securityDeviceTable.repaint();
-        if (trafficMetricValues.containsKey("Configured gates"))
-            setMetric(trafficMetricValues, "Configured gates", Integer.toString(configuredGates.size()));
         updateIncidentMetrics();
     }
 
@@ -1047,7 +1118,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         List<Hall> halls = configuredHalls;
         long groups = snapshot.spaces().stream().map(space -> space.groupId() == null ? "Ungrouped" : space.zone() + "/" + space.groupId()).distinct().count();
         String floorCount = Integer.toString(zones.stream().map(ZoneView::floor).distinct().toList().size());
-        setAirportInfo("Airport name", "MIA International Airport");
+        setAirportInfo("Airport name", airportName);
         setAirportInfo("Zones", Integer.toString(zones.stream().map(ZoneView::zoneId).distinct().toList().size()));
         setAirportInfo("Floors", floorCount);
         setAirportInfo("Halls", halls.stream().map(Hall::id).sorted().reduce((a, b) -> a + ", " + b).orElse("—"));

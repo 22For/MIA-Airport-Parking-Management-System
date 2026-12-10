@@ -28,6 +28,7 @@ import mia.parking.core.payment.SubscriptionPaymentSimulator;
 public final class EntryParkingService implements ParkingService, MembershipManagementService, CoreOperationsService, DeviceEventHandler, mia.parking.device.DeviceStatusReporter {
     private final Map<String, DeviceView> devices = new LinkedHashMap<>();
 
+    @Override public Optional<String> airportName() { return layout.airportName(); }
     @Override public List<ZoneView> getZones() { return layout.zones(); }
     @Override public List<String> getGateIds() { return layout.gates(); }
 
@@ -895,6 +896,16 @@ public final class EntryParkingService implements ParkingService, MembershipMana
         ensureUsable(); return layout.zones().stream().map(z -> zoneCapacity(z.zoneId(), null)).toList();
     }
     @Override public synchronized List<CoreRecord> getOperationalRecords() { ensureUsable(); return journal.records(); }
+
+    @Override public synchronized List<CoreOperationsView.GateTraffic> getGateTraffic() {
+        ensureUsable();
+        Map<String, Long> entered = new HashMap<>(), exited = new HashMap<>();
+        for (var crossing : journal.of(CoreRecord.Traffic.class))
+            if (crossing.passed()) entered.merge(crossing.gateId(), 1L, Long::sum);
+        for (var crossing : exits.values()) exited.merge(crossing.gateId(), 1L, Long::sum);
+        return layout.gates().stream().map(gate -> new CoreOperationsView.GateTraffic(gate,
+                entered.getOrDefault(gate, 0L), exited.getOrDefault(gate, 0L))).toList();
+    }
     @Override public synchronized List<CoreOperationsView.VisitDetails> getVisitHistory(Instant from, Instant to) {
         ensureUsable(); Objects.requireNonNull(from); Objects.requireNonNull(to);
         if (!to.isAfter(from)) throw new IllegalArgumentException("Invalid history range");

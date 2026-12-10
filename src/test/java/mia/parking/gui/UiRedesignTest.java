@@ -25,12 +25,52 @@ class UiRedesignTest {
     @BeforeAll static void nativeTheme() throws Exception { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()); UiTheme.install(); }
     @BeforeEach void display() { assumeFalse(GraphicsEnvironment.isHeadless()); }
 
+    @Test void replacementJsonNamesTheWindowAndFiveGroupNavigationOpensItsChildPages() throws Exception {
+        String airport = "North Terminal International";
+        Path config = dir.resolve("renamed-airport.json");
+        Files.writeString(config, Files.readString(AIRPORT).replace("MIA International Airport", airport));
+        var layout = mia.parking.core.AirportLayout.load(config);
+        assertEquals(airport, mia.parking.core.AirportLayout.fromJson(layout.toJson()).airportName().orElseThrow());
+        try (var app = DashboardApplication.open(new DashboardApplication.Files(config, PRICE,
+                scenario(dir, flow(300, 5, 10, 10), "")), clock(new TestClock()), null, dir.resolve("backups"))) {
+            var frame = frame(app);
+            try {
+                assertTrue(edt(() -> frame.getTitle().startsWith(airport)));
+                await(() -> edt(() -> airport.equals(((JLabel)((Map<?, ?>)field(frame, "airportInfoValues"))
+                        .get("Airport name")).getText())));
+                edt(() -> {
+                    var groups = (Map<?, ?>)field(frame, "groupButtons");
+                    var children = (Map<?, ?>)field(frame, "groupChildren");
+                    var pages = (Map<?, ?>)field(frame, "navigation");
+                    assertEquals(Set.of("Dashboard", "Vehicles & Sessions", "Security & Devices", "Traffic Statistics", "Settings"),
+                            groups.keySet());
+                    assertTrue(children.values().stream().noneMatch(panel -> ((JPanel) panel).isVisible()));
+                    var settings = (JPanel)children.get("Settings");
+                    var settingsHeader = (JButton)groups.get("Settings");
+                    settingsHeader.doClick();
+                    assertTrue(settings.isVisible());
+                    ((JButton)pages.get("Pricing Plans")).doClick();
+                    assertEquals("Pricing Plans", field(frame, "activePage"));
+                    settingsHeader.doClick();
+                    assertFalse(settings.isVisible());
+                    ((JButton)field(frame, "sidebarToggle")).doClick();
+                    ((JButton)groups.get("Traffic Statistics")).doClick();
+                    assertFalse((boolean)field(frame, "sidebarCollapsed"));
+                    assertTrue(((JPanel)children.get("Traffic Statistics")).isVisible());
+                    ((JButton)pages.get("Traffic")).doClick();
+                    assertEquals("Traffic", field(frame, "activePage"));
+                    return null;
+                });
+            } finally { close(frame); }
+        }
+    }
+
     @Test void allPagesRemainReachableAtDesktopAndSmallWindowSizes() throws Exception {
         try (var app=DashboardApplication.open(new DashboardApplication.Files(AIRPORT,PRICE,scenario(dir,flow(300,5,10,10),"")),clock(new TestClock()),null,dir.resolve("backups"))) {
             var frame=frame(app);
             try {
                 await(()->text(frame,"totalValue").equals("62"));
-                String[] pages={"Dashboard","Active Parking","Parking Spaces","Sessions & Billing","Alerts & Incidents","Members & Plans","Gates & Sensors","Statistics","Settings","New parking session","Activity log"};
+                String[] pages={"Dashboard","Active Parking","Parking Spaces","Sessions & Billing","Alerts & Incidents","Members & Plans","Gates & Sensors","Traffic","Statistics","Settings","Pricing Plans","System & Simulation","New parking session","Activity log"};
                 for(int[] size:new int[][]{{1440,940},{1100,760},{980,640}}) for(String page:pages) {
                     edt(()->{frame.setSize(size[0],size[1]); frame.addNotify();frame.navigateTo(page);frame.validate(); return null;});
                     if(page.equals("Statistics")) await(()->edt(()->!((JLabel)field(field(frame,"statisticsPanel"),"message")).getText().startsWith("Loading")));
@@ -115,7 +155,10 @@ class UiRedesignTest {
                 var grid=new ParkingGridPanel();
                 try {
                     grid.setSnapshot(app.core.dashboard()); grid.setConditions(app.core.getAlerts(),app.core.getIncidents()); grid.selectSpace(owner.spaceId()); grid.setDetails(details);
-                    var tiles=(Map<?,?>)field(grid,"tiles"); assertTrue(((JButton)tiles.get(owner.spaceId())).getText().contains("Unauthorized"));
+                    var tiles=(Map<?,?>)field(grid,"tiles");
+                    var tile = (JButton) tiles.get(owner.spaceId());
+                    assertTrue(Objects.toString(tile.getText(), "").isEmpty());
+                    assertTrue(tile.getToolTipText().contains("Unauthorized"));
                     var fields=(JPanel)field(grid,"detailFields"); boolean found=false;
                     for(Component child:fields.getComponents()) {var cell=(JPanel)child;var layout=(BorderLayout)cell.getLayout();
                         if("License plate".equals(((JLabel)layout.getLayoutComponent(BorderLayout.NORTH)).getText())) {assertEquals("OBSERVED",((JLabel)layout.getLayoutComponent(BorderLayout.CENTER)).getText());found=true;} }

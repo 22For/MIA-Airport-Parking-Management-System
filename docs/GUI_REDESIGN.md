@@ -20,16 +20,16 @@ Teacher notes about first deployment versus database recovery still apply: JSON 
 | Members & Monthly Plans | Members & Plans | Eligibility editing, enable/disable, purchase/renewal, purchase history |
 | Security & Devices / incidents | Alerts & Incidents | Active/all records, read-only alerts, actionable incidents, security decisions and fines |
 | Security & Devices / device table | Gates & Sensors | Last device reports, self-tests and fault details |
-| Traffic Statistics | Statistics | Recorded airport/Zone occupancy, daily/monthly hall entries and measured travel averages |
+| Traffic Statistics | Live Traffic / Historical Statistics | Actual gate crossings, live admission queue, recorded airport/Zone occupancy and travel statistics |
 | Live Event Monitor | Dashboard → View activity log | Filterable latest 300 live messages plus a separate persisted operations table |
 | Settings | Settings | Airport structure, pricing catalog, storage and simulation information |
 
-Duplicate sidebar submenus/tab navigation, the second brand title and duplicate Dashboard vehicle/device tables are removed. No required business capability is hidden. Local tabs remain where they separate related information, such as visits versus receipts. Pending simulated vehicles can still be continued through the existing Devices runtime; no fake physical crossing is produced by the GUI.
+The sidebar has five expandable groups: Dashboard, Vehicles & Sessions, Security & Devices, Traffic Statistics and Settings. It starts with the groups closed. Local tabs separate related information, such as visits versus receipts.
 
 ## Presentation and data semantics
 
 - Pure Swing/Java2D line icons, Segoe UI, white cards, navy headings, muted blue actions and a light background. No framework or new dependency.
-- A bay has its unique configured ID and a state label. Free = pale green; pending = amber with a flashing border; occupied = pale blue; disabled = gray; unauthorized = red; overtime = dark orange. Selection has a navy outline. Text remains readable without relying on color.
+- Bay tiles use gray for free, flashing green for pending, solid green for occupied, red for unauthorized, orange for overtime and dark gray for disabled. Hover or select a bay for its configured ID and status. An active device fault keeps the affected bay disabled and is shown alongside its status.
 - The Dashboard pages 10 bays; Parking Spaces pages 50. These are display limits, not configured capacities. Empty zones remain selectable. Width-tracking layouts wrap real bays and never fabricate filler bays.
 - Bay details distinguish the reservation owner from vehicles actually observed by sensors. Incidents can override the visual state without replacing either identity.
 - `AWAITING_EXIT` means the bay was released and the vehicle has not been confirmed through the exit. Two such visits can refer to the same former bay while it is Free. Availability counts only enabled, physically Free bays; a released visit is never rendered as the current bay occupant.
@@ -37,6 +37,7 @@ Duplicate sidebar submenus/tab navigation, the second brand title and duplicate 
 - The default `traffic-scenario.json` deliberately gives flow 5 a 930-second bay-to-exit trip, exceeding the 15-minute exit grace. A native run reproduced its `AWAITING_EXIT` record and “Exit deadline exceeded” log after the bay was freed. Such a visit needs a security decision/extension; starting another traffic run does not erase it. This explains how repeated flow-5 visits can accumulate without occupying the old bay.
 - Movement & charges shows registration separately from actual entrance crossing, actual gates, parking/leave/exit times, effective extended exit deadline, entry-time membership and Core charge reconciliation. Deferred billing credit is explicitly distinguished from money received.
 - Statistics uses `statistics` / `statisticsForZone`, not live-message counters. Missing actual crossing samples display “No completed travel samples”. Daily/monthly traffic uses actual recorded entries. Windows are UTC and half-open; an inclusive end date is capped at the current simulation time.
+- Live Traffic counts recorded entrance and exit crossings by gate since deployment. The entrance queue is the number of vehicles waiting for admission in the current simulator. Mode shows Peak while the queue has vehicles and Normal when it is empty.
 - Tariff durations retain fractional hours (30 min, 1 h 30 min, 1 d 12 h). The arrival form leaves Hall unselected until the operator chooses it, allowing flight/airline-only resolution without a conflicting default Hall.
 - Offline is shown as normal shutdown, separately from Fault. Persisted alerts/decisions remain separate from transient device messages. The live feed retains the existing 300-message limit; it is not advertised as a permanent archive of every raw sensor observation.
 
@@ -55,6 +56,8 @@ Duplicate sidebar submenus/tab navigation, the second brand title and duplicate 
 ## Run and verify
 
 Open this checkout in IntelliJ, use JDK 25 or later, and run `mia.parking.gui.ParkingDashboardApp` with the repository root as working directory. No arguments loads the existing 62-bay operations airport, pricing and traffic files. Optional arguments and MySQL environment variables are unchanged; see [GUI integration](GUI_INTEGRATION.md).
+
+Set `"airportName": "North Terminal International"` in the airport JSON to change the window title, top bar and Airport Information. Older layouts may omit the field. A recovered deployment uses the airport name stored with its configuration.
 
 For a fresh visual demo, leave `MIA_DB_URL` unset. For recovery, supply the existing local database settings and restore the deployment already initialized there. Do not paste database passwords into Git or reports.
 
