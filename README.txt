@@ -1,0 +1,145 @@
+MIA AIRPORT PARKING MANAGEMENT SYSTEM - INSTALLATION AND DEMONSTRATION
+Team: Yanli Zhang (2026248006), Zhuoyan Zhu (2026248025), Meizhu Pan (2026248067)
+
+1. REQUIREMENTS
+Java 25 or newer, with a graphical desktop (Swing). Tested with OpenJDK 27 on
+Windows. Check: java -version. Maven and IntelliJ are NOT required to run.
+MySQL 8.4 is used for persistent mode; tested on MySQL 8.4. Java dependencies,
+including Jackson and the MySQL JDBC driver, are bundled inside project.jar.
+All cards, payments, gates, sensors and vehicle journeys are simulations.
+
+2. EXTRACT THE SUBMISSION
+Keep these items together in one writable folder:
+  project.jar
+  README.txt
+  db.sql
+  files/
+    config/  (airport, pricing, traffic, membership and binding examples)
+    backups/ (created at runtime; do not import someone else's private backups)
+sources.zip contains src/main/java and src/test/java with their package paths,
+pom.xml and the packaging script. Extract it separately if rebuilding.
+project-report.pdf is the separate final report, including the Youku video URL.
+Open a terminal in the folder containing project.jar and files/.
+
+3. QUICK START - IN-MEMORY DEMONSTRATION
+In a new terminal with no MIA_DB_URL environment variable, run:
+  java -jar project.jar
+The GUI loads files/config/airport-10000.json (10,000 actual configured bays),
+pricing-operations.json and traffic-scenario.json. There is no database recovery
+in this mode. Data lasts only until the application closes.
+Optional file arguments, in order:
+  java -jar project.jar files/config/airport-10000.json files/config/pricing-operations.json files/config/traffic-scenario.json
+Default geographic zones: A = 4,000 bays on floor 0; B = 3,000 on floor 1;
+C = 3,000 on floor -1. The grid pages through actual spaces; it does not create
+extra spaces to fill the screen. AWAITING_EXIT visits have left their bays, so
+free bays and visits awaiting the exit can legitimately exist at the same time.
+
+4. MYSQL INSTALLATION - USE A NEW, EMPTY DATABASE
+Start the MySQL server. Log into mysql as an administrator and execute:
+  CREATE DATABASE mia_parking CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+Use a new name if this already exists. Do not drop your existing database.
+Import db.sql into that empty database. In the mysql client:
+  USE mia_parking;
+  SOURCE C:/your/submission/folder/db.sql;
+Use your actual path (forward slashes work on Windows). The export contains
+14 application tables, configuration, 10,000 space states and example history.
+It does not create users, select a fixed database, or contain a server password.
+Create a local application user with your OWN password, for example:
+  CREATE USER 'mia_app'@'localhost' IDENTIFIED BY 'choose-your-own-password';
+  GRANT SELECT, INSERT, UPDATE, CREATE ON mia_parking.* TO 'mia_app'@'localhost';
+No global privileges are required by the application. Use the same host/port
+and schema name in the connection settings below. If using a remote server,
+ask its administrator for the correct account and secure connection settings.
+
+5. CONNECTION SETTINGS AND STARTUP (WINDOWS POWERSHELL)
+Run these in the same terminal that will launch Java:
+  $env:MIA_DB_URL = 'jdbc:mysql://localhost:3306/mia_parking'
+  $env:MIA_DB_USER = 'mia_app'
+  $miaPassword = Read-Host 'MySQL password' -AsSecureString
+  $env:MIA_DB_PASSWORD = [System.Net.NetworkCredential]::new('', $miaPassword).Password
+  java -jar project.jar
+The password is entered locally; do not paste it into Git, the report or chat.
+The GUI uses the imported deployment and restores its sessions and billing.
+To check recovery without opening the GUI:
+  java -cp project.jar mia.parking.demo.SubmissionDataDemo verify
+This verifier expects the supplied 10,000-bay installation.
+Close the application normally to stop devices and finish pending database work.
+After Java exits, clear credentials from this terminal if it is no longer needed:
+  Remove-Item Env:MIA_DB_PASSWORD
+To return to memory mode in a later run, remove MIA_DB_URL or use a fresh terminal.
+
+6. DEMONSTRATION DATA AND GUI CHECKLIST
+The supplied SQL was generated through the real Core API and simulated devices.
+It contains four CLOSED visits (ordinary cars in A and B, a subscriber in C,
+and a transport vehicle in C), payment/exit audit, four member accounts and a
+paid rolling-month transport plan. No bank details or real customer records are
+included. All space states start free. Member validity and monthly-plan dates
+are stored facts: a plan may need renewal if demonstrated after its expiry.
+
+Dashboard: verify 10,000 spaces, A/B/C floor/group filters and compact paging.
+Start simulation: devices connect; the configured scenario exercises a small
+set of journeys and deliberate anomalies, not 10,000 concurrent vehicles.
+Active Parking: enter a vehicle manually or continue a recovered visit.
+Sessions & Billing: inspect parking/exit evidence, pay a remaining balance,
+request an eligible exit and inspect receipts. Paid does not mean physically
+exited; EXIT_DETECTED closes the visit. Member invoices are distinct from
+ordinary parking card receipts.
+Alerts & Incidents: inspect faults, late arrivals and wrong-bay cases; record an
+operator decision where required. Do not dismiss a real unresolved obstruction.
+Members & Plans: inspect/update accounts and purchase or renew a transport plan.
+Gates & Sensors: observe online/offline/fault states and supported controls.
+Live Traffic / Statistics / Activity log: inspect real observations, historical
+counts and per-zone results. Events in the live feed are for the current run;
+persisted incidents and historical bills have their own pages.
+Stop & drain: stop admitting new scenario vehicles; existing journeys continue.
+Close and restart with the SAME database: occupancy, sessions and payments
+recover. Devices reconnect and report new status; ONLINE is not restored from
+an old run. Automatic snapshots are written to files/backups in persistent mode.
+
+7. CONFIGURATION AND A NEW INSTALLATION
+JSON is initialization/input data; MySQL holds the deployed configuration and
+runtime state. Editing airport/pricing JSON does NOT replace an existing DB.
+For a different installation, use a NEW empty database and initialize it once:
+  java -cp project.jar mia.parking.demo.RecoveryDemo init files/config/airport-10000.json files/config/pricing-operations.json
+For the same layout plus four fresh sample visits and relative-date members:
+  java -cp project.jar mia.parking.demo.SubmissionDataDemo init
+Do not run either initialization after importing db.sql. Existing deployments
+are rejected, never silently overwritten. Traffic scenario inputs must refer
+to gates, halls and space IDs that exist in the selected deployment.
+airport-10000.json shows zones, floors, groups, quantities, halls, gates,
+distances and operations rules. Quantities generate unique spaces dynamically.
+pricing-standard.json and pricing-flexible.json demonstrate the same schema
+with different tariffs. pricing-operations.json includes the full member rules.
+Detailed field/validation examples are in the source README.md and docs/ files.
+To compare the two simple pricing files without changing the installed DB:
+  java -cp project.jar mia.parking.core.PricingDemo
+
+8. TROUBLESHOOTING
+UnsupportedClassVersionError: install Java 25+ and check which java is on PATH.
+Configuration file missing: start in the extracted folder containing files/.
+No suitable driver: use the delivered project.jar, not original-project.jar.
+Access denied: check the user/password and the matching MySQL host grant.
+Connection refused: check the MySQL service, port and MIA_DB_URL.
+No deployment exists: import db.sql OR initialize the new DB once (section 7).
+Unexpected old capacity: you are restoring a different database; do not delete
+it. Select a new database and import the intended configuration/export.
+Never start two writable GUI instances against the same deployment. Close the
+first one before opening another; revision checks reject stale writers.
+Use a local writable folder so automatic backups can be created.
+
+9. REBUILD AND REPACKAGE (DEVELOPERS ONLY)
+With JDK 25+ and Maven installed, from the extracted source root:
+  mvn test
+  mvn package
+The executable artifact is target/project.jar. Runtime dependencies are bundled.
+MySQL integration tests additionally use MIA_TEST_DB_URL, MIA_TEST_DB_USER and
+MIA_TEST_DB_PASSWORD pointing at a separate test database with table creation
+and deletion privileges. Do not point these at a valuable deployment.
+After package, test production classes loaded from the JAR:
+  mvn test -Ppackaged-acceptance "-Dtest=*GuiTest,Gui*Test"
+For a submission directory (PowerShell; Git available):
+  ./package-submission.ps1 -OutputDirectory C:/new/submission -DbSql C:/exports/db.sql
+The destination must not exist. The script builds, copies the JAR/README and
+creates sources.zip/files.zip. Supply the verified SQL export separately.
+The team must still complete project-report.pdf and its 15-18 minute Youku
+video (each member 5-6 minutes). Packaging does not invent a final report.
