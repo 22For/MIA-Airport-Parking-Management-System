@@ -3,5 +3,6 @@ out/
 *.iml
 target/
 /files/backups/
+/dist/
 /Description/
 /Step[1-3]/

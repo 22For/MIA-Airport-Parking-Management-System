@@ -1,0 +1,44 @@
+param(
+    [Parameter(Mandatory=$true)][string]$OutputDirectory,
+    [string]$DbSql,
+    [string]$Maven = 'mvn',
+    [switch]$SkipTests
+)
+$ErrorActionPreference = 'Stop'
+$miaRoot = $PSScriptRoot
+$miaOutput = [System.IO.Path]::GetFullPath($OutputDirectory)
+if (Test-Path -LiteralPath $miaOutput) { throw 'OutputDirectory already exists; choose a NEW folder.' }
+if ($DbSql -and !(Test-Path -LiteralPath $DbSql -PathType Leaf)) { throw 'DbSql file does not exist.' }
+Push-Location $miaRoot
+try {
+    $miaArgs = @('package', '-Dstyle.color=never')
+    if ($SkipTests) { $miaArgs += '-DskipTests' }
+    & $Maven @miaArgs
+    if ($LASTEXITCODE -ne 0) { throw 'Maven package failed.' }
+    $miaTracked = @(git ls-files)
+    if ($LASTEXITCODE -ne 0) { throw 'Packaging needs a Git checkout to exclude private/untracked files.' }
+    Add-Type -AssemblyName System.IO.Compression
+    New-Item -ItemType Directory -Path $miaOutput | Out-Null
+    Copy-Item -LiteralPath (Join-Path $miaRoot 'target/project.jar') -Destination (Join-Path $miaOutput 'project.jar')
+    Copy-Item -LiteralPath (Join-Path $miaRoot 'README.txt') -Destination (Join-Path $miaOutput 'README.txt')
+    function Write-MiaZip([string]$name, [string[]]$paths) {
+        $stream = [System.IO.File]::Open((Join-Path $miaOutput $name), [System.IO.FileMode]::CreateNew)
+        $zip = [System.IO.Compression.ZipArchive]::new($stream, [System.IO.Compression.ZipArchiveMode]::Create)
+        try {
+            foreach ($path in $paths) {
+                $entry = $zip.CreateEntry($path.Replace('\','/'), [System.IO.Compression.CompressionLevel]::Optimal)
+                $source = [System.IO.File]::OpenRead((Join-Path $miaRoot $path))
+                $destination = $entry.Open()
+                try { $source.CopyTo($destination) } finally { $source.Dispose(); $destination.Dispose() }
+            }
+        } finally { $zip.Dispose(); $stream.Dispose() }
+    }
+    $miaSources = @($miaTracked | Where-Object { $_ -match '^src/(main|test)/java/.+\.java$|^docs/.+\.md$|^(pom.xml|README.md|README.txt|package-submission.ps1)$' })
+    $miaResources = @($miaTracked | Where-Object { $_ -match '^files/(config|resources)/' })
+    if (!$miaSources -or !$miaResources) { throw 'No tracked source/configuration files found.' }
+    Write-MiaZip 'sources.zip' $miaSources
+    Write-MiaZip 'files.zip' $miaResources
+    if ($DbSql) { Copy-Item -LiteralPath $DbSql -Destination (Join-Path $miaOutput 'db.sql') }
+    Write-Output "Prepared: $miaOutput"
+    Write-Output 'Still required: final project-report.pdf with the Youku video URL.'
+} finally { Pop-Location }
