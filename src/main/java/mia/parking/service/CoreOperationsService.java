@@ -20,5 +20,16 @@ public interface CoreOperationsService {
     List<CoreRecord> getOperationalRecords();
     List<CoreOperationsView.VisitDetails> getVisitHistory(Instant fromInclusive, Instant toExclusive);
     CoreOperationsView.Statistics statistics(Instant fromInclusive, Instant toExclusive, Duration sampleInterval);
+    /** Same UTC windows as statistics(); occupancy is scoped by physical bay, traffic/travel by assigned zone. */
+    default CoreOperationsView.Statistics statisticsForZone(String zoneId, Instant fromInclusive,
+            Instant toExclusive, Duration sampleInterval) {
+        throw new UnsupportedOperationException("Zone history is not available from this implementation");
+    }
+    default OperationsDetailsView.BayDetails getBayDetails(String spaceId) {
+        throw new UnsupportedOperationException("Bay details are not available from this implementation");
+    }
+    default OperationsDetailsView.SessionDetails getSessionDetails(UUID sessionId) {
+        throw new UnsupportedOperationException("Session details are not available from this implementation");
+    }
     void requestEntrance(UUID sessionId, String gateId);
 }
