@@ -48,6 +48,13 @@ class TrafficSimulationDemoTest {
         assertTrue(commercial.session().exitTime().isBefore(first.session().leaveSpaceTime()));
         assertEquals("H2", commercial.originalRequest().hall().id());
         assertEquals(VehicleKind.COMMERCIAL, commercial.session().vehicle().kind());
+        var measuredFlow = scenario.flows().get(1);
+        assertNull(measuredFlow.vehicleKind());
+        assertEquals(new VehicleDimensions(6200, 2280, 2800), measuredFlow.dimensions());
+        var assignedBay = layout.bays().stream()
+                .filter(bay -> bay.space().spaceId().equals(commercial.session().spaceId()))
+                .findFirst().orElseThrow();
+        assertTrue(layout.operations().rule(assignedBay.group().groupId()).vehicles().contains(VehicleKind.COMMERCIAL));
         assertNotEquals(first.session().spaceId(), commercial.session().spaceId());
         assertEquals(2, visits.stream().map(v -> layout.bays().stream()
                 .filter(b -> b.space().spaceId().equals(v.session().spaceId())).findFirst().orElseThrow().space().zone())

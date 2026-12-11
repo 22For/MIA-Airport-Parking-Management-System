@@ -24,6 +24,16 @@ public final class SimulatedEntryTerminal extends SimulatedDevice implements Ent
         emit(DeviceEventType.ENTRY_DETECTED, null, null, Objects.requireNonNull(vehicle, "vehicle"), null);
     }
 
+    /** Captures a plate and dimensions, then returns the same classified vehicle sent to Core. */
+    public Vehicle simulateVehicleDetected(String plate, String country, VehicleDimensions dimensions) {
+        Objects.requireNonNull(dimensions, "dimensions");
+        var vehicle = new Vehicle(plate, country, dimensions.classify());
+        String observation = "Entrance detection: %d x %d x %d mm (L/W/H), %s".formatted(
+                dimensions.lengthMm(), dimensions.widthMm(), dimensions.heightMm(), vehicle.kind());
+        emit(DeviceEventType.ENTRY_DETECTED, null, null, vehicle, observation);
+        return vehicle;
+    }
+
     /** Reports a physical entrance crossing; the session ID may be unknown. */
     public void simulateEntrancePassage(@Nullable UUID sessionId, Vehicle vehicle) {
         emit(DeviceEventType.ENTRY_PASSED, sessionId, null, Objects.requireNonNull(vehicle, "vehicle"), null);

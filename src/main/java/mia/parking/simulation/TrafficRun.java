@@ -42,7 +42,7 @@ import mia.parking.service.ParkingException;
 
 /** Device wiring and traffic actions used by both playback modes. The driver owns all mutations. */
 final class TrafficRun implements AutoCloseable {
-    private record Arrival(TrafficScenario.Flow flow, Hall hall, Vehicle vehicle) {}
+    private record Arrival(TrafficScenario.Flow flow, Hall hall, String plate) {}
     private record Visit(TrafficScenario.Flow flow, Vehicle vehicle, EntryResult entry) {}
 
     private final Clock clock;
@@ -183,7 +183,7 @@ final class TrafficRun implements AutoCloseable {
             for (int car = 0; car < flow.count(); car++) {
                 checkClosing();
                 String plate = flowPrefix + (car + 1);
-                schedule.at(arrival, ADMISSION, () -> offer(new Arrival(flow, hall, new Vehicle(plate, "US", flow.vehicleKind()))));
+                schedule.at(arrival, ADMISSION, () -> offer(new Arrival(flow, hall, plate)));
                 if (car + 1 < flow.count()) arrival = arrival.plusSeconds(flow.arrivalIntervalSeconds());
             }
         }
@@ -191,7 +191,7 @@ final class TrafficRun implements AutoCloseable {
 
     private void offer(Arrival arrival) {
         waiting.addLast(arrival);
-        if (!canAdmit()) log(arrival.vehicle().plateNumber() + " waiting for a traffic slot");
+        if (!canAdmit()) log(arrival.plate() + " waiting for a traffic slot");
         admitWaiting();
     }
 
@@ -202,7 +202,7 @@ final class TrafficRun implements AutoCloseable {
     private void admitWaiting() {
         if (waiting.isEmpty() || !canAdmit()) return;
         var arrival = waiting.removeFirst();
-        enter(arrival.flow(), arrival.hall(), arrival.vehicle());
+        enter(arrival.flow(), arrival.hall(), arrival.plate());
         if (canAdmit()) resumeWaiting();
     }
 
@@ -215,9 +215,9 @@ final class TrafficRun implements AutoCloseable {
         if (!waiting.isEmpty()) schedule.at(clock.instant(), ADMISSION, this::admitWaiting);
     }
 
-    private void enter(TrafficScenario.Flow flow, Hall hall, Vehicle vehicle) {
+    private void enter(TrafficScenario.Flow flow, Hall hall, String plate) {
         checkClosing();
-        entryTerminal.simulateVehicleDetected(vehicle);
+        Vehicle vehicle = entryTerminal.simulateVehicleDetected(plate, "US", flow.cameraDimensions());
         verifyDevices();
         var request = new EntryRequest(UUID.randomUUID(), vehicle, null, hall, null, null,
                 null, false, false, flow.tariffOptionId(), scenario.entranceGateId());

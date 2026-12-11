@@ -83,6 +83,9 @@ set of journeys and deliberate anomalies, not 10,000 concurrent vehicles.
 The initial speed is 10x. Use 1x on slower machines. At 60x, the scenario
 starts after all devices report online and vehicle tasks can run during a
 self-test sweep.
+The demo traffic includes a vehicle measured at 6200 x 2280 x 2800 mm.
+See the entrance detection message in Activity log for its measurements.
+The camera classifies it as commercial and Core selects a suitable bay.
 Active Parking: enter a vehicle manually or continue a recovered visit.
 Sessions & Billing: inspect parking/exit evidence, pay a remaining balance,
 request an eligible exit and inspect receipts. Paid does not mean physically

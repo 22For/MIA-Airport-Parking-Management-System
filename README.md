@@ -89,8 +89,14 @@ and sensor faults. Core decides allocations, payments, incidents, and gate permi
 
 Optional program arguments in order are `[scenario-json] [airport-json] [pricing-json]`. The
 scenario names explicit entrance and exit gates from the airport config. Each flow sets the
-vehicle count, first arrival, arrival interval, destination hall, vehicle category, driving
-times, and actual parking duration. Mix halls and vehicle categories to vary the zone demand.
+vehicle count, first arrival, arrival interval, destination hall, driving times, and actual
+parking duration. Set either `dimensions` with positive integer `lengthMm`, `widthMm`, and
+`heightMm`, or `vehicleKind` to use the existing presets. The simulated entrance camera
+records the dimensions and passes the inferred vehicle category to Core for allocation.
+The sample classifier treats a vehicle as commercial above 5,000 × 2,050 × 2,200 mm on
+any axis. Within those limits it treats a vehicle up to 3,000 × 1,200 × 1,800 mm on all
+axes as a motorcycle. Other vehicles are cars. These cutoffs are assumptions for the
+demonstration. Mix halls and vehicle sizes to vary zone demand.
 Times in the flow and fault entries are simulated seconds. An omitted first arrival or
 interval defaults to zero, so a flow can start multiple vehicles at the same logical time.
 Set `tariffOptionId` to select a planned stay, or omit it to use the configured default.
