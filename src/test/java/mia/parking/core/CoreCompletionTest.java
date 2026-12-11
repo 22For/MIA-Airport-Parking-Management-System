@@ -169,6 +169,27 @@ class CoreCompletionTest extends OperationsFixture {
         assertEquals(OccupancyStatus.RESERVED, bay(owner).occupancy());
         assertTrue(core.getIncidents().getFirst().cleared());
     }
+    @Test void clearedWrongBayCanBeFinedWithoutReoccupyingItsOwnersBay() {
+        var intruder = core.enter(request(null)); var owner = core.enter(request(null));
+        core.onDeviceEvent(observe(intruder, owner.spaceId(), DeviceEventType.SPACE_ARRIVED));
+        var stale = incident(CoreRecord.IncidentType.WRONG_BAY);
+        core.onDeviceEvent(observe(intruder, owner.spaceId(), DeviceEventType.SPACE_LEFT));
+        var cleared = incident(CoreRecord.IncidentType.WRONG_BAY);
+        assertTrue(cleared.cleared()); assertFalse(cleared.fineConfirmed());
+        rejects(ErrorCode.INVALID_STATE, () -> core.resolveIncident(resolution(stale, CoreRecord.Action.CONFIRM_FINE)));
+        var decisionRequest = resolution(cleared, CoreRecord.Action.CONFIRM_FINE);
+        var decision = core.resolveIncident(decisionRequest);
+        assertEquals(new BigDecimal("30"), decision.fine());
+        assertEquals(decision, core.resolveIncident(decisionRequest));
+        rejects(ErrorCode.INVALID_STATE, () -> core.resolveIncident(resolution(incident(CoreRecord.IncidentType.WRONG_BAY), CoreRecord.Action.CONFIRM_FINE)));
+        assertEquals(OccupancyStatus.RESERVED, bay(owner).occupancy());
+        register(owner); core.onDeviceEvent(event(owner, DeviceEventType.SPACE_ARRIVED));
+        assertEquals(OccupancyStatus.OCCUPIED, bay(owner).occupancy());
+        register(intruder); core.onDeviceEvent(event(intruder, DeviceEventType.SPACE_ARRIVED));
+        time.set(time.get().plusSeconds(60)); core.onDeviceEvent(event(intruder, DeviceEventType.SPACE_LEFT));
+        assertEquals(0, core.chargeDetails(intruder.sessionId()).total().add(new BigDecimal("30")).compareTo(visit(intruder).amountDue()));
+    }
+
     @Test void accessibleMisuseNeedsVerifiedFineAndStaleOrReplayedCommandsCannotDoubleCharge() {
         var entry = core.enter(request(null)); core.onDeviceEvent(observe(entry, "ACCESS-001", DeviceEventType.SPACE_ARRIVED));
         var status = incident(CoreRecord.IncidentType.ACCESSIBILITY_MISUSE);

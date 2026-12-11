@@ -54,6 +54,15 @@ final class JournalValidator {
                                 && layout.bays().stream().anyMatch(b -> b.space().spaceId().equals(i.spaceId()) && b.space().accessible()), "Invalid accessible-bay incident");
                         require(replay.incidents().stream().noneMatch(s -> !s.cleared() && s.incident().type() == i.type()
                                 && Objects.equals(s.incident().sessionId(), i.sessionId()) && Objects.equals(s.incident().spaceId(), i.spaceId())), "Duplicate active intrusion");
+                    } else if (i.type() == CoreRecord.IncidentType.SECURITY_REPORT) {
+                        var report = replay.securityReport(i.id()).orElse(null);
+                        require(report != null && i.eventId() == null && i.deviceId() == null
+                                && report.at().equals(i.at()) && report.sequence() + 1 == i.sequence()
+                                && Objects.equals(report.request().sessionId(), i.sessionId())
+                                && Objects.equals(report.request().spaceId(), i.spaceId())
+                                && Objects.equals(visit == null ? null : visit.vehicle(), i.vehicle())
+                                && i.detail().equals(report.request().type() + " reported by " + report.request().operator() + ": " + report.request().note()),
+                                "Patrol incident has no matching report");
                     } else if (i.type() == CoreRecord.IncidentType.NO_SHOW) {
                         require(visit != null && visit.parkingStartTime() == null && i.at().isAfter(visit.arrivalDeadline())
                                 && snapshot.operations().alerts().stream().anyMatch(a -> a.type() == AlertView.Type.ARRIVAL_TIMEOUT && visit.sessionId().equals(a.sessionId())), "Invalid no-show incident");
@@ -71,9 +80,9 @@ final class JournalValidator {
                     var state = replay.status(incident);
                     require(state.version() == d.expectedVersion(), "Broken incident decision sequence");
                     if (d.action() == CoreRecord.Action.CONFIRM_FINE) {
-                        BigDecimal configured = layout.operations().fines().get(incident.type().name());
+                        BigDecimal configured = layout.operations().fines().get(replay.fineRule(incident));
                         require(configured != null && configured.signum() > 0 && configured.compareTo(d.fine()) == 0 && !state.fineConfirmed()
-                                && incident.sessionId() != null && !(state.cleared() && incident.type() == CoreRecord.IncidentType.WRONG_BAY), "Invalid or duplicate fine");
+                                && incident.sessionId() != null, "Invalid or duplicate fine");
                     } else require(d.fine().signum() == 0, "Non-fine action has an amount");
                     if (d.action() == CoreRecord.Action.CLEAR) require(!state.cleared(), "Duplicate clearance");
                     if (d.action() == CoreRecord.Action.EXTEND_EXIT) require((incident.type() == CoreRecord.IncidentType.LATE_EXIT || incident.type() == CoreRecord.IncidentType.NO_SHOW) && d.exitPermitUntil() != null
@@ -109,6 +118,27 @@ final class JournalValidator {
                     var invoice = replay.find(s.invoiceId()).filter(CoreRecord.Invoice.class::isInstance).map(CoreRecord.Invoice.class::cast).orElse(null);
                     require(invoice != null && !s.at().isBefore(invoice.at()) && !replay.paid(s.invoiceId())
                             && invoice.amount().compareTo(s.amount()) == 0 && invoice.currency().equals(s.currency()), "Invalid/duplicate member settlement");
+                }
+                case CoreRecord.SecurityReport r -> {
+                    var request = r.request();
+                    var visit = request.sessionId() == null ? null : sessions.get(request.sessionId());
+                    require(request.sessionId() == null || visit != null, "Patrol report has no visit");
+                    require(visit == null || (!request.observedAt().isBefore(visit.entryTime())
+                            && (visit.exitTime() == null || !request.observedAt().isAfter(visit.exitTime()))), "Invalid patrol observation time");
+                    require(request.spaceId() == null || snapshot.spaces().stream().anyMatch(s -> s.spaceId().equals(request.spaceId())), "Unknown patrol space");
+                    require(request.type() == SecurityReportRequest.Type.GENERAL || (visit != null && request.spaceId() != null), "Incomplete violation report");
+                    if (request.type() == SecurityReportRequest.Type.WRONG_BAY)
+                        require(!visit.spaceId().equals(request.spaceId()), "Patrol wrong-bay report names the assigned bay");
+                    if (request.type() == SecurityReportRequest.Type.ACCESSIBILITY_MISUSE)
+                        require(layout.bays().stream().anyMatch(b -> b.space().spaceId().equals(request.spaceId()) && b.space().accessible()), "Invalid patrol accessibility report");
+                    require(snapshot.operations().journal().stream().anyMatch(i -> i instanceof CoreRecord.Incident incident
+                            && incident.type() == CoreRecord.IncidentType.SECURITY_REPORT && incident.id().equals(r.incidentId())), "Missing patrol incident");
+                }
+                case CoreRecord.FlightSchedule f -> {
+                    var before = replay.flightSchedule(layout.operations().flights());
+                    require(f.request().expectedVersion() == before.version()
+                            && (before.updatedAt() == null || !f.at().isBefore(before.updatedAt()))
+                            && f.request().flights().stream().allMatch(flight -> layout.halls().contains(flight.hall())), "Invalid timetable update");
                 }
                 case CoreRecord.ZoneChange z -> {
                     long total = layout.bays().stream().filter(b -> b.space().zone().equals(z.zoneId())).count();

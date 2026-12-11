@@ -964,6 +964,96 @@ class MySqlRecoveryTest {
                 .filter(s -> s.spaceId().equals("ACCESS-001")).findFirst().orElseThrow().occupancy());
         assertEquals(OccupancyStatus.RESERVED, bay(cleared, entry).occupancy());
     }
+    @Test void clearedWrongBayFineSurvivesRecoveryBackupAndPayment(@TempDir Path temp) throws Exception {
+        var core = initializeComplete(); var entry = core.enter(completeRequest(null));
+        core.reportDeviceStatus(new DeviceView("patrol-sensor", DeviceView.DeviceType.SPACE_SENSOR, "FAR-001", DeviceView.Status.ONLINE, time.get(), null));
+        for (var type : List.of(DeviceEventType.SPACE_ARRIVED, DeviceEventType.SPACE_LEFT))
+            core.onDeviceEvent(new DeviceEvent(UUID.randomUUID(), "patrol-sensor", type, time.get(), entry.sessionId(), "FAR-001", null, null));
+        core = EntryParkingService.recover(store, clock);
+        var cleared = core.getIncidents().getFirst(); assertTrue(cleared.cleared());
+        var fine = new IncidentResolutionRequest(UUID.randomUUID(), cleared.incident().id(), cleared.version(), CoreRecord.Action.CONFIRM_FINE,
+                "PATROL", "Vehicle evaded the officer; evidence subsequently checked", null);
+        var decision = core.resolveIncident(fine);
+        register(core, entry); core.onDeviceEvent(event(entry, DeviceEventType.SPACE_ARRIVED));
+        time.set(time.get().plusSeconds(60)); core.onDeviceEvent(event(entry, DeviceEventType.SPACE_LEFT));
+        var archive = temp.resolve("cleared-fine.json"); CoreBackup.exportTo(store, archive, clock);
+        var restored = CoreBackup.restoreInto(destination().store(), archive, clock);
+        assertEquals(decision, restored.resolveIncident(fine));
+        assertEquals(0, new BigDecimal("34.00").compareTo(restored.findSession(entry.sessionId()).orElseThrow().amountDue()));
+        assertEquals(OccupancyStatus.FREE, restored.dashboard().spaces().stream().filter(s -> s.spaceId().equals("FAR-001")).findFirst().orElseThrow().occupancy());
+        var payment = new PaymentRequest(UUID.randomUUID(), entry.sessionId(), new BigDecimal("34.00"), Currency.getInstance("EUR"), PaymentMethod.CARD);
+        assertEquals(PaymentStatus.PAID, restored.pay(payment).status());
+        assertEquals(0, restored.findSession(entry.sessionId()).orElseThrow().amountDue().signum());
+    }
+    @Test void patrolReportsFineAndTimetableSurviveUpgradeBackupAndReplay(@TempDir Path temp) throws Exception {
+        var core = initializeComplete(); var entry = core.enter(completeRequest(null));
+        var before = core.getSessionDetails(entry.sessionId()).visit();
+        // Existing version-5 deployments are upgraded by the first managed operation, without recreation.
+        try (var c = connection(); var s = c.createStatement()) { s.executeUpdate("UPDATE " + prefix + "deployment SET format_version=5 WHERE id=1"); }
+        core = EntryParkingService.recover(store, clock);
+        var input = new SecurityReportRequest(UUID.randomUUID(), time.get(), "PATROL-2", entry.sessionId(), "FAR-001",
+                SecurityReportRequest.Type.WRONG_BAY, "Officer observation, not a sensor event");
+        var report = core.reportSecurityObservation(input);
+        assertEquals(ParkingSnapshot.CURRENT_VERSION, store.load().orElseThrow().snapshot().formatVersion());
+        assertTrue(store.load().orElseThrow().snapshot().events().isEmpty());
+        var fine = new IncidentResolutionRequest(UUID.randomUUID(), report.incidentId(), 0, CoreRecord.Action.CONFIRM_FINE, "CONTROL", "Verified", null);
+        var decision = core.resolveIncident(fine);
+        var flights = new FlightScheduleUpdateRequest(UUID.randomUUID(), 0,
+                List.of(new FlightView("FUTURE-1", "Future Air", new Hall("H2"), time.get().plusSeconds(3600), true)), "OPS", "New service date");
+        var timetable = core.updateFlightSchedule(flights);
+        var recovered = EntryParkingService.recover(store, clock);
+        var after = recovered.getSessionDetails(entry.sessionId()).visit();
+        assertEquals(before.session(), after.session()); assertEquals(before.originalRequest(), after.originalRequest());
+        assertEquals(0, new BigDecimal("30").compareTo(after.confirmedFines()));
+        assertEquals(List.of(report), recovered.getSecurityReports()); assertEquals(timetable, recovered.getFlightSchedule());
+        assertEquals(report, recovered.reportSecurityObservation(input)); assertEquals(timetable, recovered.updateFlightSchedule(flights));
+        assertEquals(decision, recovered.resolveIncident(fine));
+        var archive = temp.resolve("managed-operations.json"); CoreBackup.exportTo(store, archive, clock);
+        var restored = CoreBackup.restoreInto(destination().store(), archive, clock);
+        assertEquals(recovered.getOperationalRecords(), restored.getOperationalRecords());
+        assertEquals(timetable, restored.getFlightSchedule()); assertEquals(report, restored.reportSecurityObservation(input));
+        var accepted = restored.enter(new EntryRequest(UUID.randomUUID(), new Vehicle("NEW-FLIGHT", "US"), null, null, "Future Air", null, null, false, false, "H2"));
+        assertEquals(new Hall("H2"), restored.getSessionDetails(accepted.sessionId()).visit().session().hall());
+    }
+    @Test void failedPatrolAndTimetableWritesLeaveNoPartialRecords() throws Exception {
+        var core = initializeComplete(); var entry = core.enter(completeRequest(null));
+        var before = store.load().orElseThrow();
+        var report = new SecurityReportRequest(UUID.randomUUID(), time.get(), "PATROL", entry.sessionId(), "FAR-001", SecurityReportRequest.Type.WRONG_BAY, "Test write rollback");
+        var count = new java.util.concurrent.atomic.AtomicInteger();
+        var failingStore = new JdbcCoreStore(() -> {
+            Connection connection = connection();
+            return (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(), new Class<?>[]{Connection.class}, (proxy, method, arguments) -> {
+                if (method.getName().equals("prepareStatement") && arguments[0] instanceof String sql
+                        && sql.startsWith("INSERT INTO " + prefix + "operations_log") && count.incrementAndGet() == 2)
+                    throw new SQLException("Test second-journal-row failure");
+                try { return method.invoke(connection, arguments); } catch (InvocationTargetException ex) { throw ex.getCause(); }
+            });
+        }, prefix);
+        var failing = EntryParkingService.recover(failingStore, clock);
+        assertThrows(PersistenceException.class, () -> failing.reportSecurityObservation(report));
+        assertEquals(before, store.load().orElseThrow());
+        var recovered = EntryParkingService.recover(store, clock); assertTrue(recovered.getSecurityReports().isEmpty());
+        assertTrue(recovered.getIncidents().isEmpty());
+        var badSchedule = EntryParkingService.recover(new JdbcCoreStore(() -> failInsert(connection(), "operations_log"), prefix), clock);
+        assertThrows(PersistenceException.class, () -> badSchedule.updateFlightSchedule(new FlightScheduleUpdateRequest(UUID.randomUUID(), 0,
+                List.of(new FlightView("F", "Air", new Hall("H1"), time.get(), true)), "OPS", "Rollback")));
+        assertEquals(before, store.load().orElseThrow());
+    }
+    @Test void patrolUnknownCommitOutcomeReplaysOnceAfterRecovery() throws Exception {
+        var core = initializeComplete(); var entry = core.enter(completeRequest(null));
+        var armed = new AtomicBoolean();
+        var uncertain = EntryParkingService.recover(new JdbcCoreStore(() -> {
+            var connection = connection(); return armed.get() ? wrap(connection, true) : connection;
+        }, prefix), clock);
+        armed.set(true);
+        var request = new SecurityReportRequest(UUID.randomUUID(), time.get(), "PATROL", entry.sessionId(), "FAR-001", SecurityReportRequest.Type.GENERAL, "Lost acknowledgement");
+        assertThrows(PersistenceException.class, () -> uncertain.reportSecurityObservation(request));
+        var recovered = EntryParkingService.recover(store, clock);
+        var report = recovered.reportSecurityObservation(request);
+        assertEquals(List.of(report), recovered.getSecurityReports()); assertEquals(1, recovered.getIncidents().size());
+        long revision = store.load().orElseThrow().revision();
+        assertEquals(report, recovered.reportSecurityObservation(request)); assertEquals(revision, store.load().orElseThrow().revision());
+    }
     @Test void journalWriteFailureRollsBackPhysicalEventAndDoesNotMarkAnotherBayOccupied() throws Exception {
         var core = initializeComplete(); var entry = core.enter(completeRequest(null));
         var failing = EntryParkingService.recover(new JdbcCoreStore(() -> failInsert(connection(), "operations_log"), prefix), clock);
@@ -1008,7 +1098,7 @@ class MySqlRecoveryTest {
         try (var c = connection(); var s = c.createStatement()) { s.executeUpdate("UPDATE " + prefix + "deployment SET format_version=4 WHERE id=1"); s.executeUpdate("DROP TABLE " + prefix + "operations_log"); }
         store.createSchema(); var recovered = EntryParkingService.recover(store, clock); var before = recovered.getMembers();
         recovered.enter(request()); assertEquals(before, EntryParkingService.recover(store, clock).getMembers());
-        assertEquals(5, store.load().orElseThrow().snapshot().formatVersion());
+        assertEquals(ParkingSnapshot.CURRENT_VERSION, store.load().orElseThrow().snapshot().formatVersion());
     }
     @Test void periodicBackupRetriesErrorsAdvancesWithClockAndStopsCleanly(@TempDir Path temp) throws Exception {
         var core = initializeComplete(); Path directory = temp.resolve("backups"); Files.writeString(directory, "blocks creation");

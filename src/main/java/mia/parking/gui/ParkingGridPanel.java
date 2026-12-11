@@ -9,376 +9,303 @@ import mia.parking.dto.*;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import java.awt.*;
-import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.List;
 import java.util.function.Consumer;
 
-/** Filterable, zone-aware parking monitor with status and session details. */
+/** Configuration-driven bay grid. Reservation ownership and physical observations are separate. */
 public final class ParkingGridPanel extends JPanel {
-    private static final Color INK = new Color(39, 53, 74);
-    private static final Color MUTED = new Color(112, 128, 150);
-
-    private final JPanel header = new JPanel(new BorderLayout());
-    private final JLabel contextLabel = new JLabel();
-    private final JPanel filters = new JPanel();
-    private final JPanel zoneFilters = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 1));
-    private final JPanel structureFilters = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 1));
-    private final JPanel areaFilters = new JPanel(new GridLayout(0, 5, 4, 4));
-    private final JScrollPane filterStrip = new JScrollPane(filters);
-    private final JPanel slots = new JPanel(new GridLayout(0, 10, 4, 4));
-    private final JPanel legend = new JPanel(new GridLayout(2, 3, 4, 4));
-    private final JPanel details = new JPanel(new BorderLayout(10, 0));
-    private final JPanel detailFields = new JPanel(new GridLayout(2, 3, 10, 8));
-    private final JButton disableSpaceButton = new JButton("Disable space");
-    private final JButton enableSpaceButton = new JButton("Enable space");
-    private final JComboBox<String> groupSelector = new JComboBox<>();
+    private static final Object ALL = new Object() { @Override public String toString() { return "All groups"; } };
+    private final int pageSize;
+    private final boolean compact;
+    private final JPanel slots = new UiTheme.WrapPanel(8, 8);
+    private final JPanel detailFields = new JPanel(new GridLayout(2, 3, 12, 8));
     private final Map<String, ParkingSpace> metadata = new HashMap<>();
-    private final Map<String, SpaceView> views = new HashMap<>();
+    private final Map<String, SpaceView> views = new LinkedHashMap<>();
     private final Map<String, SessionView> sessions = new HashMap<>();
+    private final Map<String, CoreOperationsView.SpacePolicy> policies = new HashMap<>();
     private final Map<String, VisualAlert> visualAlerts = new HashMap<>();
-    private final Map<String, JButton> tiles = new HashMap<>();
-    private String selectedId;
-    private String selectedZone;
-    private int selectedFloor = -1;
-    private String selectedGroup;
-    private int selectedAreaIndex;
-    private boolean refreshingFilters;
-    private Consumer<OperationalStatus> spaceOperationHandler = ignored -> { };
+    private final Set<String> faultedBays = new HashSet<>();
+    private final Map<String, JButton> tiles = new LinkedHashMap<>();
+    private final JComboBox<String> zoneSelector = new JComboBox<>();
+    private final JLabel floorLabel = new JLabel("No zone selected");
+    private final JComboBox<Object> groupSelector = new JComboBox<>();
+    private final JLabel groupDescription = new JLabel("Choose a bay group to see its use.");
+    private final JLabel contextLabel = new JLabel("No spaces loaded"), groupRate = new JLabel(" ");
+    private final JButton previous = UiTheme.button("‹", false), next = UiTheme.button("›", false);
+    private final JButton disableSpaceButton = UiTheme.button("Disable space", false), enableSpaceButton = UiTheme.button("Enable space", false);
+    private final JButton more = UiTheme.button("View details", false);
+    private String selectedId, selectedZone, selectedGroup;
+    private int selectedFloor = -1, selectedAreaIndex;
+    private boolean refreshingFilters, flashPhase;
+    private List<ZoneView> configuredZones = List.of();
+    private Consumer<OperationalStatus> spaceOperationHandler = ignored -> {};
+    private Consumer<String> selectionHandler = ignored -> {};
+    private OperationsDetailsView.BayDetails bayDetails;
     private final javax.swing.Timer flashTimer;
-    private boolean flashPhase = true;
-
     public enum VisualAlert { UNAUTHORIZED_PARKING, OVERTIME }
 
-    public ParkingGridPanel() {
-        super(new BorderLayout(0, 10));
-        setBackground(Color.WHITE);
-        setBorder(new EmptyBorder(12, 14, 12, 14));
-
-        header.setOpaque(false);
-        JLabel title = new JLabel("Parking Space Monitor");
-        title.setForeground(INK); title.setFont(title.getFont().deriveFont(Font.BOLD, 17f));
-        contextLabel.setForeground(MUTED); contextLabel.setFont(contextLabel.getFont().deriveFont(11f));
-        header.add(title, BorderLayout.WEST); header.add(contextLabel, BorderLayout.EAST);
-
-        filters.setOpaque(false);
-        filters.setLayout(new BoxLayout(filters, BoxLayout.Y_AXIS));
-        zoneFilters.setOpaque(false);
-        structureFilters.setOpaque(false);
-        areaFilters.setOpaque(false);
-        filters.add(zoneFilters);
-        filters.add(structureFilters);
-        filters.add(areaFilters);
-        groupSelector.addActionListener(e -> {
-            if (!refreshingFilters && groupSelector.getSelectedItem() != null
-                    && !Objects.equals(selectedGroup, groupSelector.getSelectedItem())) {
-                selectedGroup = groupSelector.getSelectedItem().toString(); selectedAreaIndex = 0; refreshSelection();
-            }
-        });
-        filterStrip.setBorder(BorderFactory.createEmptyBorder());
-        filterStrip.setOpaque(false); filterStrip.getViewport().setOpaque(false);
-        filterStrip.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
-        filterStrip.setVerticalScrollBarPolicy(ScrollPaneConstants.VERTICAL_SCROLLBAR_NEVER);
-        filterStrip.setPreferredSize(new Dimension(0, 75));
-        slots.setBackground(Color.WHITE);
-        slots.setBorder(new EmptyBorder(2, 0, 2, 0));
-        JScrollPane slotScroll = new JScrollPane(slots);
-        slotScroll.setBorder(BorderFactory.createEmptyBorder());
-        slotScroll.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
-        slotScroll.getVerticalScrollBar().setUnitIncrement(14);
-        slots.setPreferredSize(new Dimension(370, 112));
-        slots.setMinimumSize(new Dimension(0, 112));
-        slots.setBorder(new EmptyBorder(3, 0, 3, 0));
-
-        legend.setOpaque(false);
-        legend.setBorder(new EmptyBorder(2, 0, 2, 0));
-        addLegend("Free", new Color(173, 184, 198), INK);
-        addLegend("Assigned / pending", new Color(32, 158, 101), Color.WHITE);
-        addLegend("Occupied", new Color(20, 132, 82), Color.WHITE);
-        addLegend("Disabled", new Color(40, 49, 63), Color.WHITE);
-        addLegend("Unauthorized parking", new Color(216, 65, 75), Color.WHITE);
-        addLegend("Overtime", new Color(232, 157, 32), Color.WHITE);
-
-        JPanel footer = new JPanel(); footer.setOpaque(false); footer.setLayout(new BoxLayout(footer, BoxLayout.Y_AXIS));
-        footer.add(legend); footer.add(Box.createVerticalStrut(8));
-        details.setOpaque(true); details.setBackground(new Color(246, 248, 252));
-        details.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(new Color(224, 231, 240)), new EmptyBorder(9, 11, 9, 11)));
-        detailFields.setOpaque(false);
-        details.add(detailFields, BorderLayout.CENTER);
-        JPanel actions = new JPanel(new GridLayout(2, 1, 0, 4));
-        actions.setOpaque(false);
-        styleOperationButton(disableSpaceButton, new Color(191, 57, 67));
-        styleOperationButton(enableSpaceButton, new Color(39, 91, 193));
-        disableSpaceButton.addActionListener(e -> spaceOperationHandler.accept(OperationalStatus.DISABLED));
-        enableSpaceButton.addActionListener(e -> spaceOperationHandler.accept(OperationalStatus.ENABLED));
-        actions.add(disableSpaceButton);
-        actions.add(enableSpaceButton);
-        details.add(actions, BorderLayout.EAST);
-        footer.add(details);
-
-        JPanel center = new JPanel(new BorderLayout(0, 9)); center.setOpaque(false);
-        center.add(filterStrip, BorderLayout.NORTH); center.add(slotScroll, BorderLayout.CENTER);
-        add(header, BorderLayout.NORTH); add(center, BorderLayout.CENTER); add(footer, BorderLayout.SOUTH);
-
-        flashTimer = new javax.swing.Timer(650, e -> {
-            flashPhase = !flashPhase;
-            tiles.forEach((id, button) -> { SpaceView view = views.get(id); if (view != null && view.occupancy() == OccupancyStatus.RESERVED) button.repaint(); });
-        });
-        flashTimer.start();
-    }
-
-    private void addLegend(String text, Color color, Color foreground) {
-        JPanel item = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 1)); item.setOpaque(false);
-        JLabel swatch = new JLabel("■"); swatch.setForeground(color); swatch.setFont(swatch.getFont().deriveFont(12f));
-        JLabel label = new JLabel(text); label.setForeground(new Color(92, 109, 133)); label.setFont(label.getFont().deriveFont(10.5f));
-        item.add(swatch); item.add(label); legend.add(item);
-    }
-
-    private void styleOperationButton(JButton button, Color color) {
-        button.setForeground(color);
-        button.setBackground(Color.WHITE);
-        button.setFocusPainted(false);
-        button.setOpaque(true);
-        button.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(new Color(211, 222, 239)),
-                new EmptyBorder(4, 8, 4, 8)));
-        button.setFont(button.getFont().deriveFont(Font.BOLD, 10f));
-    }
-
-    public void setSnapshot(DashboardView snapshot) {
-        metadata.clear(); views.clear(); sessions.clear(); tiles.clear();
-        for (SpaceView space : snapshot.spaces()) {
-            views.put(space.spaceId(), space);
-            metadata.put(space.spaceId(), new ParkingSpace(space.spaceId(), space.hall(), space.zone(), space.floor(),
-                    space.chargingAvailable(), space.accessible()));
-        }
-        // Awaiting-exit visits remain active after releasing the bay; list order is not ownership.
-        for (SessionView session : snapshot.activeSessions()) {
-            if (session.status() == SessionStatus.ASSIGNED || session.status() == SessionStatus.PARKED)
-                sessions.put(session.spaceId(), session);
-        }
-
-        List<SpaceView> ordered = orderedSpaces();
-        List<String> zones = ordered.stream().map(SpaceView::zone).distinct().sorted().toList();
-        if (!zones.contains(selectedZone)) selectedZone = zones.isEmpty() ? null : zones.get(0);
-        selectAvailableFloorAndGroup();
-        renderFilters(zones);
-        List<SpaceView> visible = filteredSpaces();
-        if (visible.stream().noneMatch(space -> space.spaceId().equals(selectedId))) {
-            selectedId = visible.stream().filter(space -> sessions.containsKey(space.spaceId()))
-                    .map(SpaceView::spaceId).findFirst().orElse(visible.isEmpty() ? null : visible.get(0).spaceId());
-        }
-        renderSlots(visible);
-        renderDetails();
-    }
-
-    private List<SpaceView> orderedSpaces() {
-        return views.values().stream().sorted(Comparator.comparing(SpaceView::zone)
-                .thenComparingInt(SpaceView::floor).thenComparing(space -> groupName(space))
-                .thenComparing(SpaceView::spaceId)).toList();
-    }
-
-    private String groupName(SpaceView space) { return space.groupId() == null ? "Ungrouped" : space.groupId(); }
-
-    private void selectAvailableFloorAndGroup() {
-        List<SpaceView> inZone = views.values().stream().filter(space -> Objects.equals(space.zone(), selectedZone)).toList();
-        List<Integer> floors = inZone.stream().map(SpaceView::floor).distinct().sorted().toList();
-        if (!floors.contains(selectedFloor)) selectedFloor = floors.isEmpty() ? -1 : floors.get(0);
-        List<String> groups = inZone.stream().filter(space -> space.floor() == selectedFloor).map(this::groupName).distinct().sorted().toList();
-        if (!groups.contains(selectedGroup)) selectedGroup = groups.isEmpty() ? null : groups.get(0);
-    }
-
-    private List<SpaceView> filteredSpaces() {
-        List<SpaceView> group = selectedGroupSpaces();
-        int from = Math.min(selectedAreaIndex * 50, group.size());
-        return group.subList(from, Math.min(from + 50, group.size()));
-    }
-
-    private List<SpaceView> selectedGroupSpaces() {
-        return orderedSpaces().stream().filter(space -> Objects.equals(space.zone(), selectedZone))
-                .filter(space -> space.floor() == selectedFloor).filter(space -> Objects.equals(groupName(space), selectedGroup)).toList();
-    }
-
-    private void renderFilters(List<String> zones) {
-        refreshingFilters = true;
-        zoneFilters.removeAll();
-        structureFilters.removeAll();
-        areaFilters.removeAll();
-        for (String zone : zones) zoneFilters.add(filterButton("Zone " + zone, Objects.equals(zone, selectedZone), () -> {
-            selectedZone = zone; selectedFloor = -1; selectedGroup = null; selectedAreaIndex = 0; refreshSelection();
-        }));
-
-        List<SpaceView> inZone = views.values().stream().filter(space -> Objects.equals(space.zone(), selectedZone)).toList();
-        List<Integer> floors = inZone.stream().map(SpaceView::floor).distinct().sorted().toList();
-        for (Integer floor : floors) structureFilters.add(filterButton("Floor " + floor, floor == selectedFloor,
-                () -> { selectedFloor = floor; selectedGroup = null; selectedAreaIndex = 0; refreshSelection(); }));
-
-        List<String> groups = inZone.stream().filter(space -> space.floor() == selectedFloor).map(this::groupName).distinct().sorted().toList();
-        groupSelector.removeAllItems();
-        groups.forEach(groupSelector::addItem);
-        if (selectedGroup != null) groupSelector.setSelectedItem(selectedGroup);
-        groupSelector.setToolTipText("Select an area or parking group");
-        groupSelector.setPreferredSize(new Dimension(145, 31));
-        if (!groups.isEmpty()) structureFilters.add(groupSelector);
-        List<SpaceView> groupSpaces = selectedGroupSpaces();
-        int areaCount = Math.max(1, (groupSpaces.size() + 49) / 50);
-        if (selectedAreaIndex >= areaCount) selectedAreaIndex = 0;
-        if (areaCount > 1) {
-            for (int index = 0; index < areaCount; index++) {
-                final int areaIndex = index;
-                areaFilters.add(filterButton("Area " + (index + 1), index == selectedAreaIndex, () -> {
-                    selectedAreaIndex = areaIndex; refreshSelection();
-                }));
-            }
-            areaFilters.setVisible(true);
-        } else areaFilters.setVisible(false);
-        int visibleSpaces = filteredSpaces().size();
-        contextLabel.setText(selectedZone == null ? "No parking spaces" : "Zone " + selectedZone + " · Floor " + selectedFloor
-                + " · " + selectedGroup + (areaCount > 1 ? " · Area " + (selectedAreaIndex + 1) + "/" + areaCount : "")
-                + " · " + visibleSpaces + " bays");
-        refreshingFilters = false;
-        int rows = areaCount > 1 ? (areaCount + 4) / 5 : 0;
-        filterStrip.setPreferredSize(new Dimension(0, 62 + rows * 30));
-        filters.revalidate(); filters.repaint(); filterStrip.revalidate(); filterStrip.repaint();
-    }
-
-    private JButton filterButton(String text, boolean selected, Runnable action) {
-        JButton button = new JButton(text); button.setFocusPainted(false); button.setOpaque(true);
-        button.setFont(button.getFont().deriveFont(selected ? Font.BOLD : Font.PLAIN, 12f));
-        button.setBackground(selected ? new Color(232, 240, 255) : Color.WHITE);
-        button.setForeground(selected ? new Color(39, 94, 203) : new Color(74, 91, 116));
-        button.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(selected ? new Color(179, 202, 255) : new Color(218, 226, 238)),
-                new EmptyBorder(6, 10, 6, 10)));
-        button.addActionListener(e -> action.run()); return button;
-    }
-
-    private void refreshSelection() {
-        selectAvailableFloorAndGroup();
-        List<String> zones = orderedSpaces().stream().map(SpaceView::zone).distinct().sorted().toList();
-        renderFilters(zones);
-        List<SpaceView> visible = filteredSpaces();
-        if (visible.stream().noneMatch(space -> space.spaceId().equals(selectedId)))
-            selectedId = visible.isEmpty() ? null : visible.get(0).spaceId();
-        renderSlots(visible); renderDetails();
-    }
-
-    private void renderSlots(List<SpaceView> spaces) {
-        slots.removeAll(); tiles.clear();
-        for (SpaceView space : spaces) slots.add(spaceTile(space));
-        if (spaces.isEmpty()) {
-            JLabel empty = new JLabel("No spaces in this group."); empty.setForeground(MUTED); slots.add(empty);
-        }
-        slots.revalidate(); slots.repaint();
-    }
-
-    private JButton spaceTile(SpaceView space) {
-        VisualAlert alert = visualAlerts.get(space.spaceId());
-        String state = alert == VisualAlert.UNAUTHORIZED_PARKING ? "UNAUTHORIZED" : alert == VisualAlert.OVERTIME ? "OVERTIME"
-                : space.operation() == OperationalStatus.DISABLED ? "DISABLED" : switch (space.occupancy()) {
-                    case FREE -> "FREE"; case RESERVED -> "PENDING"; case OCCUPIED -> "OCCUPIED";
-                };
-        Color bg = spaceColor(space, alert);
-        JButton button = new JButton("") {
-            @Override protected void paintComponent(Graphics graphics) {
-                Graphics2D g = (Graphics2D) graphics.create();
-                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-                Color fill = space.occupancy() == OccupancyStatus.RESERVED && alert == null && flashPhase
-                        ? new Color(43, 171, 116) : getBackground();
-                g.setColor(fill); g.fillRoundRect(0, 0, getWidth(), getHeight(), 10, 10); g.dispose();
-                super.paintComponent(graphics);
-            }
-        };
-        button.setOpaque(false); button.setContentAreaFilled(false); button.setFocusPainted(false);
-        button.setBorder(BorderFactory.createEmptyBorder(1, 1, 1, 1)); button.setBackground(bg);
-        button.setForeground(space.occupancy() == OccupancyStatus.FREE && alert == null
-                && space.operation() != OperationalStatus.DISABLED ? INK : Color.WHITE);
-        button.setFont(button.getFont().deriveFont(Font.BOLD, 10f)); button.setPreferredSize(new Dimension(34, 18));
-        button.setMinimumSize(new Dimension(22, 14)); button.setMaximumSize(new Dimension(56, 20));
-        if (Objects.equals(selectedId, space.spaceId())) button.setBorder(BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(new Color(36, 83, 177), 2), BorderFactory.createEmptyBorder(3, 1, 3, 1)));
-        SessionView session = sessions.get(space.spaceId());
-        String tooltip = "<html><b>" + space.spaceId() + " · " + state + "</b><br>Zone " + space.zone()
-                + " · Floor " + space.floor() + " · Group " + groupName(space) + "<br>Hall " + space.hall()
-                + " · Operation " + space.operation().name().toLowerCase(Locale.ROOT)
-                + (session == null ? "" : "<br>License plate " + session.plateNumber()) + "</html>";
-        button.setToolTipText(tooltip); button.getAccessibleContext().setAccessibleName(space.spaceId() + " " + state);
-        button.addActionListener(e -> { selectedId = space.spaceId(); renderSlots(filteredSpaces()); renderDetails(); });
-        tiles.put(space.spaceId(), button); return button;
-    }
-
-    private Color spaceColor(SpaceView space, VisualAlert alert) {
-        if (alert == VisualAlert.UNAUTHORIZED_PARKING) return new Color(216, 65, 75);
-        if (alert == VisualAlert.OVERTIME) return new Color(232, 157, 32);
-        if (space.operation() == OperationalStatus.DISABLED) return new Color(40, 49, 63);
-        return switch (space.occupancy()) {
-            case FREE -> new Color(173, 184, 198);
-            case RESERVED -> new Color(32, 158, 101);
-            case OCCUPIED -> new Color(20, 132, 82);
-        };
-    }
-
-    private void renderDetails() {
-        detailFields.removeAll();
-        SpaceView space = views.get(selectedId); SessionView session = sessions.get(selectedId);
-        if (space == null) {
-            detailFields.add(detailCell("Selected space", "—")); detailFields.add(detailCell("License plate", "—"));
-            detailFields.add(detailCell("Flight / destination", "—")); detailFields.add(detailCell("Subscription", "—"));
-            detailFields.add(detailCell("Parking status", "—")); detailFields.add(detailCell("Parking since", "—"));
+    public ParkingGridPanel() { this(false); }
+    ParkingGridPanel(boolean compact) {
+        super(new BorderLayout(0, 10)); this.compact = compact; pageSize = compact ? 8 : 50;
+        if (compact) detailFields.setLayout(new GridLayout(1, 3, 12, 0));
+        setBackground(Color.WHITE); setBorder(new EmptyBorder(14, 16, 14, 16));
+        JPanel head = new JPanel(); head.setOpaque(false); head.setLayout(new BoxLayout(head, BoxLayout.Y_AXIS));
+        JLabel title = new JLabel("Parking Space Monitor"); title.setFont(new Font("Segoe UI", Font.BOLD, 15)); title.setForeground(UiTheme.INK);
+        title.setAlignmentX(Component.LEFT_ALIGNMENT); head.add(title); head.add(Box.createVerticalStrut(5));
+        JPanel filters = new JPanel(new GridLayout(1, 3, 8, 0)); filters.setOpaque(false);
+        for (JComboBox<?> box : List.of(zoneSelector, groupSelector)) box.setPreferredSize(new Dimension(box == groupSelector ? 135 : 110, 30));
+        zoneSelector.setToolTipText("Physical parking area from the airport configuration.");
+        groupSelector.setToolTipText("Nearby bays sharing distances to halls and vehicle gates; not an entrance or exit gate.");
+        floorLabel.setForeground(UiTheme.INK); floorLabel.setBorder(new EmptyBorder(6, 8, 6, 8));
+        floorLabel.setToolTipText("Each configured zone has one floor. Select another zone to view its location.");
+        String[] filterNames = {"Parking zone", "Floor (zone location)", "Bay group"}; JComponent[] selectors = {zoneSelector, floorLabel, groupSelector};
+        for (int i=0;i<selectors.length;i++) { JPanel field = new JPanel(new BorderLayout(0, 3)); field.setOpaque(false);
+            JLabel label = new JLabel(filterNames[i]); label.setFont(new Font("Segoe UI", Font.PLAIN, 12)); label.setForeground(UiTheme.MUTED);
+            field.add(label, BorderLayout.NORTH); field.add(selectors[i]); filters.add(field); }
+        filters.setAlignmentX(Component.LEFT_ALIGNMENT); filters.setMaximumSize(new Dimension(Integer.MAX_VALUE, 49)); head.add(filters);
+        groupDescription.setFont(new Font("Segoe UI", Font.PLAIN, 12)); groupDescription.setForeground(UiTheme.INK);
+        groupDescription.setAlignmentX(Component.LEFT_ALIGNMENT);
+        groupDescription.setMaximumSize(new Dimension(Integer.MAX_VALUE, 20)); head.add(groupDescription);
+        groupRate.setForeground(UiTheme.MUTED);
+        groupRate.setFont(new Font("Segoe UI", Font.PLAIN, 12));
+        groupRate.setAlignmentX(Component.LEFT_ALIGNMENT);
+        groupRate.setMaximumSize(new Dimension(Integer.MAX_VALUE, groupRate.getPreferredSize().height));
+        head.add(groupRate);
+        add(head, BorderLayout.NORTH); slots.setBackground(Color.WHITE);
+        if (compact) {
+            JScrollPane scroll = new JScrollPane(slots);
+            scroll.setBorder(null);
+            scroll.getViewport().setBackground(Color.WHITE);
+            scroll.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
+            scroll.getVerticalScrollBar().setUnitIncrement(24);
+            add(scroll, BorderLayout.CENTER);
         } else {
-            String status = visualAlerts.containsKey(selectedId) ? visualAlerts.get(selectedId).name().replace('_', ' ')
-                    : space.operation() == OperationalStatus.DISABLED ? "Disabled" : titleCase(space.occupancy().name());
-            String since = session == null ? "—" : DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault())
-                    .format(session.parkingStartTime() == null ? session.entryTime() : session.parkingStartTime());
-            detailFields.add(detailCell("Selected space", space.spaceId()));
-            detailFields.add(detailCell("License plate", session == null ? "—" : session.plateNumber()));
-            detailFields.add(detailCell("Flight / destination", "Hall " + space.hall()));
-            detailFields.add(detailCell("Subscription", session == null ? "—" : "Session record"));
-            detailFields.add(detailCell("Parking status", status));
-            detailFields.add(detailCell("Parking since", since));
+            add(slots, BorderLayout.CENTER);
         }
-        disableSpaceButton.setEnabled(space != null && space.operation() != OperationalStatus.DISABLED);
-        enableSpaceButton.setEnabled(space != null && space.operation() == OperationalStatus.DISABLED);
-        detailFields.revalidate(); detailFields.repaint(); details.revalidate(); details.repaint();
-    }
-
-    private JPanel detailCell(String caption, String value) {
-        JPanel cell = new JPanel(new BorderLayout(0, 4)); cell.setOpaque(false);
-        JLabel name = new JLabel(caption); name.setForeground(MUTED); name.setFont(name.getFont().deriveFont(11f));
-        JLabel text = new JLabel(value); text.setForeground(INK); text.setFont(text.getFont().deriveFont(12f));
-        cell.add(name, BorderLayout.NORTH); cell.add(text, BorderLayout.CENTER); return cell;
-    }
-
-    private String titleCase(String value) {
-        String lower = value.toLowerCase(Locale.ROOT); return Character.toUpperCase(lower.charAt(0)) + lower.substring(1);
-    }
-
-    /** Core/event integration can apply anomaly coloring with this method. */
-    public void setVisualAlert(String spaceId, VisualAlert alert) {
-        if (alert == null) visualAlerts.remove(spaceId); else visualAlerts.put(spaceId, alert);
-        SpaceView view = views.get(spaceId);
-        if (view != null && Objects.equals(selectedZone, view.zone()) && selectedFloor == view.floor()
-                && Objects.equals(selectedGroup, groupName(view))) {
-            renderSlots(filteredSpaces()); if (Objects.equals(selectedId, spaceId)) renderDetails();
+        slots.addComponentListener(new java.awt.event.ComponentAdapter() {
+            @Override public void componentResized(java.awt.event.ComponentEvent e) { slots.revalidate(); }
+        });
+        JPanel footer = new JPanel(); footer.setOpaque(false); footer.setLayout(new BoxLayout(footer, BoxLayout.Y_AXIS));
+        JPanel paging = new JPanel(new BorderLayout()); paging.setOpaque(false); contextLabel.setForeground(UiTheme.MUTED);
+        contextLabel.setFont(new Font("Segoe UI", Font.PLAIN, 11)); paging.add(contextLabel);
+        JPanel arrows = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0)); arrows.setOpaque(false); arrows.add(previous); arrows.add(next); paging.add(arrows, BorderLayout.EAST);
+        previous.setToolTipText("Previous bays"); next.setToolTipText("Next bays");
+        previous.addActionListener(e -> { selectedAreaIndex--; render(); }); next.addActionListener(e -> { selectedAreaIndex++; render(); }); footer.add(paging);
+        JPanel legend = new JPanel(new UiTheme.WrapLayout(10, 5)); legend.setOpaque(false);
+        String[] states = {"Free", "Pending", "Occupied", "Disabled", "Unauthorized", "Overtime"};
+        for (int i = 0; i < states.length; i++) {
+            JPanel item = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 0)); item.setOpaque(false);
+            JPanel swatch = new JPanel(); swatch.setPreferredSize(new Dimension(12, 12)); swatch.setBackground(color(states[i]));
+            swatch.setBorder(BorderFactory.createLineBorder(UiTheme.stateForeground(states[i])));
+            JLabel label = new JLabel(states[i].equals("Pending") ? "Pending (flashes)" : states[i]);
+            label.setFont(new Font("Segoe UI", Font.PLAIN, 12));
+            label.setBorder(new EmptyBorder(0, 0, 0, 8));
+            item.add(swatch); item.add(label); legend.add(item);
         }
+        footer.add(legend);
+        JPanel details = new JPanel(new BorderLayout(0, 8)); details.setBackground(UiTheme.CANVAS); details.setBorder(new EmptyBorder(10, 10, 10, 10));
+        detailFields.setOpaque(false); details.add(detailFields);
+        JPanel actions = new JPanel(new UiTheme.WrapLayout(6, 0)); actions.setOpaque(false); actions.add(disableSpaceButton); actions.add(enableSpaceButton);
+        more.setEnabled(false); actions.add(more); more.addActionListener(e -> showDetails());
+        disableSpaceButton.addActionListener(e -> spaceOperationHandler.accept(OperationalStatus.DISABLED)); enableSpaceButton.addActionListener(e -> spaceOperationHandler.accept(OperationalStatus.ENABLED));
+        details.add(actions, BorderLayout.SOUTH); footer.add(details); add(footer, BorderLayout.SOUTH);
+        zoneSelector.addActionListener(e -> { if (!refreshingFilters) { selectedZone = (String) zoneSelector.getSelectedItem(); selectedFloor = -1; selectedGroup = null; selectedAreaIndex = 0; rebuildFilters(); render(); } });
+        groupSelector.addActionListener(e -> { if (!refreshingFilters) { selectedGroup = groupSelector.getSelectedItem() instanceof String id ? id : null; selectedAreaIndex = 0; render(); } });
+        flashTimer = new javax.swing.Timer(650, e -> { flashPhase = !flashPhase; tiles.forEach((id, b) -> { if (views.get(id).occupancy() == OccupancyStatus.RESERVED) b.repaint(); }); }); flashTimer.start();
+    }
+    void setConfiguredZones(List<ZoneView> zones) { configuredZones = List.copyOf(zones); }
+    void setSpacePolicies(List<CoreOperationsView.SpacePolicy> values) {
+        policies.clear(); values.forEach(policy -> policies.put(policy.spaceId(), policy));
+        describeGroup();
+    }
+    public void setSnapshot(DashboardView snapshot) {
+        views.clear(); metadata.clear(); sessions.clear(); bayDetails = null;
+        snapshot.spaces().stream().sorted(Comparator.comparing(SpaceView::spaceId)).forEach(s -> {
+            views.put(s.spaceId(), s); metadata.put(s.spaceId(), new ParkingSpace(s.spaceId(), s.hall(), s.zone(), s.floor(), s.chargingAvailable(), s.accessible()));
+        });
+        for (SessionView s : snapshot.activeSessions()) if (s.status() == SessionStatus.ASSIGNED || s.status() == SessionStatus.PARKED) sessions.put(s.spaceId(), s);
+        rebuildFilters(); render();
+    }
+    void setConditions(List<AlertView> alerts, List<CoreOperationsView.IncidentStatus> incidents) {
+        visualAlerts.clear();
+        faultedBays.clear();
+        for (AlertView alert : alerts)
+            if (alert.active() && alert.type() == AlertView.Type.DEVICE_FAULT && alert.spaceId() != null)
+                faultedBays.add(alert.spaceId());
+        for (AlertView a : alerts) if (a.active() && a.type() == AlertView.Type.PARKING_OVERTIME && sessions.containsKey(a.spaceId())
+                && sessions.get(a.spaceId()).sessionId().equals(a.sessionId())) visualAlerts.put(a.spaceId(), VisualAlert.OVERTIME);
+        for (var i : incidents) if (!i.cleared() && (i.incident().type() == CoreRecord.IncidentType.WRONG_BAY
+                || i.incident().type() == CoreRecord.IncidentType.ACCESSIBILITY_MISUSE)) visualAlerts.put(i.incident().spaceId(), VisualAlert.UNAUTHORIZED_PARKING);
+        renderTiles(); renderDetails();
+    }
+    void setSelectionHandler(Consumer<String> handler) { selectionHandler = handler; }
+    void setDetails(OperationsDetailsView.BayDetails details) { if (Objects.equals(selectedId, details.space().spaceId())) { bayDetails = details; renderDetails(); } }
+    private void rebuildFilters() {
+        refreshingFilters = true;
+        var zones = new TreeSet<String>(); configuredZones.forEach(z -> zones.add(z.zoneId())); views.values().forEach(s -> zones.add(s.zone()));
+        if (selectedZone == null || !zones.contains(selectedZone)) selectedZone = zones.isEmpty() ? null : zones.first();
+        syncOptions(zoneSelector, new ArrayList<>(zones), selectedZone);
+        var floors = new TreeSet<Integer>(); configuredZones.stream().filter(z -> Objects.equals(z.zoneId(), selectedZone)).forEach(z -> floors.add(z.floor()));
+        views.values().stream().filter(s -> Objects.equals(s.zone(), selectedZone)).forEach(s -> floors.add(s.floor()));
+        if (!floors.contains(selectedFloor)) selectedFloor = floors.isEmpty() ? -1 : floors.first();
+        floorLabel.setText(floors.isEmpty() ? "No floor configured" : floorDescription(selectedFloor));
+        var groups = new TreeSet<String>(); views.values().stream().filter(s -> Objects.equals(s.zone(), selectedZone) && s.floor() == selectedFloor).forEach(s -> groups.add(group(s)));
+        if (selectedGroup != null && !groups.contains(selectedGroup)) selectedGroup = null;
+        List<Object> choices = new ArrayList<>(); choices.add(ALL); choices.addAll(groups);
+        syncOptions(groupSelector, choices, selectedGroup == null ? ALL : selectedGroup); refreshingFilters = false;
+    }
+    private static <T> void syncOptions(JComboBox<T> box, List<T> choices, T selected) {
+        boolean changed = box.getItemCount() != choices.size();
+        for (int i=0;!changed && i<choices.size();i++) changed = !Objects.equals(box.getItemAt(i), choices.get(i));
+        // A one-second data refresh must not close/rebuild the operator's open filter menu.
+        if (changed) { box.removeAllItems(); choices.forEach(box::addItem); }
+        if (!Objects.equals(box.getSelectedItem(), selected)) box.setSelectedItem(selected);
+    }
+    private String group(SpaceView s) { return Objects.requireNonNullElse(s.groupId(), "Ungrouped"); }
+    static String floorDescription(int floor) {
+        return floor == 0 ? "Ground floor (0)" : floor < 0 ? "Basement " + -(long)floor + " (" + floor + ")" : "Level " + floor;
+    }
+    private void describeGroup() {
+        if (selectedGroup == null) {
+            groupDescription.setText("All bay groups in this zone; choose a group to see its use.");
+        } else {
+            var space = views.values().stream().filter(s -> group(s).equals(selectedGroup)).findFirst().orElse(null);
+            var policy = space == null ? null : policies.get(space.spaceId());
+            String description = policy == null ? "Nearby parking bays" : UiTheme.human(policy.use()) + " · "
+                    + String.join(", ", policy.vehicles().stream().sorted().map(UiTheme::human).toList());
+            if (space != null && space.accessible()) description += " · Accessible";
+            if (space != null && space.chargingAvailable()) description += " · Charging";
+            groupDescription.setText(description);
+        }
+        groupDescription.setToolTipText(groupDescription.getText());
+    }
+    private List<SpaceView> selectedSpaces() { return views.values().stream().filter(s -> Objects.equals(s.zone(), selectedZone) && s.floor() == selectedFloor && (selectedGroup == null || group(s).equals(selectedGroup))).toList(); }
+    private List<SpaceView> visibleSpaces() {
+        var all = selectedSpaces(); selectedAreaIndex = Math.max(0, Math.min(selectedAreaIndex, Math.max(0, (all.size() - 1) / pageSize)));
+        int from = Math.min(all.size(), selectedAreaIndex * pageSize); return all.subList(from, Math.min(all.size(), from + pageSize));
+    }
+    private void render() {
+        var visible = visibleSpaces(); if (visible.stream().noneMatch(s -> s.spaceId().equals(selectedId))) selectedId = visible.isEmpty() ? null : visible.getFirst().spaceId();
+        bayDetails = null; renderTiles(); renderDetails(); if (selectedId != null) selectionHandler.accept(selectedId);
+    }
+    private void renderTiles() {
+        var visible = visibleSpaces();
+        var all = selectedSpaces();
+        var ids = visible.stream().map(SpaceView::spaceId).toList();
+        // Keep the hovered/focused button alive when only Core state changes.
+        if (!ids.equals(new ArrayList<>(tiles.keySet())) || slots.getComponentCount() == 0) {
+            slots.removeAll();
+            tiles.clear();
+            for (String id : ids) {
+                JButton tile = tile(id);
+                slots.add(tile);
+                tiles.put(id, tile);
+            }
+            if (visible.isEmpty()) slots.add(new JLabel("No configured bays in this selection."));
+            slots.revalidate();
+        }
+        for (SpaceView space : visible) describeTile(tiles.get(space.spaceId()), space);
+        contextLabel.setText(all.isEmpty() ? "0 bays" : (selectedAreaIndex * pageSize + 1) + "–" + (selectedAreaIndex * pageSize + visible.size()) + " of " + all.size() + " bays");
+        previous.setEnabled(selectedAreaIndex > 0); next.setEnabled((selectedAreaIndex + 1) * pageSize < all.size());
+        long occupied = all.stream().filter(s -> s.occupancy() == OccupancyStatus.OCCUPIED).count(), reserved = all.stream().filter(s -> s.occupancy() == OccupancyStatus.RESERVED).count();
+        groupRate.setText((selectedGroup == null ? "Selected area" : "Group " + selectedGroup) + "   " + occupied + " occupied  ·  " + reserved + " pending  ·  " + (all.isEmpty() ? "0" : String.format(Locale.ROOT, "%.0f", occupied * 100.0 / all.size())) + "%");
+        describeGroup();
+        slots.repaint();
+    }
+    private String state(SpaceView s) {
+        if (s.operation() == OperationalStatus.DISABLED) return "Disabled";
+        var a = visualAlerts.get(s.spaceId()); return a == VisualAlert.UNAUTHORIZED_PARKING ? "Unauthorized" : a == VisualAlert.OVERTIME ? "Overtime"
+                : s.occupancy() == OccupancyStatus.RESERVED ? "Pending" : UiTheme.human(s.occupancy());
+    }
+    private static Color color(String state) {
+        return UiTheme.stateBackground(state);
+    }
+    private JButton tile(String id) {
+        JButton b = new JButton() {
+            @Override protected void paintComponent(Graphics graphics) {
+                Graphics2D g = (Graphics2D) graphics.create(); g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                String state = state(views.get(id));
+                Color fill = color(state);
+                g.setColor(fill); g.fillRoundRect(1, 1, getWidth()-3, getHeight()-3, 8, 8);
+                boolean selected = Objects.equals(selectedId, id) || hasFocus();
+                boolean pulse = state.equals("Pending") && flashPhase;
+                g.setStroke(new BasicStroke(selected || pulse ? 2 : 1));
+                g.setColor(pulse ? UiTheme.ORANGE : selected ? UiTheme.BLUE : UiTheme.stateForeground(state));
+                g.drawRoundRect(1, 1, getWidth()-3, getHeight()-3, 10, 10); g.dispose(); super.paintComponent(graphics);
+            }
+        };
+        b.putClientProperty("mia.custom", true); b.setOpaque(false); b.setContentAreaFilled(false); b.setBorderPainted(false);
+        b.setFont(new Font("Segoe UI", Font.PLAIN, 13));
+        b.setHorizontalAlignment(SwingConstants.CENTER);
+        b.setMargin(new Insets(5, 8, 5, 8));
+        b.addActionListener(e -> { selectedId = id; bayDetails = null; renderTiles(); renderDetails(); selectionHandler.accept(id); });
+        return b;
     }
 
+    private void describeTile(JButton b, SpaceView space) {
+        String state = state(space);
+        b.setBackground(color(state));
+        b.setForeground(UiTheme.stateForeground(state));
+        String condition = state + (faultedBays.contains(space.spaceId()) ? " · Device fault" : "");
+        String label = "<html><center><b>" + UiTheme.html(space.spaceId()) + "</b><br>" + UiTheme.html(state)
+                + (faultedBays.contains(space.spaceId()) ? " · Fault" : "") + "</center></html>";
+        if (!label.equals(b.getText())) b.setText(label);
+        FontMetrics metrics = b.getFontMetrics(b.getFont().deriveFont(Font.BOLD));
+        int width = Math.max(132, Math.min(230, metrics.stringWidth(space.spaceId()) + 28));
+        Dimension size = new Dimension(width, compact ? 58 : 64);
+        if (!size.equals(b.getPreferredSize())) b.setPreferredSize(size);
+        var session = sessions.get(space.spaceId());
+        String tooltip = space.spaceId() + " · " + condition + " · Zone " + space.zone() + " · Group " + group(space)
+                + (session != null && !visualAlerts.containsKey(space.spaceId()) ? " · License plate " + session.plateNumber() : "");
+        if (!tooltip.equals(b.getToolTipText())) b.setToolTipText(tooltip);
+        b.getAccessibleContext().setAccessibleName(space.spaceId() + " · " + condition);
+    }
+    private void renderDetails() {
+        detailFields.removeAll(); var s = views.get(selectedId); var session = sessions.get(selectedId);
+        CoreOperationsView.VisitDetails vehicle = null;
+        if (bayDetails != null) vehicle = !bayDetails.observedVisits().isEmpty() ? bayDetails.observedVisits().getFirst() : bayDetails.allocatedVisit();
+        String plate = vehicle != null ? vehicle.session().vehicle().plateNumber() : session == null ? "—" : session.plateNumber();
+        if (visualAlerts.get(selectedId) == VisualAlert.UNAUTHORIZED_PARKING && bayDetails == null) plate = "Checking observation…";
+        if (bayDetails != null && bayDetails.observedVisits().size() > 1) plate += " + " + (bayDetails.observedVisits().size() - 1) + " observed";
+        detailFields.add(cell("Selected space", s == null ? "—" : s.spaceId())); detailFields.add(cell("License plate", plate));
+        if (!compact) {
+            detailFields.add(cell("Destination / flight", vehicle == null ? "—" : "Hall " + vehicle.session().hall().id() + " / " + Objects.toString(vehicle.session().flightNumber(), "—")));
+            detailFields.add(cell("Member", vehicle == null ? "—" : Objects.toString(vehicle.session().membershipNumber(), "Visitor")));
+        }
+        boolean fault = s != null && faultedBays.contains(s.spaceId());
+        detailFields.add(cell("Parking status", s == null ? "—" : state(s) + (fault ? " · Device fault" : "")));
+        var start = vehicle != null ? vehicle.session().parkingStartTime() : session == null ? null : session.parkingStartTime();
+        if (!compact) detailFields.add(cell("Parked since (UTC)", start == null ? "—" : DateTimeFormatter.ofPattern("HH:mm:ss").withZone(ZoneOffset.UTC).format(start)));
+        disableSpaceButton.setEnabled(s != null && s.operation() != OperationalStatus.DISABLED);
+        enableSpaceButton.setEnabled(s != null && s.operation() == OperationalStatus.DISABLED && !fault);
+        enableSpaceButton.setToolTipText(fault ? "Resolve the device fault before enabling this space" : null);
+        more.setEnabled(bayDetails != null); more.setToolTipText(bayDetails == null ? "Waiting for a Core bay detail snapshot" : "Allocated and physically observed vehicles, policies and alerts");
+        detailFields.revalidate(); detailFields.repaint();
+    }
+    private JPanel cell(String label, String value) {
+        JPanel cell = new JPanel(new BorderLayout(0, 3)); cell.setOpaque(false);
+        JLabel caption = new JLabel(label); caption.setFont(new Font("Segoe UI", Font.PLAIN, 12)); caption.setForeground(UiTheme.MUTED);
+        JLabel text = new JLabel(value); text.setFont(new Font("Segoe UI", Font.PLAIN, 12)); text.setForeground(UiTheme.INK); text.setToolTipText(value);
+        cell.add(caption, BorderLayout.NORTH); cell.add(text); return cell;
+    }
+    private void showDetails() {
+        var b = bayDetails; if (b == null) { if (selectedId != null) selectionHandler.accept(selectedId); return; }
+        StringBuilder text = new StringBuilder("<html><body style='font-family:Segoe UI;width:440px;color:#1E293B'><h2>" + UiTheme.html(b.space().spaceId()) + "</h2>");
+        text.append("<p>Zone ").append(UiTheme.html(b.space().zone())).append(" · Floor ").append(b.space().floor()).append(" · ").append(UiTheme.human(b.policy().use())).append("</p>");
+        text.append("<p><b>Allocated vehicle:</b> ").append(b.allocatedVisit() == null ? "None" : UiTheme.html(b.allocatedVisit().session().vehicle().plateNumber())).append("</p><b>Physically observed:</b>");
+        if (b.observedVisits().isEmpty()) text.append(" None");
+        for (var visit : b.observedVisits()) text.append("<p>").append(UiTheme.html(visit.session().vehicle().plateNumber())).append(" · ").append(UiTheme.human(visit.session().vehicle().kind())).append("<br>Hall ").append(UiTheme.html(visit.session().hall().id())).append(" · Flight ").append(UiTheme.html(Objects.toString(visit.session().flightNumber(), "—"))).append("<br>Member ").append(UiTheme.html(Objects.toString(visit.session().membershipNumber(), "Visitor"))).append("</p>");
+        text.append("<p>Charging: ").append(b.space().chargingAvailable() ? "Yes" : "No").append(" · Accessible: ").append(b.space().accessible() ? "Yes" : "No").append("</p>");
+        b.openIncidents().forEach(i -> text.append("<p><b>").append(UiTheme.human(i.incident().type())).append(":</b> ").append(UiTheme.html(i.incident().detail())).append("</p>"));
+        b.activeAlerts().forEach(a -> text.append("<p>").append(UiTheme.html(a.message())).append("</p>"));
+        JOptionPane.showMessageDialog(this, new JLabel(text.append("</body></html>").toString()), "Parking space details", JOptionPane.PLAIN_MESSAGE);
+    }
     public ParkingSpace selectedSpace() { return metadata.get(selectedId); }
-    public void setSpaceOperationHandler(Consumer<OperationalStatus> handler) {
-        spaceOperationHandler = Objects.requireNonNull(handler);
-    }
-    public void selectSpace(String id) {
-        SpaceView target = views.get(id);
-        if (target == null) return;
-        selectedId = id;
-        selectedZone = target.zone();
-        selectedFloor = target.floor();
-        selectedGroup = groupName(target);
-        List<SpaceView> siblings = selectedGroupSpaces();
-        int index = 0;
-        for (int i = 0; i < siblings.size(); i++) if (siblings.get(i).spaceId().equals(id)) { index = i; break; }
-        selectedAreaIndex = index / 50;
-        refreshSelection();
-    }
+    public void setSpaceOperationHandler(Consumer<OperationalStatus> handler) { spaceOperationHandler = Objects.requireNonNull(handler); }
+    public void setVisualAlert(String spaceId, VisualAlert alert) { if (alert == null) visualAlerts.remove(spaceId); else visualAlerts.put(spaceId, alert); renderTiles(); renderDetails(); }
+    public void selectSpace(String id) { var s = views.get(id); if (s == null) return; selectedId = id; selectedZone = s.zone(); selectedFloor = s.floor(); selectedGroup = group(s); rebuildFilters(); selectedAreaIndex = selectedSpaces().indexOf(s) / pageSize; render(); }
     public void stopAnimation() { flashTimer.stop(); }
 }

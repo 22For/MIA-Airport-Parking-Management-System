@@ -10,6 +10,8 @@ import java.time.*;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.List;
+import java.util.concurrent.CompletionStage;
+import java.util.function.BiFunction;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import javax.swing.table.*;
@@ -25,32 +27,43 @@ final class HistoryBillingPanel extends JPanel {
     private final CoreOperationsService operations;
     private final Clock clock;
     private final GuiTasks tasks;
+    private final BiFunction<UUID, SessionStatus, CompletionStage<SessionView>> continuation;
+    private final Runnable refreshViews;
     private final JTextField fromDate = new JTextField(9), toDate = new JTextField(9), search = new JTextField(12);
     private final JLabel message = new JLabel(" ");
     private final DefaultTableModel visitsModel = model("Plate", "Bay", "Status", "Balance", "Card paid",
-            "Deferred", "Plan", "Entry (UTC)", "Parked (UTC)", "Left bay (UTC)", "Exit (UTC)");
+            "Deferred", "Plan", "Registered (UTC)", "Parked (UTC)", "Left bay (UTC)", "Exit (UTC)");
     private final JTable visitsTable = table(visitsModel);
+    private final JCheckBox showAllColumns = new JCheckBox("Show all columns");
+    private List<TableColumn> visitColumns = List.of();
     private final DefaultTableModel paymentsModel = model("Payment ID", "Amount", "Status", "Paid at (UTC)", "Reference");
     private final JTable paymentsTable = table(paymentsModel);
     private final DefaultTableModel invoicesModel = model("Invoice ID", "Member", "Issued (UTC)", "Amount", "Status", "Attempts");
     private final JTable invoicesTable = table(invoicesModel);
-    private final JButton payButton = new JButton("Pay balance (simulated card)");
-    private final JButton exitButton = new JButton("Request exit");
+    private final JButton payButton = UiTheme.button("1. Pay balance", true);
+    private final JButton exitButton = new JButton("2. Authorize exit");
+    private final JButton passExitButton = UiTheme.button("3. Simulate exit", false);
     private final JButton settleButton = new JButton("Retry invoice settlement");
     private final JComboBox<String> exitGate = new JComboBox<>();
     private List<VisitRow> visits = List.of();
     private List<CoreOperationsView.InvoiceStatus> invoices = List.of();
-    private boolean refreshing, commandPending;
+    private boolean refreshing, refreshAgain, commandPending;
     private UUID authorizedSession;
 
     HistoryBillingPanel(ParkingService service, Clock clock, GuiTasks tasks) {
+        this(service, clock, tasks, null, () -> {});
+    }
+
+    HistoryBillingPanel(ParkingService service, Clock clock, GuiTasks tasks,
+            BiFunction<UUID, SessionStatus, CompletionStage<SessionView>> continuation, Runnable refreshViews) {
         super(new BorderLayout(8, 8));
         this.service = service; this.clock = clock; this.tasks = tasks;
+        this.continuation = continuation; this.refreshViews = refreshViews;
         operations = service instanceof CoreOperationsService value ? value : null;
         setBorder(new EmptyBorder(10, 10, 10, 10)); setBackground(Color.WHITE);
         JPanel filters = new JPanel(); filters.setLayout(new BoxLayout(filters, BoxLayout.Y_AXIS));
         JPanel dates = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 2));
-        dates.add(new JLabel("Entry date UTC · from")); dates.add(fromDate);
+        dates.add(new JLabel("Registration date UTC · from")); dates.add(fromDate);
         dates.add(new JLabel("through")); dates.add(toDate);
         fromDate.setToolTipText("yyyy-MM-dd; blank includes all earlier visits");
         toDate.setToolTipText("yyyy-MM-dd inclusive; blank includes the current simulation time");
@@ -63,24 +76,41 @@ final class HistoryBillingPanel extends JPanel {
         search.addActionListener(e -> sorter.setRowFilter(search.getText().isBlank() ? null
                 : RowFilter.regexFilter("(?i)" + java.util.regex.Pattern.quote(search.getText().trim()))));
         JButton find = new JButton("Search"); find.addActionListener(e -> search.postActionEvent()); searchRow.add(find);
+        showAllColumns.setOpaque(false); showAllColumns.setToolTipText("Show payment totals, plan and all recorded timestamps.");
+        showAllColumns.addActionListener(e -> updateVisibleColumns()); searchRow.add(showAllColumns);
         filters.add(searchRow);
-        widths(visitsTable, 180, 110, 135, 105, 105, 105, 75, 165, 165, 165, 165);
+        widths(visitsTable, 165, 100, 125, 105, 105, 105, 75, 165, 165, 165, 155);
+        visitColumns = List.copyOf(Collections.list(visitsTable.getColumnModel().getColumns()));
+        updateVisibleColumns();
         widths(paymentsTable, 280, 105, 90, 165, 290);
         widths(invoicesTable, 280, 120, 165, 105, 95, 90);
         add(filters, BorderLayout.NORTH);
         JTabbedPane tabs = new JTabbedPane();
         JPanel visitsPage = new JPanel(new BorderLayout(0, 6));
-        JSplitPane split = new JSplitPane(JSplitPane.VERTICAL_SPLIT, new JScrollPane(visitsTable), new JScrollPane(paymentsTable));
-        split.setResizeWeight(.7); split.setDividerLocation(230); visitsPage.add(split);
-        JPanel actions = new JPanel(new FlowLayout(FlowLayout.LEFT));
+        visitsPage.add(UiTheme.tableScroll(visitsTable, "No visits in this period", "Start a parking session or choose a different date range."));
+        JPanel actions = new JPanel(new UiTheme.WrapLayout(8, 4));
         actions.add(payButton); actions.add(new JLabel("Exit gate")); actions.add(exitGate); actions.add(exitButton);
+        actions.add(passExitButton);
+        payButton.setToolTipText("Simulate a card payment for the selected visit's outstanding balance.");
+        passExitButton.setToolTipText(continuation == null ? "Device runtime is not connected."
+                : "Uses the simulation runtime's exit gate. Core checks payment, incidents and the exit deadline.");
+        JButton detail = UiTheme.button("Visit details", false);
+        detail.addActionListener(e -> {
+            VisitRow selected = selectedVisit();
+            if (selected == null) message.setText("Select a visit to view its recorded movement and fee breakdown.");
+            else SessionDetailsDialog.open(this, service, tasks, selected.view().sessionId());
+        }); actions.add(detail);
         JPanel controls = new JPanel(new BorderLayout()); controls.add(actions, BorderLayout.NORTH);
-        JLabel exitNote = new JLabel("Actual crossing is confirmed by the exit sensor.");
+        JLabel exitNote = new JLabel("<html>Pay any balance, then arrange departure. Authorization alone does not confirm exit.<br>Simulate exit uses the configured simulation exit gate; security restrictions still apply.</html>");
+        exitNote.setForeground(UiTheme.MUTED);
         exitNote.setBorder(new EmptyBorder(0, 6, 2, 0)); controls.add(exitNote, BorderLayout.SOUTH);
         visitsPage.add(controls, BorderLayout.SOUTH);
-        tabs.addTab("Visits & card receipts", visitsPage);
+        tabs.addTab("Visits", visitsPage);
+        JPanel receipts = new JPanel(new BorderLayout(0, 8));
+        receipts.add(new JLabel("Card receipts for the visit selected on the Visits tab."), BorderLayout.NORTH);
+        receipts.add(UiTheme.tableScroll(paymentsTable, "No card receipts for this visit", "Select a visit on the Visits tab to see its payments.")); tabs.addTab("Selected card receipts", receipts);
         JPanel invoicePage = new JPanel(new BorderLayout());
-        invoicePage.add(new JScrollPane(invoicesTable));
+        invoicePage.add(UiTheme.tableScroll(invoicesTable, "No member invoices", "Invoices appear here when member charges are settled."));
         JPanel invoiceActions = new JPanel(new FlowLayout(FlowLayout.LEFT));
         invoiceActions.add(settleButton);
         invoiceActions.add(new JLabel("Member invoices include automatic settlement attempts."));
@@ -91,13 +121,29 @@ final class HistoryBillingPanel extends JPanel {
         exitGate.addActionListener(e -> updateButtons());
         payButton.addActionListener(e -> paySelected());
         exitButton.addActionListener(e -> exitSelected());
+        passExitButton.addActionListener(e -> passExitSelected());
         settleButton.addActionListener(e -> settleSelected());
         if (operations == null) message.setText("History and billing are unavailable in preview mode.");
         updateButtons();
     }
 
+    private void updateVisibleColumns() {
+        if (visitColumns.isEmpty()) return;
+        UUID selected = selectedVisit() == null ? null : selectedVisit().view().sessionId();
+        TableColumnModel columns = visitsTable.getColumnModel();
+        while (columns.getColumnCount() > 0) columns.removeColumn(columns.getColumn(0));
+        for (TableColumn column : visitColumns)
+            if (showAllColumns.isSelected() || Set.of(0, 1, 2, 3, 10).contains(column.getModelIndex())) columns.addColumn(column);
+        UiTheme.fitTableColumns(visitsTable);
+        if (selected != null) for (int i = 0; i < visits.size(); i++) if (visits.get(i).view().sessionId().equals(selected)) {
+            int row = visitsTable.convertRowIndexToView(i);
+            if (row >= 0) visitsTable.setRowSelectionInterval(row, row);
+        }
+    }
+
     void refreshData() {
-        if (operations == null || refreshing) return;
+        if (operations == null) return;
+        if (refreshing) { refreshAgain = true; return; }
         final Instant from, to;
         try {
             from = fromDate.getText().isBlank() ? Instant.MIN : LocalDate.parse(fromDate.getText().trim()).atStartOfDay(ZoneOffset.UTC).toInstant();
@@ -105,7 +151,7 @@ final class HistoryBillingPanel extends JPanel {
                     : LocalDate.parse(toDate.getText().trim()).plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
             if (!to.isAfter(from)) throw new IllegalArgumentException("The end date must follow the start date.");
         } catch (RuntimeException ex) { message.setText("Use valid dates in yyyy-MM-dd format. " + ex.getMessage()); return; }
-        refreshing = true;
+        refreshing = true; updateButtons();
         tasks.submit(() -> {
             List<VisitRow> rows = new ArrayList<>();
             for (var visit : operations.getVisitHistory(from, to)) {
@@ -155,7 +201,12 @@ final class HistoryBillingPanel extends JPanel {
             for (int i = 0; i < invoices.size(); i++) if (invoices.get(i).invoice().id().equals(invoiceSelection))
                 invoicesTable.setRowSelectionInterval(i, i);
             showPayments(); updateButtons();
-        }, ex -> { refreshing = false; message.setText("Could not load history: " + ex.getMessage()); });
+            finishRefresh();
+        }, ex -> { refreshing = false; message.setText("Could not load history: " + ex.getMessage()); updateButtons(); finishRefresh(); });
+    }
+
+    private void finishRefresh() {
+        if (refreshAgain) { refreshAgain = false; refreshData(); }
     }
 
     private VisitRow selectedVisit() {
@@ -184,8 +235,40 @@ final class HistoryBillingPanel extends JPanel {
         exitButton.setEnabled(!commandPending && row != null
                 && (row.view().status() == SessionStatus.AWAITING_EXIT || row.view().status() == SessionStatus.CANCELLED)
                 && row.view().amountDue().signum() == 0 && exitGate.getSelectedItem() != null);
+        passExitButton.setEnabled(!commandPending && !refreshing && continuation != null && row != null
+                && canPassExit(row.view(), row.details()));
         var invoice = selectedInvoice();
         settleButton.setEnabled(!commandPending && invoice != null && !invoice.paid());
+    }
+    private static boolean canPassExit(SessionView view, CoreOperationsView.VisitDetails visit) {
+        if (view.exitTime() != null || visit.session().exitTime() != null) return false;
+        return view.status() == SessionStatus.AWAITING_EXIT
+                || (view.status() == SessionStatus.CANCELLED && visit.entrancePassedAt() != null);
+    }
+
+    private void passExitSelected() {
+        VisitRow row = selectedVisit();
+        if (row == null || commandPending || continuation == null || !canPassExit(row.view(), row.details())) return;
+        UUID id = row.view().sessionId();
+        SessionStatus expected = row.view().status();
+        String plate = row.view().plateNumber();
+        commandPending = true; updateButtons();
+        message.setText(plate + " · Waiting for device exit confirmation…");
+        tasks.submitAsync(() -> {
+            // Query fresh persisted movement evidence off the EDT; never invent an arrival or exit.
+            var current = operations.getSessionDetails(id);
+            if (current.balance().status() != expected || !canPassExit(current.balance(), current.visit()))
+                throw new ParkingException(ErrorCode.INVALID_STATE, "Visit changed or no eligible physical exit remains. Refresh and select it again.");
+            return continuation.apply(id, expected);
+        }, result -> {
+            finish(plate + " · Device action completed: " + UiTheme.human(result.status()));
+            refreshViews.run();
+        }, error -> {
+            String detail = error instanceof ParkingException ex ? ex.code() + ": " + ex.getMessage()
+                    : error.getClass().getSimpleName() + ": " + error.getMessage();
+            finish("<html>" + UiTheme.html(plate + " · " + detail) + "</html>");
+            refreshViews.run();
+        });
     }
     private void paySelected() {
         VisitRow row = selectedVisit(); if (row == null || commandPending) return;
@@ -225,7 +308,7 @@ final class HistoryBillingPanel extends JPanel {
                 return row < 0 || column < 0 ? null : Objects.toString(getValueAt(row, column), "");
             }
         };
-        table.setRowHeight(27); table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        UiTheme.table(table); table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         table.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
         for (int i = 0; i < table.getColumnCount(); i++) table.getColumnModel().getColumn(i).setPreferredWidth(145);
         return table;

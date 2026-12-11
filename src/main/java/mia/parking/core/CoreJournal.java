@@ -36,6 +36,18 @@ public final class CoreJournal {
                 decisions.stream().map(CoreRecord.Decision::fine).reduce(BigDecimal.ZERO, BigDecimal::add));
     }
     public List<CoreOperationsView.IncidentStatus> incidents() { return of(CoreRecord.Incident.class).stream().map(this::status).toList(); }
+    public FlightScheduleView flightSchedule(List<FlightView> initial) {
+        return of(CoreRecord.FlightSchedule.class).stream().max(Comparator.comparingLong(CoreRecord.FlightSchedule::sequence))
+                .map(CoreRecord.FlightSchedule::view).orElseGet(() -> new FlightScheduleView(0, null, initial));
+    }
+    public Optional<CoreRecord.SecurityReport> securityReport(UUID incidentId) {
+        return of(CoreRecord.SecurityReport.class).stream().filter(r -> r.incidentId().equals(incidentId)).findFirst();
+    }
+    /** Patrol observations use the same configured fines, but never become physical occupancy evidence. */
+    public String fineRule(CoreRecord.Incident incident) {
+        if (incident.type() != CoreRecord.IncidentType.SECURITY_REPORT) return incident.type().name();
+        return securityReport(incident.id()).map(r -> r.request().type().name()).orElse("GENERAL");
+    }
     public boolean intrusion(String spaceId) {
         return !intrusions.getOrDefault(spaceId, Set.of()).isEmpty();
     }

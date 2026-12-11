@@ -33,6 +33,7 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
 
     /** Pending actions for vehicles already admitted, including an action currently being executed. */
     public record Status(State state, int remainingVehicleTasks, @Nullable String failureMessage) {}
+    public record AdmissionQueue(String entranceGateId, int waitingVehicles) {}
 
     private record Work(State state, boolean start, boolean stop) {}
     private record Continuation(UUID sessionId, SessionStatus expected, CompletableFuture<SessionView> result) {}
@@ -43,6 +44,7 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
     private final Supplier<Optional<RuntimeException>> monitorFailure;
     private final Duration selfTestInterval;
     private final TrafficRun traffic;
+    private final String entranceGateId;
     private final Thread worker;
     private final Map<UUID, Continuation> continuations = new LinkedHashMap<>();
     private State state = State.IDLE;
@@ -50,6 +52,7 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
     private boolean stopPending;
     private volatile boolean closing;
     private int remainingVehicleTasks;
+    private int waitingVehicles;
     private RuntimeException failure;
 
     /**
@@ -67,6 +70,7 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
         this.clock = Objects.requireNonNull(clock);
         this.monitorFailure = Objects.requireNonNull(monitorFailure);
         selfTestInterval = Duration.ofSeconds(scenario.selfTestIntervalSeconds());
+        entranceGateId = scenario.entranceGateId();
         traffic = new TrafficRun(core, clock, scenario, output, () -> closing);
         worker = Thread.ofPlatform().daemon().name("mia-traffic").unstarted(this::run);
         worker.start();
@@ -128,6 +132,13 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
         }
     }
 
+    /** Snapshot of the simulator's admission queue. The traffic worker owns the actual deque. */
+    public AdmissionQueue admissionQueue() {
+        synchronized (control) {
+            return new AdmissionQueue(entranceGateId, waitingVehicles);
+        }
+    }
+
     /** Cancel pending work and let the worker finish its current Core call. Call off the Swing EDT. */
     @Override public void close() {
         synchronized (control) {
@@ -169,6 +180,7 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
                 List<Continuation> unfinished;
                 synchronized (control) {
                     remainingVehicleTasks = 0;
+                    waitingVehicles = 0;
                     failure = cause;
                     state = closing ? State.CLOSED : State.FAILED;
                     unfinished = List.copyOf(continuations.values());
@@ -199,6 +211,7 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
             Continuation continuation;
             synchronized (control) {
                 remainingVehicleTasks = schedule.vehicleTasks();
+                waitingVehicles = traffic.waitingVehicles();
                 if (closing || state != work.state()) continue;
                 continuation = continuations.values().stream().findFirst().orElse(null);
                 boolean finished = state == State.RUNNING && nextAction == null && continuation == null;

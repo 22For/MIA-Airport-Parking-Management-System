@@ -28,7 +28,18 @@ public record ParkingSnapshot(int formatVersion, String airportJson, String pric
         List<ParkingSession> sessions, List<AcceptedEntry> entries, List<DeviceEvent> events,
         List<AcceptedPayment> payments, List<ObservedExit> exits,
         List<MemberDirectory.Profile> members, List<SessionEligibility> sessionEligibility, OperationsSnapshot operations) {
-    public static final int CURRENT_VERSION = 5;
+    public static final int CURRENT_VERSION = 6;
+    /** Recovery must not move simulated time backwards after an accelerated run. Scheduled flights are not observations. */
+    public Instant latestObservation(Instant now) {
+        var times = new java.util.ArrayList<Instant>(); times.add(Objects.requireNonNull(now));
+        spaces.forEach(s -> times.add(s.updatedAt()));
+        sessions.forEach(s -> { times.add(s.entryTime()); times.add(s.parkingStartTime()); times.add(s.leaveSpaceTime()); times.add(s.exitTime()); });
+        events.forEach(e -> times.add(e.occurredAt())); payments.forEach(p -> times.add(p.attemptedAt()));
+        operations.alerts().forEach(a -> { times.add(a.raisedAt()); times.add(a.resolvedAt()); });
+        operations.updates().forEach(u -> times.add(u.occurredAt())); operations.purchases().forEach(p -> times.add(p.occurredAt()));
+        operations.journal().forEach(r -> times.add(r.at()));
+        return times.stream().filter(Objects::nonNull).max(java.util.Comparator.naturalOrder()).orElse(now);
+    }
     public record SessionEligibility(UUID sessionId, MembershipEligibility eligibility) {
         public SessionEligibility { Objects.requireNonNull(sessionId); Objects.requireNonNull(eligibility); }
     }
@@ -88,6 +99,10 @@ public record ParkingSnapshot(int formatVersion, String airportJson, String pric
         sessionEligibility = List.copyOf(sessionEligibility == null && formatVersion < 3 ? List.of() : sessionEligibility);
         if (operations == null && formatVersion < 4) operations = OperationsSnapshot.empty();
         Objects.requireNonNull(operations);
+        if (formatVersion < 6 && operations.journal().stream().anyMatch(r ->
+                r instanceof mia.parking.dto.CoreRecord.SecurityReport || r instanceof mia.parking.dto.CoreRecord.FlightSchedule
+                || r instanceof mia.parking.dto.CoreRecord.Incident i && i.type() == mia.parking.dto.CoreRecord.IncidentType.SECURITY_REPORT))
+            throw new IllegalArgumentException("Older snapshots cannot contain managed schedules or patrol reports");
         if (formatVersion < 5 && !operations.journal().isEmpty())
             throw new IllegalArgumentException("Older snapshots cannot contain the operational journal");
         if (formatVersion < 4 && !operations.equals(OperationsSnapshot.empty()))

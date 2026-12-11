@@ -11,6 +11,18 @@ import mia.parking.dto.*;
 /** Additive A/B/C contract: obtain it from the same EntryParkingService instance as ParkingService. */
 public interface CoreOperationsService {
     List<FlightView> getFlights();
+    default FlightScheduleView getFlightSchedule() {
+        throw new UnsupportedOperationException("Managed flight schedules are unavailable");
+    }
+    default FlightScheduleView updateFlightSchedule(FlightScheduleUpdateRequest request) {
+        throw new UnsupportedOperationException("Managed flight schedules are unavailable");
+    }
+    default CoreRecord.SecurityReport reportSecurityObservation(SecurityReportRequest request) {
+        throw new UnsupportedOperationException("Patrol reports are unavailable");
+    }
+    default List<CoreRecord.SecurityReport> getSecurityReports() {
+        throw new UnsupportedOperationException("Patrol reports are unavailable");
+    }
     List<CoreOperationsView.SpacePolicy> getSpacePolicies();
     List<CoreOperationsView.ZoneCapacity> getZoneCapacity();
     List<CoreOperationsView.IncidentStatus> getIncidents();
@@ -18,6 +30,10 @@ public interface CoreOperationsService {
     List<CoreOperationsView.InvoiceStatus> getInvoices(String membershipNumber);
     CoreRecord.Settlement settleInvoice(UUID requestId, UUID invoiceId);
     List<CoreRecord> getOperationalRecords();
+    /** Counts recorded entrance passages and confirmed exit observations by physical gate. */
+    default List<CoreOperationsView.GateTraffic> getGateTraffic() {
+        throw new UnsupportedOperationException("Gate traffic is not available from this implementation");
+    }
     List<CoreOperationsView.VisitDetails> getVisitHistory(Instant fromInclusive, Instant toExclusive);
     CoreOperationsView.Statistics statistics(Instant fromInclusive, Instant toExclusive, Duration sampleInterval);
     /** Same UTC windows as statistics(); occupancy is scoped by physical bay, traffic/travel by assigned zone. */

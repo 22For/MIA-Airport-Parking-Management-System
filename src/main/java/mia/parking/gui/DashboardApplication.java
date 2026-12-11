@@ -20,7 +20,7 @@ final class DashboardApplication implements AutoCloseable {
             if (args.length > 3) throw new IllegalArgumentException(
                     "Usage: ParkingDashboardApp [airport-json] [pricing-json] [traffic-json]");
             return new Files(
-                    Path.of(args.length > 0 ? args[0] : "files/config/airport-operations.json"),
+                    Path.of(args.length > 0 ? args[0] : "files/config/airport-10000.json"),
                     Path.of(args.length > 1 ? args[1] : "files/config/pricing-operations.json"),
                     Path.of(args.length > 2 ? args[2] : "files/config/traffic-scenario.json"));
         }

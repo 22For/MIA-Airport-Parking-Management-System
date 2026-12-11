@@ -28,6 +28,7 @@ import mia.parking.core.payment.SubscriptionPaymentSimulator;
 public final class EntryParkingService implements ParkingService, MembershipManagementService, CoreOperationsService, DeviceEventHandler, mia.parking.device.DeviceStatusReporter {
     private final Map<String, DeviceView> devices = new LinkedHashMap<>();
 
+    @Override public Optional<String> airportName() { return layout.airportName(); }
     @Override public List<ZoneView> getZones() { return layout.zones(); }
     @Override public List<String> getGateIds() { return layout.gates(); }
 
@@ -227,7 +228,11 @@ public final class EntryParkingService implements ParkingService, MembershipMana
                 return prior.result();
             }
             Instant now = clock.instant();
-            var destination = layout.operations().destination(request, layout, now);
+            var timetable = getFlightSchedule();
+            if (timetable.version() > 0 && request.flightNumber() != null
+                    && timetable.flights().stream().noneMatch(f -> f.flightNumber().equals(request.flightNumber())))
+                throw new ParkingException(ErrorCode.INVALID_REQUEST, "Unknown flight in the managed timetable");
+            var destination = layout.operations().destination(request, layout, now, timetable.flights());
             if (request.entranceGateId() != null && !layout.gates().contains(request.entranceGateId()))
                 throw new ParkingException(ErrorCode.INVALID_REQUEST, "Unknown entrance Gate ID");
             if (request.membershipNumber() != null && journal.hasFailedDebt(request.membershipNumber()))
@@ -892,7 +897,67 @@ public final class EntryParkingService implements ParkingService, MembershipMana
         }
         return additions;
     }
-    @Override public synchronized List<FlightView> getFlights() { ensureUsable(); return layout.operations().flights(); }
+    @Override public synchronized List<FlightView> getFlights() { return getFlightSchedule().flights(); }
+    @Override public synchronized FlightScheduleView getFlightSchedule() {
+        ensureUsable(); return journal.flightSchedule(layout.operations().flights());
+    }
+    @Override public FlightScheduleView updateFlightSchedule(FlightScheduleUpdateRequest request) {
+        FlightScheduleView result;
+        synchronized (this) {
+            ensureUsable(); Objects.requireNonNull(request);
+            var prior = journal.find(request.requestId());
+            if (prior.isPresent()) {
+                if (prior.get() instanceof CoreRecord.FlightSchedule f && f.request().equals(request)) return f.view();
+                throw new ParkingException(ErrorCode.DUPLICATE_CONFLICT, "Operational request ID reused");
+            }
+            if (request.expectedVersion() != getFlightSchedule().version())
+                throw new ParkingException(ErrorCode.INVALID_STATE, "Timetable changed; refresh before updating");
+            if (request.flights().stream().anyMatch(f -> !layout.halls().contains(f.hall())))
+                throw new ParkingException(ErrorCode.INVALID_REQUEST, "Unknown flight hall");
+            Instant now = clock.instant();
+            var previous = getFlightSchedule().updatedAt();
+            if (previous != null && now.isBefore(previous)) throw new ParkingException(ErrorCode.INVALID_STATE, "Clock precedes the last timetable update");
+            var record = new CoreRecord.FlightSchedule(request.requestId(), now, financialSequence + 1, request);
+            persist(new CoreStore.Change(null, null, null, null).withJournal(List.of(record)));
+            result = record.view();
+        }
+        publish(); return result;
+    }
+    @Override public synchronized List<CoreRecord.SecurityReport> getSecurityReports() {
+        ensureUsable(); return List.copyOf(journal.of(CoreRecord.SecurityReport.class));
+    }
+    @Override public CoreRecord.SecurityReport reportSecurityObservation(SecurityReportRequest request) {
+        CoreRecord.SecurityReport result;
+        synchronized (this) {
+            ensureUsable(); Objects.requireNonNull(request);
+            var prior = journal.find(request.requestId());
+            if (prior.isPresent()) {
+                if (prior.get() instanceof CoreRecord.SecurityReport r && r.request().equals(request)) return r;
+                throw new ParkingException(ErrorCode.DUPLICATE_CONFLICT, "Operational request ID reused");
+            }
+            Instant now = clock.instant();
+            if (request.observedAt().isAfter(now)) throw new ParkingException(ErrorCode.INVALID_REQUEST, "Observation cannot be in the future");
+            var visit = request.sessionId() == null ? null : requireSession(request.sessionId());
+            if (visit != null && (request.observedAt().isBefore(visit.entryTime())
+                    || visit.exitTime() != null && request.observedAt().isAfter(visit.exitTime())))
+                throw new ParkingException(ErrorCode.INVALID_REQUEST, "Observation is outside this visit");
+            if (request.spaceId() != null && !states.containsKey(request.spaceId()))
+                throw new ParkingException(ErrorCode.NOT_FOUND, "Unknown reported space");
+            if (request.type() != SecurityReportRequest.Type.GENERAL && (visit == null || request.spaceId() == null))
+                throw new ParkingException(ErrorCode.INVALID_REQUEST, "A parking violation needs a session and an observed space");
+            if (request.type() == SecurityReportRequest.Type.WRONG_BAY && visit.spaceId().equals(request.spaceId()))
+                throw new ParkingException(ErrorCode.INVALID_REQUEST, "The reported space is this visit's assigned bay");
+            if (request.type() == SecurityReportRequest.Type.ACCESSIBILITY_MISUSE && layout.bays().stream()
+                    .noneMatch(b -> b.space().spaceId().equals(request.spaceId()) && b.space().accessible()))
+                throw new ParkingException(ErrorCode.INVALID_REQUEST, "The reported space is not accessible");
+            var incident = new CoreRecord.Incident(UUID.randomUUID(), now, financialSequence + 2,
+                    CoreRecord.IncidentType.SECURITY_REPORT, null, request.sessionId(), request.spaceId(), null,
+                    visit == null ? null : visit.vehicle(), request.type() + " reported by " + request.operator() + ": " + request.note());
+            result = new CoreRecord.SecurityReport(request.requestId(), now, financialSequence + 1, request, incident.id());
+            persist(new CoreStore.Change(null, null, null, null).withJournal(List.of(result, incident)));
+        }
+        publish(); return result;
+    }
     @Override public synchronized List<CoreOperationsView.SpacePolicy> getSpacePolicies() {
         ensureUsable(); return layout.bays().stream().map(b -> {
             var p = layout.operations().rule(b.group().groupId()); return new CoreOperationsView.SpacePolicy(b.space().spaceId(), p.use(), p.vehicles());
@@ -902,6 +967,16 @@ public final class EntryParkingService implements ParkingService, MembershipMana
         ensureUsable(); return layout.zones().stream().map(z -> zoneCapacity(z.zoneId(), null)).toList();
     }
     @Override public synchronized List<CoreRecord> getOperationalRecords() { ensureUsable(); return journal.records(); }
+
+    @Override public synchronized List<CoreOperationsView.GateTraffic> getGateTraffic() {
+        ensureUsable();
+        Map<String, Long> entered = new HashMap<>(), exited = new HashMap<>();
+        for (var crossing : journal.of(CoreRecord.Traffic.class))
+            if (crossing.passed()) entered.merge(crossing.gateId(), 1L, Long::sum);
+        for (var crossing : exits.values()) exited.merge(crossing.gateId(), 1L, Long::sum);
+        return layout.gates().stream().map(gate -> new CoreOperationsView.GateTraffic(gate,
+                entered.getOrDefault(gate, 0L), exited.getOrDefault(gate, 0L))).toList();
+    }
     @Override public synchronized List<CoreOperationsView.VisitDetails> getVisitHistory(Instant from, Instant to) {
         ensureUsable(); Objects.requireNonNull(from); Objects.requireNonNull(to);
         if (!to.isAfter(from)) throw new IllegalArgumentException("Invalid history range");
@@ -1039,9 +1114,11 @@ public final class EntryParkingService implements ParkingService, MembershipMana
             if (status.version() != request.expectedVersion()) throw new ParkingException(ErrorCode.INVALID_STATE, "Incident version changed; refresh before acting");
             if (request.action() == CoreRecord.Action.CLEAR && status.cleared()) throw new ParkingException(ErrorCode.INVALID_STATE, "Incident is already cleared");
             if (request.action() == CoreRecord.Action.CONFIRM_FINE) {
-                if (status.fineConfirmed() || incident.sessionId() == null || (status.cleared() && incident.type() == CoreRecord.IncidentType.WRONG_BAY))
+                // CLEAR records that the physical obstruction ended. It does not waive a later
+                // verified violation; the control centre may confirm it before or after departure.
+                if (status.fineConfirmed() || incident.sessionId() == null)
                     throw new ParkingException(ErrorCode.INVALID_STATE, "No new fine can be confirmed for this incident");
-                fine = layout.operations().fines().get(incident.type().name());
+                fine = layout.operations().fines().get(journal.fineRule(incident));
                 if (fine == null || fine.signum() <= 0) throw new ParkingException(ErrorCode.INVALID_REQUEST, "No positive fine is configured for this incident type");
                 if (fine.stripTrailingZeros().scale() > currency.getDefaultFractionDigits())
                     throw new ParkingException(ErrorCode.INVALID_REQUEST, "Fine precision does not match the pricing currency");

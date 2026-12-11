@@ -7,10 +7,23 @@
 ## Run the integrated Swing GUI
 
 Run **`mia.parking.gui.ParkingDashboardApp`** in IntelliJ with JDK 25 or newer and the repository
-root as the working directory. Empty Program arguments load `airport-operations.json`,
+root as the working directory. Empty Program arguments load `airport-10000.json`,
 `pricing-operations.json` and `traffic-scenario.json` from `files/config`.
-The default airport contains **62 bays across 12 groups**. Each group's `numberOfSpaces`
-is used unchanged; the grid's 50-cell pages only paginate the display.
+The default airport contains **10,000 bays across 3 geographical zones and 39 groups**, with the
+same parking-category proportions in each zone. Each group's `numberOfSpaces`
+is used unchanged. The Dashboard pages 8 bays; Parking Spaces pages 50. These are display
+limits, not capacities. See [GUI redesign, retained features and validation](docs/GUI_REDESIGN.md).
+
+Zone A contains 4,000 bays; B and C contain 3,000 each. All bays exist in Core even when only
+one page is shown. The former 96-bay `airport-geographic.json` remains an optional small demo.
+See [large-airport configuration and A/C verification](docs/LARGE_AIRPORT_VALIDATION.md).
+
+Select a Parking zone and Bay group to inspect its bays. Floor is the zone's read-only location
+(A: ground, B: level 1, C: basement 1), not a second independent selector. Group-use text comes
+from Core's actual vehicle/use policy. See [geographical layout and allocation](docs/GEOGRAPHIC_LAYOUT.md).
+The old 62-bay operations file remains available for focused demos/tests; B's traffic scenario
+and device code are unchanged. Its H1/H2 flows mostly visit A; manual entry for H3/H4 and H5/H6
+demonstrates B and C. Existing MySQL deployments continue to show their saved layout.
 
 Optional GUI arguments are `[airport-json] [pricing-json] [traffic-json]` in that order.
 The traffic file must use gates, halls and fault target bays that exist in the airport.
@@ -19,9 +32,11 @@ the GUI recovers the deployment already stored in that database, including its l
 It never reinitializes an existing deployment from the command-line JSON.
 
 The GUI now connects traffic Start/Stop/draining, parking allocation, card payments, exit
-authorization and physical exit observations. **Vehicles & Sessions** contains **Add Parking**
-and **Session History & Billing**, including card receipts and member invoices. **Security &
-Devices** includes stored alerts and incidents. Commands run off the Swing UI thread; closing
+authorization and physical exit observations. **Active Parking** contains **New parking session**
+and manual visit continuation. **Sessions & Billing** includes card receipts and member invoices;
+**Members & Plans**, **Alerts & Incidents** and **Gates & Sensors** retain the management functions.
+**Statistics** queries recorded airport/Zone history, hall traffic and actual travel averages.
+Commands run off the Swing UI thread; closing
 waits for active device/Core operations and database commits.
 
 See [GUI setup, demonstration and recovery checks](docs/GUI_INTEGRATION.md) for exact steps,
@@ -30,13 +45,18 @@ Validation on 2026-12-05: **322 tests passed, 0 failures/errors/skips**, includi
 cases**. The new configuration/GUI/shutdown cases and existing display regression cases all ran
 on a graphical Windows desktop; no Swing or database test was skipped in that run.
 
+GUI redesign validation on 2026-12-10: **357 tests passed, 0 failures/errors/skips**, including
+**60 real-MySQL cases**. All navigation pages were rendered and inspected at 1440×940,
+1100×760 and 980×640. The native Windows Swing application was also launched for visual inspection.
+
 ## Core operations completion
 
 The 2026-12-09 GUI audit adds Core queries for observed versus allocated bay occupants, visit
 details with entry-time membership and charge reconciliation, effective exit deadlines, and
 Zone-scoped historical statistics. See [Core data contracts and B/C handoff](docs/GUI_CORE_DATA.md).
-These are data APIs for the GUI to consume; the related GUI rendering and cancelled-visit runtime
-continuation remain integration work tracked in [issue #9](https://github.com/22For/MIA-Airport-Parking-Management-System/issues/9).
+The redesigned GUI consumes these APIs for bay observations, movement/charge details and
+historical statistics. The redesign branch includes B's device-confirmed continuation for cancelled
+visits with recorded entrance; Core authorization and security decisions remain required.
 Validation on 2026-12-09: **352 tests passed, 0 failures/errors/skips**, including **60 real-MySQL
 cases**. The new queries are rebuilt from the existing persisted data; no database migration is required.
 
@@ -532,6 +552,20 @@ DeviceView includes deviceId, deviceType, locationId, operationalStatus, lastSel
 Core owns allocation, session transitions, in-memory state maps, registered-user lookup, default duration, pricing/payment policy and device-event handling. Devices owns simulations implementing device interfaces, emits immutable events, and subscribes the Core DeviceEventHandler adapter. GUI owns screens, consumes only view DTOs, calls ParkingService and marshals listener callbacks onto its UI thread (SwingUtilities.invokeLater for Swing). Shared domain/DTO/interface changes are decided by the team leader and documented for B/C before integration. A's changes go to feature/core for team PR review before merging into main. Keep implementation packages separate: mia.parking.core, mia.parking.simulation, mia.parking.ui. Do not change interface signatures independently.
 
 All Java files begin with the team members' names and student IDs. FIELD_REFERENCE.md is the field/nullability contract. Hall IDs come from the external layout. Currency, rounding, tariff, membership discounts, default visit duration, arrival grace and exit grace are configurable Core policies. Package prices and grace periods are demonstration choices; official discount percentages and duration restrictions are recorded in the pricing section above.
+
+## Patrol reports, retrospective fines and timetable maintenance
+
+Core now separates a cleared physical obstruction from the decision to charge a verified fine.
+Patrol reports and versioned flight-timetable changes are stored with the operational audit,
+survive restart/backup, and do not rewrite sensor occupancy or existing visits.
+The additive APIs, request fields and C's remaining GUI work are documented in
+[the A/C handoff](docs/A_SECURITY_FLIGHTS_HANDOFF.md).
+
+For an installed demonstration database, close other writers and run
+`java -cp project.jar mia.parking.demo.FlightScheduleDemo demo-now` using the new JAR.
+This explicitly moves the current sample flight timetable into the future while keeping its
+intervals; it never runs automatically on GUI startup. `show` lists it and `apply <request-json>`
+publishes an explicit versioned replacement. Existing visits and prices remain unchanged.
 
 ## Core invariants
 Every accepted visit creates a ParkingSession, including occasional visitors. An occasional visitor has registeredUserId=null and no RegisteredUser is manufactured. Membership number may exist without a registered-user association. Reject invalid supplied membership according to the agreed policy; never silently register a visitor. If both tariff option ID and requested duration are absent, Core resolves the positive configured default. Never derive billing time from entry or planned duration; bill confirmed parking occupancy according to the agreed tariff.
