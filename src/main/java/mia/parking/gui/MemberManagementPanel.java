@@ -5,7 +5,8 @@
 package mia.parking.gui;
 
 import java.awt.*;
-import java.time.Instant;
+import java.time.*;
+import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.List;
 import javax.swing.*;
@@ -18,10 +19,12 @@ import mia.parking.service.*;
 final class MemberManagementPanel extends JPanel {
     private final MembershipManagementService core;
     private final GuiTasks tasks;
+    private final Clock clock;
     private final DefaultTableModel members = model("Member", "Name", "Category", "Enabled", "Valid from (UTC)", "Valid until (UTC)", "Monthly end (UTC)");
     private final DefaultTableModel purchases = model("Request", "Plan", "Status", "Amount", "From (UTC)", "Until (UTC)", "Receipt");
     private final JTable table = new JTable(members);
-    private final JTextField number = new JTextField(), name = new JTextField(), from = new JTextField(), until = new JTextField();
+    private final JTextField number = new JTextField(), name = new JTextField();
+    private final UtcDateTimePicker from, until;
     private final JComboBox<MemberCategory> category = new JComboBox<>(MemberCategory.values());
     private final JCheckBox enabled = new JCheckBox("Enabled", true);
     private final JComboBox<MonthlyPlanView> plans = new JComboBox<>();
@@ -36,23 +39,31 @@ final class MemberManagementPanel extends JPanel {
     private MemberUpdateRequest pendingUpdate;
 
     MemberManagementPanel(ParkingService service, GuiTasks tasks) {
+        this(service, tasks, Clock.systemUTC());
+    }
+    MemberManagementPanel(ParkingService service, GuiTasks tasks, Clock clock) {
         super(new BorderLayout(8, 8));
         core = service instanceof MembershipManagementService value ? value : null;
-        this.tasks = tasks;
+        this.tasks = tasks; this.clock = Objects.requireNonNull(clock);
+        Instant start = clock.instant().truncatedTo(ChronoUnit.SECONDS);
+        from = new UtcDateTimePicker("Valid from", start);
+        until = new UtcDateTimePicker("Valid until", start.atOffset(ZoneOffset.UTC).plusYears(1).toInstant());
         setBackground(Color.WHITE);
-        JPanel form = new JPanel(new GridLayout(0, 2, 8, 6));
-        form.add(new JLabel("Member number")); form.add(number);
-        form.add(new JLabel("Display name")); form.add(name);
-        form.add(new JLabel("Category")); form.add(category);
-        form.add(new JLabel("Valid from (ISO UTC, e.g. 2026-12-01T00:00:00Z)")); form.add(from);
-        form.add(new JLabel("Valid until (ISO UTC)")); form.add(until);
-        form.add(enabled); form.add(save);
-        form.add(new JLabel("Monthly plan / price / period")); form.add(plans);
-        form.add(create); form.add(buy);
+        JPanel form = new JPanel(new GridBagLayout()); form.setOpaque(false);
+        addRow(form, 0, new JLabel("Member number"), number);
+        addRow(form, 1, new JLabel("Display name"), name);
+        addRow(form, 2, new JLabel("Category"), category);
+        addRow(form, 3, new JLabel("Valid from (UTC)"), from);
+        addRow(form, 4, new JLabel("Valid until (UTC)"), until);
+        until.setToolTipText("Membership expires at the selected time; that instant is not included.");
+        addRow(form, 5, enabled, save);
+        addRow(form, 6, new JLabel("Monthly plan"), plans);
+        addRow(form, 7, create, buy);
+        UiTheme.button(save, true); UiTheme.button(create, false); UiTheme.button(buy, false);
         plans.setRenderer(new DefaultListCellRenderer() {
             @Override public Component getListCellRendererComponent(JList<?> l, Object v, int i, boolean s, boolean f) {
                 return super.getListCellRendererComponent(l, v instanceof MonthlyPlanView p
-                    ? p.id() + " · " + p.price() + " " + p.currency() + " · " + p.period() : v, i, s, f);
+                    ? p.id() + " · " + p.price() + " " + p.currency() + " · " + UiTheme.human(p.period()) : v, i, s, f);
             }
         });
         table.setAutoCreateRowSorter(true); table.setRowHeight(28);
@@ -63,15 +74,21 @@ final class MemberManagementPanel extends JPanel {
             loadPurchases();
         });
         JPanel top = new JPanel(new BorderLayout()); top.add(reload, BorderLayout.WEST); top.add(message);
-        JPanel body = new JPanel(); body.setLayout(new BoxLayout(body, BoxLayout.Y_AXIS));
-        JScrollPane memberScroll = new JScrollPane(table); memberScroll.setPreferredSize(new Dimension(700,180));
-        body.add(memberScroll); body.add(form); body.add(new JLabel("Purchase history · effective dates returned by Core"));
+        JPanel body = new JPanel(new BorderLayout(0, 12));
+        JScrollPane memberScroll = UiTheme.tableScroll(table, "No members registered", "Use New member below to create a member profile."); memberScroll.setPreferredSize(new Dimension(700,180));
+        JPanel editor = UiTheme.card("Member eligibility", "Choose a date and time (UTC). New members default to simulation time and one year of validity.");
+        JPanel formTop = new JPanel(new BorderLayout()); formTop.setOpaque(false); formTop.add(form, BorderLayout.NORTH); editor.add(formTop);
+        JSplitPane directory = new JSplitPane(JSplitPane.VERTICAL_SPLIT, memberScroll, new JScrollPane(editor));
+        directory.setResizeWeight(.35); directory.setDividerLocation(190); directory.setBorder(null); body.add(directory);
         JTable purchaseTable = new JTable(purchases); purchaseTable.setRowHeight(28);
-        JScrollPane purchaseScroll = new JScrollPane(purchaseTable); purchaseScroll.setPreferredSize(new Dimension(700,180));
-        body.add(purchaseScroll);
-        add(top, BorderLayout.NORTH); add(new JScrollPane(body));
+        JScrollPane purchaseScroll = UiTheme.tableScroll(purchaseTable, "No purchases for the selected member", "Select a member to view monthly-plan purchase and renewal records."); purchaseScroll.setPreferredSize(new Dimension(700,180));
+        JTabbedPane pages = new JTabbedPane(); pages.addTab("Member directory", body); pages.addTab("Purchase history", purchaseScroll);
+        add(top, BorderLayout.NORTH); add(pages);
+        UiTheme.table(table); UiTheme.table(purchaseTable);
+        table.setAutoResizeMode(JTable.AUTO_RESIZE_OFF); purchaseTable.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
+        for (JTable t : new JTable[]{table, purchaseTable}) for (int i=0;i<t.getColumnCount();i++) t.getColumnModel().getColumn(i).setPreferredWidth(170);
         reload.addActionListener(e -> refreshData());
-        create.addActionListener(e -> { selected = null; table.clearSelection(); number.setEditable(true); number.setText(""); name.setText(""); from.setText(""); until.setText(""); purchases.setRowCount(0); });
+        create.addActionListener(e -> newMember());
         save.addActionListener(e -> saveMember());
         buy.addActionListener(e -> purchase());
         controls();
@@ -80,6 +97,19 @@ final class MemberManagementPanel extends JPanel {
     }
     private static DefaultTableModel model(String... columns) {
         return new DefaultTableModel(columns, 0) { @Override public boolean isCellEditable(int r,int c) { return false; } };
+    }
+    private static void addRow(JPanel form, int row, Component label, Component field) {
+        GridBagConstraints c = new GridBagConstraints(); c.gridy = row; c.gridx = 0;
+        c.anchor = GridBagConstraints.WEST; c.insets = new Insets(5, 0, 5, 16); form.add(label, c);
+        c.gridx = 1; c.weightx = 1; c.fill = GridBagConstraints.HORIZONTAL; c.insets = new Insets(5, 0, 5, 0); form.add(field, c);
+    }
+    private void newMember() {
+        selected = null; table.clearSelection(); number.setEditable(true); number.setText(""); name.setText("");
+        category.setSelectedItem(MemberCategory.SUBSCRIBER); enabled.setSelected(true);
+        Instant start = clock.instant().truncatedTo(ChronoUnit.SECONDS);
+        from.setInstant(start); until.setInstant(start.atOffset(ZoneOffset.UTC).plusYears(1).toInstant());
+        purchases.setRowCount(0); message.setForeground(UiTheme.MUTED); message.setText("New member - complete the details, then Save member.");
+        controls(); number.requestFocusInWindow();
     }
     private void controls() {
         boolean available = core != null && !busy;
@@ -93,7 +123,7 @@ final class MemberManagementPanel extends JPanel {
     private void showMember(MemberAccountView m) {
         selected = m; number.setText(m.membershipNumber()); number.setEditable(false);
         name.setText(m.user() == null ? "" : m.user().displayName()); category.setSelectedItem(m.category());
-        from.setText(m.validFrom().toString()); until.setText(m.validUntil().toString()); enabled.setSelected(m.enabled()); controls();
+        from.setInstant(m.validFrom()); until.setInstant(m.validUntil()); enabled.setSelected(m.enabled()); controls();
     }
     void refreshData() {
         if (core == null || busy) return;
@@ -124,16 +154,19 @@ final class MemberManagementPanel extends JPanel {
         try {
             if (pendingUpdate == null) {
                 String id = number.getText().strip();
+                if (id.isEmpty()) throw new IllegalArgumentException("Enter a member number before saving.");
+                Instant starts = from.getInstant(), ends = until.getInstant();
+                if (!ends.isAfter(starts)) throw new IllegalArgumentException("Valid until must be later than Valid from.");
                 RegisteredUser user = name.getText().isBlank() ? null : new RegisteredUser(
                     selected != null && selected.user()!=null ? selected.user().userId() : UUID.randomUUID(), name.getText().strip(), id);
                 pendingUpdate = new MemberUpdateRequest(UUID.randomUUID(),id,user,(MemberCategory)category.getSelectedItem(),
-                    Instant.parse(from.getText().strip()),Instant.parse(until.getText().strip()),enabled.isSelected(),selected==null?0:selected.version());
+                    starts,ends,enabled.isSelected(),selected==null?0:selected.version());
             }
             var request = pendingUpdate; busy = true; controls();
             tasks.submit(() -> core.updateMember(request), result -> {
-                pendingUpdate = null; busy = false; showMember(result); message.setText("Member saved · version " + result.version()); refreshData();
+                pendingUpdate = null; busy = false; showMember(result); message.setForeground(UiTheme.INK); message.setText("Member saved · version " + result.version()); refreshData();
             }, this::commandFailed);
-        } catch (RuntimeException ex) { message.setText(ex.getMessage()); }
+        } catch (RuntimeException ex) { message.setForeground(UiTheme.RED); message.setText(ex.getMessage()); }
     }
     private void purchase() {
         if (busy || selected == null) return;

@@ -1,4 +1,5 @@
 {
+  "airportName": "MIA International Airport",
   "halls": ["NORTH_TERMINAL", "SOUTH_TERMINAL", "CARGO"],
   "gates": ["NORTH_IN", "SOUTH_IN", "NORTH_OUT", "SERVICE"],
   "zones": [

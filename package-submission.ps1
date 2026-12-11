@@ -11,7 +11,7 @@ if (Test-Path -LiteralPath $miaOutput) { throw 'OutputDirectory already exists; 
 if ($DbSql -and !(Test-Path -LiteralPath $DbSql -PathType Leaf)) { throw 'DbSql file does not exist.' }
 Push-Location $miaRoot
 try {
-    $miaArgs = @('package', '-Dstyle.color=never')
+    $miaArgs = @('clean', 'package', '-Dstyle.color=never')
     if ($SkipTests) { $miaArgs += '-DskipTests' }
     & $Maven @miaArgs
     if ($LASTEXITCODE -ne 0) { throw 'Maven package failed.' }
@@ -33,7 +33,7 @@ try {
             }
         } finally { $zip.Dispose(); $stream.Dispose() }
     }
-    $miaSources = @($miaTracked | Where-Object { $_ -match '^src/(main|test)/java/.+\.java$|^docs/.+\.md$|^(pom.xml|README.md|README.txt|package-submission.ps1)$' })
+    $miaSources = @($miaTracked | Where-Object { $_ -match '^src/(main|test)/java/.+\.java$|^src/(main|test)/resources/|^docs/.+\.(md|patch)$|^(pom.xml|README.md|README.txt|package-submission.ps1)$' })
     $miaResources = @($miaTracked | Where-Object { $_ -match '^files/(config|resources)/' })
     if (!$miaSources -or !$miaResources) { throw 'No tracked source/configuration files found.' }
     Write-MiaZip 'sources.zip' $miaSources

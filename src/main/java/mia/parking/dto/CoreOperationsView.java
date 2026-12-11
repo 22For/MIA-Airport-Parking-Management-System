@@ -21,6 +21,7 @@ public final class CoreOperationsView {
     public record IncidentStatus(CoreRecord.Incident incident, int version, boolean cleared,
             boolean fineConfirmed, BigDecimal fine) {}
     public record InvoiceStatus(CoreRecord.Invoice invoice, boolean paid, int attempts) {}
+    public record GateTraffic(String gateId, long entered, long exited) {}
     public record OccupancyPoint(Instant at, int occupied, int reserved, int total) {}
     public record HallTraffic(String hallId, LocalDate utcDate, long entries) {}
     public record MonthlyHallTraffic(String hallId, YearMonth utcMonth, long entries) {}

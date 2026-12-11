@@ -30,6 +30,10 @@ public interface CoreOperationsService {
     List<CoreOperationsView.InvoiceStatus> getInvoices(String membershipNumber);
     CoreRecord.Settlement settleInvoice(UUID requestId, UUID invoiceId);
     List<CoreRecord> getOperationalRecords();
+    /** Counts recorded entrance passages and confirmed exit observations by physical gate. */
+    default List<CoreOperationsView.GateTraffic> getGateTraffic() {
+        throw new UnsupportedOperationException("Gate traffic is not available from this implementation");
+    }
     List<CoreOperationsView.VisitDetails> getVisitHistory(Instant fromInclusive, Instant toExclusive);
     CoreOperationsView.Statistics statistics(Instant fromInclusive, Instant toExclusive, Duration sampleInterval);
     /** Same UTC windows as statistics(); occupancy is scoped by physical bay, traffic/travel by assigned zone. */
