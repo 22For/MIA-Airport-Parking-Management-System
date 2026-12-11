@@ -6,6 +6,7 @@ package mia.parking.demo;
 
 import java.nio.file.Path;
 import java.time.*;
+import java.time.temporal.ChronoUnit;
 import java.util.*;
 import mia.parking.core.*;
 import mia.parking.core.persistence.*;
@@ -44,6 +45,8 @@ public final class SubmissionDataDemo {
         if (store.load().isPresent()) throw new IllegalStateException("Database already initialized; use verify or a NEW empty database.");
         var clock = new DemoClock(installedAt.minus(Duration.ofHours(12)));
         var layout = AirportLayout.load(Path.of("files/config/airport-10000.json"));
+        layout = layout.withInitialFlights(FlightScheduleDemo.upcomingSample(
+                layout.operations().flights(), installedAt.truncatedTo(ChronoUnit.SECONDS)));
         var price = PricingConfig.load(Path.of("files/config/pricing-operations.json"));
         var core = EntryParkingService.initialize(store, layout, clock, price, Duration.ofMinutes(10), Duration.ofMinutes(15));
         for (var category : List.of(MemberCategory.SUBSCRIBER, MemberCategory.AIRPORT_EMPLOYEE,

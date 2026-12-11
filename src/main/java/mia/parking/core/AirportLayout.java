@@ -11,6 +11,7 @@ import java.nio.file.Path;
 import java.nio.file.Files;
 import java.util.*;
 import mia.parking.domain.*;
+import mia.parking.dto.FlightView;
 
 /** Validated static catalog. Distances in metres belong to the group, states to individual bays. */
 public final class AirportLayout {
@@ -120,6 +121,12 @@ public final class AirportLayout {
     public List<mia.parking.dto.ZoneView> zones() { return zoneViews; }
     public List<Bay> bays() { return bays; }
     public OperationsRules operations() { return operations; }
+
+    /** Replace the initial timetable before creating a new deployment. */
+    public AirportLayout withInitialFlights(List<FlightView> timetable) {
+        return new AirportLayout(config, airportName, operations.withFlights(timetable), true);
+    }
+
     public String toJson() {
         try {
             var mapper = new ObjectMapper().registerModule(new com.fasterxml.jackson.datatype.jsr310.JavaTimeModule())

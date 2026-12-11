@@ -92,6 +92,54 @@ class MySqlRecoveryTest {
         return core.dashboard().spaces().stream().filter(s -> s.spaceId().equals(entry.spaceId())).findFirst().orElseThrow();
     }
 
+    @Test void legacySpaceLabelsMigrateWithoutChangingRecoveryOrFutureWrites() throws Exception {
+        try (var connection = connection(); var statement = connection.createStatement()) {
+            statement.executeUpdate("DROP TABLE " + prefix + "spaces");
+            statement.executeUpdate("CREATE TABLE " + prefix + "spaces ("
+                    + "id VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin PRIMARY KEY, "
+                    + "payload LONGTEXT NOT NULL) ENGINE=InnoDB");
+        }
+        var core = initialize("standard");
+        var entry = core.enter(request());
+        register(core, entry);
+        core.onDeviceEvent(event(entry, DeviceEventType.SPACE_ARRIVED));
+        var before = store.load().orElseThrow();
+        assertTrue(store.migrateSpaceLabels());
+        var restartedStore = new JdbcCoreStore(MySqlRecoveryTest::connection, prefix);
+        assertFalse(restartedStore.migrateSpaceLabels());
+        assertEquals(before, restartedStore.load().orElseThrow());
+
+        var recovered = EntryParkingService.recover(restartedStore, clock);
+        assertEquals(OccupancyStatus.OCCUPIED, bay(recovered, entry).occupancy());
+        long storedId;
+        try (var connection = connection(); var row = connection.prepareStatement(
+                "SELECT id FROM " + prefix + "spaces WHERE space_label=?")) {
+            row.setString(1, entry.spaceId());
+            try (var result = row.executeQuery()) {
+                assertTrue(result.next());
+                storedId = result.getLong(1);
+                assertTrue(storedId > 0);
+                assertFalse(result.next());
+            }
+        }
+        register(recovered, entry);
+        time.set(START.plusSeconds(60));
+        recovered.onDeviceEvent(event(entry, DeviceEventType.SPACE_LEFT));
+        assertEquals(OccupancyStatus.FREE, bay(EntryParkingService.recover(restartedStore, clock), entry).occupancy());
+        try (var connection = connection(); var row = connection.prepareStatement(
+                "SELECT id FROM " + prefix + "spaces WHERE space_label=?");
+                var duplicate = connection.prepareStatement("INSERT INTO " + prefix
+                        + "spaces (space_label,payload) SELECT space_label,payload FROM " + prefix + "spaces WHERE space_label=?")) {
+            row.setString(1, entry.spaceId());
+            try (var result = row.executeQuery()) {
+                assertTrue(result.next());
+                assertEquals(storedId, result.getLong(1));
+            }
+            duplicate.setString(1, entry.spaceId());
+            assertEquals("23000", assertThrows(SQLException.class, duplicate::executeUpdate).getSQLState());
+        }
+    }
+
     @Test void trafficStopDrainsAdmittedVehicleAndItsPaidExitSurvivesMySqlRestart(@TempDir Path dir) throws Exception {
         var scenario = Files.writeString(dir.resolve("traffic.json"), """
                 {

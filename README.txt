@@ -28,6 +28,8 @@ In a new terminal with no MIA_DB_URL environment variable, run:
 The GUI loads files/config/airport-10000.json (10,000 actual configured bays),
 pricing-operations.json and traffic-scenario.json. There is no database recovery
 in this mode. Data lasts only until the application closes.
+With no file arguments, the sample timetable starts one hour after the
+simulation clock at launch and preserves the intervals between flights.
 Optional file arguments, in order:
   java -jar project.jar files/config/airport-10000.json files/config/pricing-operations.json files/config/traffic-scenario.json
 Default geographic zones: A = 4,000 bays on floor 0; B = 3,000 on floor 1;
@@ -44,6 +46,8 @@ Import db.sql into that empty database. In the mysql client:
   SOURCE C:/your/submission/folder/db.sql;
 Use your actual path (forward slashes work on Windows). The export contains
 14 application tables, configuration, 10,000 space states and example history.
+The import sets the first sample flight one hour after the import time in UTC,
+so an airline-only request can resolve a destination on the day of installation.
 It does not create users, select a fixed database, or contain a server password.
 Create a local application user with your OWN password, for example:
   CREATE USER 'mia_app'@'localhost' IDENTIFIED BY 'choose-your-own-password';
@@ -123,8 +127,8 @@ distances and operations rules. Quantities generate unique spaces dynamically.
 pricing-standard.json and pricing-flexible.json demonstrate the same schema
 with different tariffs. pricing-operations.json includes the full member rules.
 Detailed field/validation examples are in the source README.md and docs/ files.
-The installed sample flight dates are fixed data. Before a later demonstration,
-close the GUI and use the NEW JAR to explicitly refresh that database's timetable:
+After the sample flights in an already installed demo database have passed,
+close the GUI and refresh the timetable before the next demonstration:
   java -cp project.jar mia.parking.demo.FlightScheduleDemo demo-now
 Use 'show' instead of 'demo-now' to inspect it. This shifts sample flights into
 the future without changing recorded parking times or charges. For an explicit
@@ -133,6 +137,14 @@ The request fields are documented in docs/A_SECURITY_FLIGHTS_HANDOFF.md.
 This Core upgrades storage to version 6 on the first successful write. Keep a
 backup and use the new application version consistently; old JARs cannot read
 the upgraded deployment. No database reinitialization is needed.
+
+New databases store the parking-space row ID as an auto-increment integer and
+the human-readable label in the unique space_label column. For a database
+created by an earlier JAR, back it up and stop its writers before running this
+one-time migration with a MySQL account that can ALTER the space table:
+  java -cp project.jar mia.parking.demo.RecoveryDemo migrate-space-labels
+The migration preserves the labels and saved parking state. The app can still
+read and write the legacy schema before the upgrade.
 To compare the two simple pricing files without changing the installed DB:
   java -cp project.jar mia.parking.core.PricingDemo
 
@@ -160,8 +172,10 @@ and deletion privileges. Do not point these at a valuable deployment.
 After package, test production classes loaded from the JAR:
   mvn test -Ppackaged-acceptance "-Dtest=mia.parking.gui.*Test"
 To repackage from a Git checkout (PowerShell; Git available):
-  ./package-submission.ps1 -OutputDirectory C:/new/submission -DbSql C:/exports/db.sql
+  ./package-submission.ps1 -OutputDirectory C:/new/submission -SampleDbSql C:/exports/db.sql
 The destination must not exist. The script builds, copies the JAR/README and
-creates sources.zip/files.zip. Supply the verified SQL export separately.
+creates sources.zip/files.zip. SampleDbSql takes a fresh SubmissionDataDemo
+export and adds the timetable initialization used on import. For a regular SQL
+export, use DbSql to copy the file verbatim.
 The team must still complete project-report.pdf and its 15-18 minute Youku
 video (each member 5-6 minutes). Packaging does not invent a final report.

@@ -38,6 +38,11 @@ public record OperationsRules(int warningPercent, int stopPercent, Duration long
         return new OperationsRules(80, 90, Duration.ofDays(3), Duration.ofHours(2), Duration.ofMinutes(2),
                 5, Duration.ofMinutes(2), false, Map.of(), List.of(), Map.of());
     }
+
+    OperationsRules withFlights(List<FlightView> timetable) {
+        return new OperationsRules(warningPercent, stopPercent, longStayThreshold, urgentDepartureWindow,
+                dispersionWindow, drivingMetresPerSecond, arrivalBuffer, automaticMemberSettlement, groups, timetable, fines);
+    }
     public BayRule rule(String group) { return groups.getOrDefault(group,
             new BayRule(BayUse.GENERAL, Set.of(VehicleKind.CAR, VehicleKind.MOTORCYCLE))); }
     public void validate(AirportLayout layout) {
