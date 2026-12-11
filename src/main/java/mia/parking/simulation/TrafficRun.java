@@ -140,6 +140,39 @@ final class TrafficRun implements AutoCloseable {
 
     int waitingVehicles() { return waiting.size(); }
 
+    DeviceView.Status setBayDeviceActive(String spaceId, DeviceView.DeviceType type, boolean active) {
+        checkClosing();
+        var bay = bays.get(spaceId);
+        if (bay == null) throw new ParkingException(ErrorCode.NOT_FOUND, "Unknown simulated bay");
+        var device = switch (type) {
+            case CAMERA -> bay.camera();
+            case SPACE_SENSOR -> bay.sensor();
+            default -> throw new ParkingException(ErrorCode.INVALID_REQUEST, "Select a bay camera or sensor");
+        };
+        var current = device.operationalStatus();
+        if (current == DeviceView.Status.UNKNOWN)
+            throw new ParkingException(ErrorCode.INVALID_STATE, "Start the simulation to connect the bay devices");
+        if (current == DeviceView.Status.FAULT)
+            throw new ParkingException(ErrorCode.DEVICE_FAILURE, "Wait for repair before changing the device operation");
+        if (active) device.start();
+        else if (current != DeviceView.Status.OFFLINE) {
+            var space = core.getBayDetails(spaceId).space();
+            if (space.operation() != OperationalStatus.DISABLED || space.occupancy() != OccupancyStatus.FREE)
+                throw new ParkingException(ErrorCode.INVALID_STATE, "Disable and clear the bay before deactivating a device");
+            device.stop();
+            verifyDevices();
+            // A competing operator could have enabled the bay before the OFFLINE report reached Core.
+            space = core.getBayDetails(spaceId).space();
+            if (space.operation() != OperationalStatus.DISABLED || space.occupancy() != OccupancyStatus.FREE) {
+                device.start();
+                verifyDevices();
+                throw new ParkingException(ErrorCode.INVALID_STATE, "The bay changed during deactivation. Retry when it is disabled and clear.");
+            }
+        }
+        verifyDevices();
+        return device.operationalStatus();
+    }
+
     void stopAdmissions() {
         waiting.clear();
         schedule.stopAdmissions();
@@ -415,6 +448,7 @@ final class TrafficRun implements AutoCloseable {
     private void fault(TrafficScenario.BayFault fault) {
         var bay = bays.get(fault.spaceId());
         var device = fault.device() == TrafficScenario.BayDevice.CAMERA ? bay.camera() : bay.sensor();
+        if (device.operationalStatus() == DeviceView.Status.OFFLINE) return;
         Instant repairAt = clock.instant().plusSeconds(fault.repairAfterSeconds());
         repairTimes.merge(device.deviceId(), repairAt, (first, second) -> first.isAfter(second) ? first : second);
         checkClosing();

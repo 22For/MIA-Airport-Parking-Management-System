@@ -63,7 +63,7 @@ cases**. The new queries are rebuilt from the existing persisted data; no databa
 Run **`mia.parking.demo.CoreOperationsDemo`** with empty Program arguments for the new numbered
 Core acceptance demonstration. Its separate 62-bay airport includes vehicle/employee/long-stay
 categories, flights, explicit entrance observations, verified incident fines, member automatic
-settlement, monthly bills and history/statistics. Zone control warns at 80% committed capacity
+settlement, monthly bills and history/statistics. Zone control warns at 80% physical occupancy
 and suspends new allocation at 90%; other eligible zones are considered. Core now also handles
 security-authorized exit after a no-show without inventing a parking start.
 
@@ -73,9 +73,9 @@ See [configuration and B/C integration](docs/CORE_COMPLETION.md) and the
 unchanged, and `ENTRY_PASSED` distinguishes actual entrance crossing from detection.
 `PersistentCoreRuntime` owns timeout/billing checks and periodic local backups for the GUI application.
 
-Validation: **268 tests passed, 0 failures/errors/skips**, including **51 real-MySQL cases** and
+Earlier milestone validation: **268 tests passed, 0 failures/errors/skips**, including **51 real-MySQL cases** and
 1000 concurrent requests against the 1000-bay airport (900 unique reservations accepted under
-the 90% zone rule). Storage format 5 preserves the operational journal and upgrades formats 1-4
+the former commitment-based zone rule). Storage format 5 introduced the operational journal and upgraded formats 1-4
 without resetting the deployment. The original seven-bay edit, V1 pricing and A/B comparison remain
 separate. The A/B demos drive Core with simulated device events. The integrated Swing launcher is described above.
 

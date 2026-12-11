@@ -9,6 +9,7 @@ import mia.parking.dto.*;
 import mia.parking.service.*;
 import mia.parking.device.DeviceEvent;
 import mia.parking.core.SimulationClock;
+import mia.parking.simulation.SimulatedPatrolRadio;
 import mia.parking.simulation.TrafficSimulationRuntime;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
@@ -122,6 +123,17 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     private final JTable activeVehicleTable = new JTable(activeVehicleModel);
     private final JTable deviceTable = new JTable(deviceModel);
     private final JTable securityDeviceTable = new JTable(securityDeviceModel);
+    private final JButton activateDevice = UiTheme.button("Activate device", false);
+    private final JButton deactivateDevice = UiTheme.button("Deactivate device", false);
+    private final JLabel deviceCommandStatus = new JLabel(" ");
+    private List<DeviceView> securityDevices = List.of();
+    private boolean deviceCommandPending;
+    private final SimulatedPatrolRadio patrolRadio = new SimulatedPatrolRadio();
+    private final DefaultTableModel patrolInboxModel = new DefaultTableModel(new String[]{"UTC", "Subject", "Dispatch"}, 0) {
+        @Override public boolean isCellEditable(int row, int column) { return false; }
+    };
+    private List<SecurityNotice> renderedPatrolInbox = List.of();
+    private Subscription patrolSubscription;
     private final JTable incidentTable = new JTable(incidentModel);
     private JList<LiveEvent> eventFeedList;
     private final JTextField vehicleField = new JTextField("DEMO001", 16);
@@ -222,6 +234,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         }
         setMinimumSize(new Dimension(980, 640)); setSize(1440, 940); setLocationRelativeTo(null);
         buildUi(); refresh(); subscription = service.subscribe(this);
+        patrolSubscription = service.subscribe(patrolRadio);
         updateClockLabel();
         demoClockTimer = new javax.swing.Timer(1000, e -> {
             updateClockLabel();
@@ -229,6 +242,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
             storedAlerts.refreshData();
             refresh();
             if (activePage.equals("Traffic")) trafficPanel.refresh();
+            if (activePage.equals("Patrol Reports")) refreshPatrolInbox();
         });
         demoClockTimer.start();
         if (trafficRuntime != null) {
@@ -284,7 +298,16 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
             storedAlerts.showIncident(id);
             auditPanel.refreshData();
         });
-        pageDeck.add(page("Patrol Reports", "Record human observations and open the linked security incident.", patrolReports), "Patrol Reports");
+        var patrolTabs = new JTabbedPane();
+        patrolTabs.addTab("Reports", patrolReports);
+        var patrolInbox = new JTable(patrolInboxModel);
+        styleTable(patrolInbox, 34);
+        patrolInbox.getColumnModel().getColumn(0).setPreferredWidth(150);
+        patrolInbox.getColumnModel().getColumn(1).setPreferredWidth(150);
+        patrolInbox.getColumnModel().getColumn(2).setPreferredWidth(450);
+        patrolTabs.addTab("Patrol inbox", UiTheme.tableScroll(patrolInbox, "No patrol dispatches yet",
+                "New security warnings received by the simulated mobile patrol will appear here."));
+        pageDeck.add(page("Patrol Reports", "Submit a patrol observation or view incoming dispatches.", patrolTabs), "Patrol Reports");
         pageDeck.add(page("Gates & Sensors", "Device health and self-test reports from the shared runtime.", buildSecurityDevicesTab()), "Gates & Sensors");
         trafficPanel = new TrafficPanel(service, trafficRuntime, guiTasks);
         pageDeck.add(page("Traffic", "Physical entrance and exit counts and the current simulated admission queue.", trafficPanel), "Traffic");
@@ -449,7 +472,10 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         if (activePage.equals("Traffic")) trafficPanel.refresh();
         if (activePage.equals("Statistics")) statisticsPanel.refreshData();
         if (activePage.equals("Activity log")) auditPanel.refreshData();
-        if (activePage.equals("Patrol Reports")) patrolReports.refreshData();
+        if (activePage.equals("Patrol Reports")) {
+            patrolReports.refreshData();
+            refreshPatrolInbox();
+        }
         if (activePage.equals("Flight Timetable")) flightTimetable.refreshData();
         if (activePage.equals("Settings")) refreshSettings();
         refreshSidebar();
@@ -638,7 +664,54 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         tableScroll.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_AS_NEEDED);
         panel.add(note, BorderLayout.NORTH);
         panel.add(tableScroll, BorderLayout.CENTER);
+        var commands = new JPanel(new UiTheme.WrapLayout(6, 0));
+        commands.setOpaque(false);
+        commands.add(activateDevice); commands.add(deactivateDevice); commands.add(deviceCommandStatus);
+        activateDevice.addActionListener(e -> sendBayDeviceCommand(true));
+        deactivateDevice.addActionListener(e -> sendBayDeviceCommand(false));
+        securityDeviceTable.getSelectionModel().addListSelectionListener(e -> updateBayDeviceControls());
+        updateBayDeviceControls();
+        panel.add(commands, BorderLayout.SOUTH);
         return panel;
+    }
+
+    private void refreshPatrolInbox() {
+        var received = patrolRadio.inbox();
+        if (received.equals(renderedPatrolInbox)) return;
+        renderedPatrolInbox = received;
+        patrolInboxModel.setRowCount(0);
+        for (var notice : received)
+            patrolInboxModel.addRow(new Object[]{notice.raisedAt(), notice.subject(), notice.message()});
+    }
+
+    private Optional<DeviceView> selectedSecurityDevice() {
+        int selected = securityDeviceTable.getSelectedRow();
+        if (selected < 0) return Optional.empty();
+        int row = securityDeviceTable.convertRowIndexToModel(selected);
+        return row < securityDevices.size() ? Optional.of(securityDevices.get(row)) : Optional.empty();
+    }
+
+    private void updateBayDeviceControls() {
+        var selected = selectedSecurityDevice().filter(device -> device.deviceType() == DeviceView.DeviceType.CAMERA
+                || device.deviceType() == DeviceView.DeviceType.SPACE_SENSOR);
+        boolean available = trafficRuntime != null && !deviceCommandPending && !shutdownStarted.get();
+        activateDevice.setEnabled(available && selected.filter(d -> d.operationalStatus() == DeviceView.Status.OFFLINE).isPresent());
+        deactivateDevice.setEnabled(available && selected.filter(d -> d.operationalStatus() == DeviceView.Status.ONLINE).isPresent());
+    }
+
+    private void sendBayDeviceCommand(boolean active) {
+        var device = selectedSecurityDevice().orElseThrow();
+        deviceCommandPending = true;
+        updateBayDeviceControls();
+        guiTasks.submitAsync(() -> trafficRuntime.setBayDeviceActive(device.locationId(), device.deviceType(), active), status -> {
+            deviceCommandPending = false;
+            deviceCommandStatus.setText(device.deviceId() + " reported " + titleCase(status.name()));
+            updateBayDeviceControls();
+        }, error -> {
+            deviceCommandPending = false;
+            deviceCommandStatus.setText(error.getMessage());
+            updateBayDeviceControls();
+        });
     }
 
     private void startTrafficSimulation() {
@@ -1202,6 +1275,8 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     private void refreshDevices() {
         if (shutdownStarted.get()) return;
         List<DeviceView> devices = List.copyOf(knownDevices.values());
+        String selected = selectedSecurityDevice().map(DeviceView::deviceId).orElse(null);
+        securityDevices = devices;
         deviceModel.setRowCount(0);
         securityDeviceModel.setRowCount(0);
         DateTimeFormatter time = DateTimeFormatter.ofPattern("HH:mm:ss").withZone(ZoneOffset.UTC);
@@ -1234,6 +1309,14 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         updateDeviceSummary(devices, online, faulted);
         deviceTable.revalidate(); deviceTable.repaint();
         securityDeviceTable.revalidate(); securityDeviceTable.repaint();
+        if (selected != null) {
+            for (int i = 0; i < devices.size(); i++) if (selected.equals(devices.get(i).deviceId())) {
+                int row = securityDeviceTable.convertRowIndexToView(i);
+                if (row >= 0) securityDeviceTable.setRowSelectionInterval(row, row);
+                break;
+            }
+        }
+        updateBayDeviceControls();
         updateIncidentMetrics();
     }
 
@@ -1576,7 +1659,10 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         }
     }
 
-    private void closeSubscription() { if (subscription != null) { subscription.close(); subscription = null; } }
+    private void closeSubscription() {
+        if (subscription != null) { subscription.close(); subscription = null; }
+        if (patrolSubscription != null) { patrolSubscription.close(); patrolSubscription = null; }
+    }
 
     private void requestRuntimeShutdown() {
         if (!shutdownStarted.compareAndSet(false, true)) return;

@@ -53,12 +53,12 @@ Missing observations are excluded and the sample counts are shown.
 ## 第四段：分类分配
 
 中文：普通车辆、商用车辆、机场员工、航空公司员工和长停车辆会进入配置规定的不同车位组。
-充电和无障碍需求也会一起考虑。区域达到 80% 提醒，达到 90% 停止继续分配，并寻找其他符合条件的区域。
-计算容量时预留车位也算进去，避免同时入场的车辆把同一区域订满。
+充电和无障碍需求也会一起考虑。区域实际占用达到 80% 时发出提醒，达到 90% 时停止新分配，并寻找其他符合条件的区域。
+车辆在前往车位时已有独占预留，界面会单独显示这些预留。
 
 English: Vehicle category, verified employee category, planned stay, charging and accessibility
-are considered together. Zones warn at 80% and stop new allocations at 90%. Reservations count
-toward committed capacity, so simultaneous arrivals cannot bypass this policy.
+are considered together. Zones warn at 80% physical occupancy and stop new allocations at 90%.
+Each reservation protects its bay while the vehicle is on its way.
 
 ## 第五段：停错车位
 

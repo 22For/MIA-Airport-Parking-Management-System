@@ -92,6 +92,33 @@ class MySqlRecoveryTest {
         return core.dashboard().spaces().stream().filter(s -> s.spaceId().equals(entry.spaceId())).findFirst().orElseThrow();
     }
 
+    @Test void historicalCommitmentCapacityEvidenceRecoversUnderTheOccupancyRule() throws Exception {
+        var core = initializeComplete();
+        var zone = core.getZoneCapacity().stream().filter(z -> z.total() > 0).findFirst().orElseThrow();
+        UUID id = UUID.randomUUID();
+        String legacy = """
+                {"kind":"ZONE_CHANGE","id":"%s","at":"%s","sequence":1,"zoneId":"%s",
+                 "capacity":"SUSPENDED","total":%d,"committed":%d,"occupied":0}
+                """.formatted(id, time.get(), zone.zoneId(), zone.total(), zone.total());
+        try (var connection = connection(); var insert = connection.prepareStatement(
+                "INSERT INTO " + prefix + "operations_log (id,payload) VALUES (?,?)");
+                var update = connection.createStatement()) {
+            insert.setString(1, id.toString());
+            insert.setString(2, legacy);
+            insert.executeUpdate();
+            update.executeUpdate("UPDATE " + prefix + "deployment SET format_version=6 WHERE id=1");
+        }
+        var recovered = EntryParkingService.recover(store, clock);
+        var before = assertInstanceOf(CoreRecord.ZoneChange.class, recovered.getOperationalRecords().getFirst());
+        assertFalse(before.occupiedBasis());
+        recovered.checkTimeouts();
+        var after = assertInstanceOf(CoreRecord.ZoneChange.class, recovered.getOperationalRecords().getLast());
+        assertEquals(CoreRecord.Capacity.NORMAL, after.capacity());
+        assertTrue(after.occupiedBasis());
+        assertEquals(ParkingSnapshot.CURRENT_VERSION, store.load().orElseThrow().snapshot().formatVersion());
+        assertEquals(recovered.getOperationalRecords(), EntryParkingService.recover(store, clock).getOperationalRecords());
+    }
+
     @Test void legacySpaceLabelsMigrateWithoutChangingRecoveryOrFutureWrites() throws Exception {
         try (var connection = connection(); var statement = connection.createStatement()) {
             statement.executeUpdate("DROP TABLE " + prefix + "spaces");

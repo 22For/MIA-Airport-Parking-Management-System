@@ -43,6 +43,12 @@ public record OperationsRules(int warningPercent, int stopPercent, Duration long
         return new OperationsRules(warningPercent, stopPercent, longStayThreshold, urgentDepartureWindow,
                 dispersionWindow, drivingMetresPerSecond, arrivalBuffer, automaticMemberSettlement, groups, timetable, fines);
     }
+
+    public CoreRecord.Capacity capacityFor(int total, int used) {
+        if (total > 0 && used * 100L >= (long) total * stopPercent) return CoreRecord.Capacity.SUSPENDED;
+        if (total > 0 && used * 100L >= (long) total * warningPercent) return CoreRecord.Capacity.WARNING;
+        return CoreRecord.Capacity.NORMAL;
+    }
     public BayRule rule(String group) { return groups.getOrDefault(group,
             new BayRule(BayUse.GENERAL, Set.of(VehicleKind.CAR, VehicleKind.MOTORCYCLE))); }
     public void validate(AirportLayout layout) {

@@ -54,6 +54,32 @@ class TrafficSimulationRuntimeTest {
     private static final Path AIRPORT = Path.of("src/test/resources/six-bay-airport.json");
     private static final Path PRICE = Path.of("files/config/pricing-standard.json");
 
+    @Test void individualBayDeviceCommandsReportStatusAndKeepAllocationSafe() throws Exception {
+        var clock = new TestClock();
+        var core = core(AirportLayout.load(AIRPORT), clock);
+        var scenario = new TrafficScenario(0, "WEST", "EAST", List.of(flow(1, 600, 0, 5)), List.of(), 1, 0);
+        String bay = "A-G01-001";
+        try (var runtime = new TrafficSimulationRuntime(core, clock, scenario, Optional::empty, ignored -> {})) {
+            runtime.start();
+            await(() -> core.getDevices().stream().anyMatch(d -> d.deviceId().equals("camera-" + bay)));
+            var rejection = assertThrows(ExecutionException.class, () -> runtime
+                    .setBayDeviceActive(bay, DeviceView.DeviceType.CAMERA, false).toCompletableFuture().get(5, TimeUnit.SECONDS));
+            assertEquals(ErrorCode.INVALID_STATE, assertInstanceOf(ParkingException.class, rejection.getCause()).code());
+            core.setSpaceOperation(bay, OperationalStatus.DISABLED);
+            assertEquals(DeviceView.Status.OFFLINE, runtime.setBayDeviceActive(bay, DeviceView.DeviceType.CAMERA, false)
+                    .toCompletableFuture().get(5, TimeUnit.SECONDS));
+            assertTrue(core.getDevices().stream().anyMatch(d -> d.deviceId().equals("camera-" + bay)
+                    && d.operationalStatus() == DeviceView.Status.OFFLINE));
+            assertTrue(core.getDevices().stream().anyMatch(d -> d.deviceId().equals("sensor-" + bay)
+                    && d.operationalStatus() == DeviceView.Status.ONLINE));
+            var offline = assertThrows(ParkingException.class, () -> core.setSpaceOperation(bay, OperationalStatus.ENABLED));
+            assertEquals(ErrorCode.DEVICE_FAILURE, offline.code());
+            assertEquals(DeviceView.Status.ONLINE, runtime.setBayDeviceActive(bay, DeviceView.DeviceType.CAMERA, true)
+                    .toCompletableFuture().get(5, TimeUnit.SECONDS));
+            core.setSpaceOperation(bay, OperationalStatus.ENABLED);
+        }
+    }
+
     @Test void arrivalOffsetsStartAfterDeviceRegistration() throws Exception {
         var clock = new TestClock();
         var core = core(AirportLayout.load(AIRPORT), clock);

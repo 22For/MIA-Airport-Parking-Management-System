@@ -99,11 +99,17 @@ Alerts & Incidents: inspect faults, late arrivals and wrong-bay cases; record an
 operator decision where required. Select All records to review cleared incidents
 and confirm applicable fines. The charge is calculated by Core.
 Patrol Reports: record an observation with the officer, UTC time and visit or bay.
-Open the linked incident to decide how to handle it.
+Open the linked incident to decide how to handle it. The Patrol inbox tab shows
+dispatches delivered to the simulated mobile security team after Core commits
+wrong-bay incidents, visit timeouts or zone alerts. Its recent messages are live.
 Settings > Flight Timetable: stage additions, edits or removals, then publish
 the complete draft. Review the published version if another operator updates it.
 Members & Plans: inspect/update accounts and purchase or renew a transport plan.
-Gates & Sensors: observe online/offline/fault states and supported controls.
+Gates & Sensors: select one bay camera or sensor to activate or deactivate it.
+For maintenance, first disable a free bay in the parking grid. Activate both
+devices before re-enabling the bay. The device table shows each acknowledgement.
+At 80% physical occupancy a zone warns. At 90% it redirects new allocations.
+The dashboard also reports bays reserved by vehicles still on their way.
 Live Traffic / Statistics / Activity log: inspect real observations, historical
 counts and per-zone results. Events in the live feed are for the current run;
 persisted incidents and historical bills have their own pages.
@@ -134,7 +140,7 @@ Use 'show' instead of 'demo-now' to inspect it. This shifts sample flights into
 the future without changing recorded parking times or charges. For an explicit
 replacement, use the Flight Timetable page or 'apply timetable-update.json'.
 The request fields are documented in docs/A_SECURITY_FLIGHTS_HANDOFF.md.
-This Core upgrades storage to version 6 on the first successful write. Keep a
+This Core upgrades storage to version 7 on the first successful write. Keep a
 backup and use the new application version consistently; old JARs cannot read
 the upgraded deployment. No database reinitialization is needed.
 

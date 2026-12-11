@@ -16,6 +16,7 @@ import javax.swing.*;
 import mia.parking.core.*;
 import mia.parking.core.membership.MemberDirectory;
 import mia.parking.core.pricing.PricingConfig;
+import mia.parking.device.DeviceEvent;
 import mia.parking.domain.*;
 import mia.parking.dto.*;
 import mia.parking.simulation.*;
@@ -184,6 +185,51 @@ class GuiWorkflowTest {
                 await(() -> app.core.getBayDetails("MID-001").space().operation() == OperationalStatus.ENABLED);
                 await(() -> edt(() -> !((JButton)((Map<?, ?>)field(grid, "tiles")).get("MID-001"))
                         .getToolTipText().contains("Disabled")));
+            } finally { close(frame); }
+        }
+    }
+
+    @Test void operationsCenterCommandsOneDeviceAndShowsThePatrolReception() throws Exception {
+        var source = new TestClock();
+        try (var app = DashboardApplication.open(new DashboardApplication.Files(AIRPORT, PRICE,
+                scenario(dir, flow(300, 5, 10, 10), "")), clock(source), null, dir.resolve("backups"))) {
+            var frame = frame(app);
+            try {
+                start(frame);
+                String bay = "NEAR-001";
+                app.core.setSpaceOperation(bay, OperationalStatus.DISABLED);
+                await(() -> edt(() -> {
+                    var table = (JTable)field(frame, "securityDeviceTable");
+                    for (int row = 0; row < table.getRowCount(); row++) {
+                        if (table.getValueAt(row, 0).toString().startsWith("camera-" + bay + " · ")) {
+                            table.setRowSelectionInterval(row, row);
+                            return true;
+                        }
+                    }
+                    return false;
+                }));
+                click(frame, "deactivateDevice");
+                await(() -> text(frame, "deviceCommandStatus").contains("reported Offline"));
+                await(() -> enabled(frame, "activateDevice"));
+                click(frame, "activateDevice");
+                await(() -> text(frame, "deviceCommandStatus").contains("reported Online"));
+                app.core.setSpaceOperation(bay, OperationalStatus.ENABLED);
+
+                var owner = app.core.enter(new EntryRequest(UUID.randomUUID(), new Vehicle("OWNER-RADIO", "US"),
+                        null, new Hall("H1"), null, null, null, false, false));
+                var intruder = app.core.enter(new EntryRequest(UUID.randomUUID(), new Vehicle("RADIO-PLATE", "US"),
+                        null, new Hall("H1"), null, null, null, false, false));
+                app.core.onDeviceEvent(new DeviceEvent(UUID.randomUUID(), "sensor-" + owner.spaceId(),
+                        DeviceEventType.SPACE_ARRIVED, app.clock.instant(), intruder.sessionId(), owner.spaceId(), null, null));
+                edt(() -> {
+                    var navigate = DashboardFrame.class.getDeclaredMethod("navigateTo", String.class);
+                    navigate.setAccessible(true);
+                    navigate.invoke(frame, "Patrol Reports");
+                    var inbox = (javax.swing.table.DefaultTableModel)field(frame, "patrolInboxModel");
+                    assertEquals(1, inbox.getRowCount());
+                    assertTrue(inbox.getValueAt(0, 1).toString().contains("RADIO-PLATE"));
+                    return null;
+                });
             } finally { close(frame); }
         }
     }

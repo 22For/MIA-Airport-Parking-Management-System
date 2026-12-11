@@ -58,7 +58,11 @@ public sealed interface CoreRecord {
         public Settlement { base(id, at, sequence); Objects.requireNonNull(invoiceId); money(amount, currency); }
     }
     record ZoneChange(UUID id, Instant at, long sequence, String zoneId, Capacity capacity,
-            int total, int committed, int occupied) implements CoreRecord {
+            int total, int committed, int occupied, boolean occupiedBasis) implements CoreRecord {
+        public ZoneChange(UUID id, Instant at, long sequence, String zoneId, Capacity capacity,
+                int total, int committed, int occupied) {
+            this(id, at, sequence, zoneId, capacity, total, committed, occupied, false);
+        }
         public ZoneChange { base(id, at, sequence); text(zoneId); Objects.requireNonNull(capacity);
             if (total < 0 || committed < 0 || occupied < 0 || committed > total || occupied > committed)
                 throw new IllegalArgumentException("Invalid zone counts"); }

@@ -17,9 +17,8 @@ scenario also uses camera readings and sensor events. `DeviceSimulationDemo` com
 original sensor/configuration setups, and `PaymentExitDemo` demonstrates both payment schemes.
 
 `CoreCompletionTest` also submits **1000 concurrent requests** to the existing 1000-bay example.
-Its three nonempty zones accept 450 + 270 + 180 distinct reservations and reject another 100
-because each zone has reached 90% committed capacity. This tests concurrent allocation under
-the configured control policy; it is not a claim that 1000 vehicles completed physical journeys.
+Its three nonempty zones reserve 500 + 300 + 200 distinct bays. A separate test sends actual
+arrivals and verifies warning, redirection and reopening at the occupancy thresholds.
 
 ## Create an operations airport configuration
 
@@ -72,13 +71,12 @@ choose the shortest hall distance, with group spreading for equal distance. Earl
 and arriving-flight pickups prefer farther suitable groups. Other traffic first spreads recent
 reservations across groups, then chooses distance. Bay ID gives deterministic final tie breaking.
 
-Zone **committed** count is the union of RESERVED, OCCUPIED and observed intrusion bays. A bay
-is counted once even when another vehicle's reservation and an intrusion overlap. Reserving
-capacity in advance prevents a burst of simultaneous entries from ignoring the 90% policy.
-The denominator is configured total bays; disabled count is reported separately. At 80% the
-zone warns; at 90% it stops receiving new allocations. Core considers other suitable zones or
-returns NO_SPACE_AVAILABLE. With small zones, the last accepted vehicle may cross a threshold;
-subsequent allocations stop. An empty zone has NORMAL status and zero counts.
+The course occupancy thresholds use bays with a physically observed vehicle, including wrong-bay
+occupancy. The denominator is configured total bays. At 80% the zone warns and sends a patrol
+dispatch. At 90% it stops receiving new allocations. Core considers other suitable zones or
+returns NO_SPACE_AVAILABLE. Departures can reopen a zone. A reservation excludes its bay from
+allocation immediately and stays visible in the separate committed count. An empty zone has
+NORMAL status and zero counts.
 
 `getZoneCapacity()` returns current counts/state; `CoreRecord.ZoneChange` retains transitions.
 `getSpacePolicies()` exposes purpose and permitted vehicle categories without changing SpaceView.

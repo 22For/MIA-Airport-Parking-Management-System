@@ -16,6 +16,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import mia.parking.core.*;
 import mia.parking.core.pricing.PricingConfig;
+import mia.parking.device.DeviceEvent;
 import mia.parking.domain.*;
 import mia.parking.dto.*;
 import org.junit.jupiter.api.*;
@@ -34,23 +35,31 @@ class ReviewDisplayRegressionTest {
         return text;
     }
     @ParameterizedTest @CsvSource({"80,90,6","20,50,3"})
-    void reservedCapacityUsesCoreIncludingCustomThresholds(int warning,int stop,int count) throws Exception {
+    void physicalOccupancyUsesCoreIncludingCustomThresholds(int warning,int stop,int count) throws Exception {
         var mapper=new ObjectMapper().registerModule(new JavaTimeModule());
         ObjectNode root=(ObjectNode)mapper.readTree(Files.readString(Path.of("src/test/resources/six-bay-airport.json")));
         ObjectNode rules=mapper.valueToTree(OperationsRules.legacy());
         rules.put("warningPercent",warning); rules.put("stopPercent",stop); root.set("operations",rules);
-        var core=new EntryParkingService(AirportLayout.fromJson(root.toString()),clock(new TestClock()),
+        var clock = clock(new TestClock());
+        var core=new EntryParkingService(AirportLayout.fromJson(root.toString()),clock,
                 PricingConfig.load(Path.of("files/config/pricing-standard.json")),Duration.ofMinutes(10),Duration.ofMinutes(15),Optional.empty());
         var frame=edt(() -> new DashboardFrame(core));
         try {
             for(int i=0;i<count;i++) {
-                core.enter(entry("CAP-"+i,"H1"));
+                var result = core.enter(entry("CAP-"+i,"H1"));
+                String sensor = "status-test-" + result.spaceId();
+                core.reportDeviceStatus(new DeviceView(sensor, DeviceView.DeviceType.SPACE_SENSOR,
+                        result.spaceId(), DeviceView.Status.ONLINE, clock.instant(), null));
+                core.onDeviceEvent(new DeviceEvent(UUID.randomUUID(), sensor, DeviceEventType.SPACE_ARRIVED,
+                        clock.instant(), result.sessionId(), result.spaceId(), null, null));
                 if(core.getZoneCapacity().getFirst().capacity()==CoreRecord.Capacity.WARNING)
                     await(() -> edt(() -> labels((Component)field(frame,"occupancyBody")).contains("Standby")));
             }
             assertEquals(CoreRecord.Capacity.SUSPENDED,core.getZoneCapacity().getFirst().capacity());
-            await(() -> edt(() -> labels((Component)field(frame,"occupancyBody")).contains("0% occupied  ·  Access suspended")));
-            assertTrue(edt(() -> labels((Component)field(frame,"occupancyBody")).contains(count+" reserved")));
+            var capacity = core.getZoneCapacity().getFirst();
+            long percentage = Math.round(100.0 * capacity.occupied() / capacity.total());
+            await(() -> edt(() -> labels((Component)field(frame,"occupancyBody")).contains(percentage+"% occupied  ·  Access suspended")));
+            assertTrue(edt(() -> labels((Component)field(frame,"occupancyBody")).contains(count+" occupied")));
         } finally { close(frame); }
     }
     @Test void destinationIsTheSessionHallAndOfflineIsNotFault() throws Exception {

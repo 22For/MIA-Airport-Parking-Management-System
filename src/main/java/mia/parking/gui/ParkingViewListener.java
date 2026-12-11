@@ -24,4 +24,7 @@ public interface ParkingViewListener {
 
  /** Latest device health update, published independently of parking-space snapshots. */
  default void onDeviceStatusChanged(DeviceView device) { }
+
+ /** Patrol notices are sent after the underlying incident or alert is committed. */
+ default void onSecurityNotice(SecurityNotice notice) { }
 }

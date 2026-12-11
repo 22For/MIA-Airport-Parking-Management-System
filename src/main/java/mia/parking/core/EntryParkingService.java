@@ -27,6 +27,7 @@ import mia.parking.core.payment.SubscriptionPaymentSimulator;
 /** Core state with optional transactional persistence. Existing constructors retain isolated in-memory demos. */
 public final class EntryParkingService implements ParkingService, MembershipManagementService, CoreOperationsService, DeviceEventHandler, mia.parking.device.DeviceStatusReporter {
     private final Map<String, DeviceView> devices = new LinkedHashMap<>();
+    private final List<SecurityNotice> pendingSecurityNotices = new ArrayList<>();
 
     @Override public Optional<String> airportName() { return layout.airportName(); }
     @Override public List<ZoneView> getZones() { return layout.zones(); }
@@ -203,6 +204,28 @@ public final class EntryParkingService implements ParkingService, MembershipMana
         }
         change.operations().journal().forEach(journal::add);
         financialSequence = Math.max(financialSequence, journal.sequence());
+        for (var alert : change.operations().alerts()) {
+            if (!alerts.containsKey(alert.alertId()) && switch (alert.type()) {
+                case ARRIVAL_TIMEOUT, PARKING_OVERTIME, EXIT_TIMEOUT -> true;
+                default -> false;
+            }) {
+                var visit = sessions.get(alert.sessionId());
+                String subject = Objects.toString(alert.spaceId(), "Exit");
+                if (visit != null) subject += " · " + visit.vehicle().plateNumber();
+                pendingSecurityNotices.add(new SecurityNotice(alert.alertId(), alert.raisedAt(), subject, alert.message()));
+            }
+        }
+        for (var record : change.operations().journal()) {
+            if (record instanceof CoreRecord.Incident incident && incident.type() == CoreRecord.IncidentType.WRONG_BAY) {
+                pendingSecurityNotices.add(new SecurityNotice(incident.id(), incident.at(),
+                        incident.spaceId() + " · " + incident.vehicle().plateNumber(), incident.detail()));
+            } else if (record instanceof CoreRecord.ZoneChange zone && zone.capacity() != CoreRecord.Capacity.NORMAL) {
+                String message = zone.capacity() == CoreRecord.Capacity.SUSPENDED
+                        ? "New assignments suspended. Monitor traffic in the area."
+                        : "Occupancy warning. Stay available to prevent traffic congestion.";
+                pendingSecurityNotices.add(new SecurityNotice(zone.id(), zone.at(), "Zone " + zone.zoneId(), message));
+            }
+        }
     }
 
     private static Duration positive(Duration value) {
@@ -434,6 +457,10 @@ public final class EntryParkingService implements ParkingService, MembershipMana
             if (operation == OperationalStatus.ENABLED && alerts.values().stream().anyMatch(a ->
                     a.active() && a.type() == AlertView.Type.DEVICE_FAULT && id.equals(a.spaceId())))
                 throw new ParkingException(ErrorCode.DEVICE_FAILURE, "Repair and report ONLINE before re-enabling this space");
+            if (operation == OperationalStatus.ENABLED && devices.values().stream().anyMatch(d -> id.equals(d.locationId())
+                    && (d.deviceType() == DeviceView.DeviceType.CAMERA || d.deviceType() == DeviceView.DeviceType.SPACE_SENSOR)
+                    && d.operationalStatus() == DeviceView.Status.OFFLINE))
+                throw new ParkingException(ErrorCode.DEVICE_FAILURE, "Activate the bay devices before enabling this space");
             if (s.operation() == operation) return;
             ParkingSpaceState changed = new ParkingSpaceState(id, s.occupancy(), operation, s.sessionId(), s.version()+1, clock.instant());
             persist(new CoreStore.Change(changed, null, null, null));
@@ -448,12 +475,23 @@ public final class EntryParkingService implements ParkingService, MembershipMana
     }
 
     private void publish() {
+        List<SecurityNotice> notices;
+        synchronized (this) {
+            notices = List.copyOf(pendingSecurityNotices);
+            pendingSecurityNotices.clear();
+        }
         if (listeners.isEmpty()) return;
         DashboardView snapshot = dashboard();
         for (ParkingViewListener listener : listeners) {
             try { listener.onDashboardChanged(snapshot); }
             catch (RuntimeException ex) {
                 System.getLogger(getClass().getName()).log(System.Logger.Level.WARNING, "Dashboard listener failed", ex);
+            }
+            for (var notice : notices) {
+                try { listener.onSecurityNotice(notice); }
+                catch (RuntimeException ex) {
+                    System.getLogger(getClass().getName()).log(System.Logger.Level.WARNING, "Patrol notice listener failed", ex);
+                }
             }
         }
     }
@@ -882,8 +920,7 @@ public final class EntryParkingService implements ParkingService, MembershipMana
             else if (state.occupancy() == OccupancyStatus.RESERVED) reserved++;
         }
         int committed = occupied + reserved;
-        var capacity = total > 0 && 100L * committed >= (long) total * layout.operations().stopPercent() ? CoreRecord.Capacity.SUSPENDED
-                : total > 0 && 100L * committed >= (long) total * layout.operations().warningPercent() ? CoreRecord.Capacity.WARNING : CoreRecord.Capacity.NORMAL;
+        var capacity = layout.operations().capacityFor(total, occupied);
         return new CoreOperationsView.ZoneCapacity(zone, total, occupied, reserved, disabled, committed, capacity);
     }
     private List<CoreRecord> zoneChanges(ParkingSpaceState replacement, long sequence) {
@@ -893,7 +930,7 @@ public final class EntryParkingService implements ParkingService, MembershipMana
             var previous = journal.of(CoreRecord.ZoneChange.class).stream().filter(z -> z.zoneId().equals(zone.zoneId()))
                     .max(Comparator.comparingLong(CoreRecord::sequence)).map(CoreRecord.ZoneChange::capacity).orElse(CoreRecord.Capacity.NORMAL);
             if (previous != count.capacity()) additions.add(new CoreRecord.ZoneChange(UUID.randomUUID(), clock.instant(), ++sequence,
-                    zone.zoneId(), count.capacity(), count.total(), count.committed(), count.occupied()));
+                    zone.zoneId(), count.capacity(), count.total(), count.committed(), count.occupied(), true));
         }
         return additions;
     }

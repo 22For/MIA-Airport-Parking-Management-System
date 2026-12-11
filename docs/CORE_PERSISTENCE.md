@@ -148,10 +148,14 @@ not the final reporting schema.
 | `mia_subscription_purchases` | Monthly purchase/renewal request, simulated outcome, paid interval and operation sequence |
 | `mia_operations_log` | Append-only traffic, security, fines, accruals, invoices, simulated settlements and zone transition journal |
 
-Stored versions 1, 2, 3, 4 and 5 remain readable after createSchema adds any missing empty tables. The
-first successful mutation upgrades metadata to version 6 in the same transaction. Existing data
-is never reinitialized or repriced. An older binary that does not understand version 6 cannot
-read the upgraded deployment. The archive format version is separate from this storage version.
+Stored versions 1 through 6 remain readable after createSchema adds any missing empty tables.
+The first successful mutation upgrades metadata to version 7 in the same transaction.
+Use a JAR that supports version 7 for the upgraded deployment. The archive format version is
+separate from this storage version.
+
+Version 7 records the threshold basis of new zone transitions. The application validates earlier
+transitions against their original reserved-plus-occupied counts and uses physical occupancy for
+live access decisions. The monitor records the resulting transition when its next check detects a change.
 
 Version 6 adds patrol-report evidence and versioned flight-schedule replacements to the existing
 operations_log table. A report and its incident commit together; a manual report does not alter

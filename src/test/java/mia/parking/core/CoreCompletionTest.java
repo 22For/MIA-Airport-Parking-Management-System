@@ -88,17 +88,44 @@ class CoreCompletionTest extends OperationsFixture {
     }
     @Test void eightyPercentWarnsNinetyPercentStopsAndRedirectsWithoutOverbooking() throws Exception {
         install(twoZones());
-        for (int i = 0; i < 8; i++) assertTrue(flight("URGENT").spaceId().startsWith("NEAR-"));
+        List<EntryResult> reservations = new ArrayList<>();
+        for (int i = 0; i < 9; i++) {
+            var entry = flight("URGENT");
+            assertTrue(entry.spaceId().startsWith("NEAR-"));
+            reservations.add(entry);
+        }
+        assertEquals(CoreRecord.Capacity.NORMAL, core.getZoneCapacity().getFirst().capacity());
+        for (var entry : reservations.subList(0, 8))
+            core.onDeviceEvent(observe(entry, entry.spaceId(), DeviceEventType.SPACE_ARRIVED));
         assertEquals(CoreRecord.Capacity.WARNING, core.getZoneCapacity().getFirst().capacity());
-        assertTrue(flight("URGENT").spaceId().startsWith("NEAR-"));
+        var ninth = reservations.getLast();
+        core.onDeviceEvent(observe(ninth, ninth.spaceId(), DeviceEventType.SPACE_ARRIVED));
         assertEquals(CoreRecord.Capacity.SUSPENDED, core.getZoneCapacity().getFirst().capacity());
         assertTrue(flight("URGENT").spaceId().startsWith("LONG-"));
         assertEquals(9, core.getZoneCapacity().getFirst().committed());
-        time.set(NOW.plusSeconds(601)); core.checkTimeouts();
+        time.set(NOW.plusSeconds(60));
+        for (var entry : reservations.subList(0, 2))
+            core.onDeviceEvent(observe(entry, entry.spaceId(), DeviceEventType.SPACE_LEFT));
         assertEquals(CoreRecord.Capacity.NORMAL, core.getZoneCapacity().getFirst().capacity());
-        assertEquals(List.of(CoreRecord.Capacity.WARNING, CoreRecord.Capacity.SUSPENDED, CoreRecord.Capacity.NORMAL),
+        assertEquals(List.of(CoreRecord.Capacity.WARNING, CoreRecord.Capacity.SUSPENDED, CoreRecord.Capacity.WARNING, CoreRecord.Capacity.NORMAL),
                 core.getOperationalRecords().stream().filter(CoreRecord.ZoneChange.class::isInstance).map(CoreRecord.ZoneChange.class::cast)
                         .filter(z -> z.zoneId().equals("PUBLIC")).map(CoreRecord.ZoneChange::capacity).toList());
+    }
+
+    @Test void patrolReceivesCommittedWrongBayNoticeOnce() {
+        var radio = new SimulatedPatrolRadio();
+        var subscription = core.subscribe(radio);
+        try {
+            var intruder = core.enter(request(null));
+            var owner = core.enter(request(null));
+            var wrongBay = observe(intruder, owner.spaceId(), DeviceEventType.SPACE_ARRIVED);
+            core.onDeviceEvent(wrongBay);
+            core.onDeviceEvent(wrongBay);
+            var incident = incident(CoreRecord.IncidentType.WRONG_BAY).incident();
+            assertEquals(1, radio.inbox().size());
+            assertEquals(incident.id(), radio.inbox().getFirst().sourceId());
+            assertTrue(radio.inbox().getFirst().subject().contains(owner.spaceId()));
+        } finally { subscription.close(); }
     }
     @Test void invalidGroupPolicyAndThresholdConfigurationFailFast() throws Exception {
         String json = Files.readString(AIRPORT);
@@ -249,8 +276,8 @@ class CoreCompletionTest extends OperationsFixture {
             });
             Set<String> assigned = new HashSet<>(); int refused = 0;
             for (var result : workers.invokeAll(jobs)) { String id = result.get(); if (id == null) refused++; else assertTrue(assigned.add(id)); }
-            assertEquals(900, assigned.size()); assertEquals(100, refused);
-            assertEquals(List.of(450, 270, 180, 0), core.getZoneCapacity().stream().map(CoreOperationsView.ZoneCapacity::committed).toList());
+            assertEquals(1000, assigned.size()); assertEquals(0, refused);
+            assertEquals(List.of(500, 300, 200, 0), core.getZoneCapacity().stream().map(CoreOperationsView.ZoneCapacity::committed).toList());
         }
     }
     @Test void restartingEntranceGateDiscardsItsOldOpeningPermission() {

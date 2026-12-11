@@ -143,8 +143,8 @@ final class JournalValidator {
                 case CoreRecord.ZoneChange z -> {
                     long total = layout.bays().stream().filter(b -> b.space().zone().equals(z.zoneId())).count();
                     require(layout.zones().stream().anyMatch(zone -> zone.zoneId().equals(z.zoneId())) && z.total() == total, "Unknown zone capacity source");
-                    var capacity = total > 0 && z.committed() * 100L >= total * layout.operations().stopPercent() ? CoreRecord.Capacity.SUSPENDED
-                            : total > 0 && z.committed() * 100L >= total * layout.operations().warningPercent() ? CoreRecord.Capacity.WARNING : CoreRecord.Capacity.NORMAL;
+                    int used = z.occupiedBasis() ? z.occupied() : z.committed();
+                    var capacity = layout.operations().capacityFor(z.total(), used);
                     require(z.capacity() == capacity, "Zone capacity threshold mismatch");
                 }
             }

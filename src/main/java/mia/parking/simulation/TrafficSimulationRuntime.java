@@ -9,6 +9,8 @@ import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -24,6 +26,7 @@ import mia.parking.contract.Nullable;
 import mia.parking.core.EntryParkingService;
 import mia.parking.domain.ErrorCode;
 import mia.parking.domain.SessionStatus;
+import mia.parking.dto.DeviceView;
 import mia.parking.dto.SessionView;
 import mia.parking.service.ParkingException;
 
@@ -37,6 +40,8 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
 
     private record Work(State state, boolean start, boolean stop) {}
     private record Continuation(UUID sessionId, SessionStatus expected, CompletableFuture<SessionView> result) {}
+    private record DeviceCommand(String bay, DeviceView.DeviceType type, boolean active,
+            CompletableFuture<DeviceView.Status> result) {}
 
     private static final Duration CLOCK_POLL_INTERVAL = Duration.ofMillis(25);
     private final Object control = new Object();
@@ -47,6 +52,7 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
     private final String entranceGateId;
     private final Thread worker;
     private final Map<UUID, Continuation> continuations = new LinkedHashMap<>();
+    private final Deque<DeviceCommand> deviceCommands = new ArrayDeque<>();
     private State state = State.IDLE;
     private boolean startPending;
     private boolean stopPending;
@@ -132,6 +138,20 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
         }
     }
 
+    /** Send a control-center command to one device and report the resulting device status. */
+    public CompletionStage<DeviceView.Status> setBayDeviceActive(String bay, DeviceView.DeviceType type, boolean active) {
+        Objects.requireNonNull(bay);
+        Objects.requireNonNull(type);
+        synchronized (control) {
+            if (closing || state == State.FAILED)
+                throw new IllegalStateException("Traffic runtime is unavailable for device commands", failure);
+            var result = new CompletableFuture<DeviceView.Status>();
+            deviceCommands.addLast(new DeviceCommand(bay, type, active, result));
+            control.notifyAll();
+            return result.minimalCompletionStage();
+        }
+    }
+
     /** Snapshot of the simulator's admission queue. The traffic worker owns the actual deque. */
     public AdmissionQueue admissionQueue() {
         synchronized (control) {
@@ -178,6 +198,7 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
                 else if (cause != closeFailure) cause.addSuppressed(closeFailure);
             } finally {
                 List<Continuation> unfinished;
+                List<DeviceCommand> unfinishedCommands;
                 synchronized (control) {
                     remainingVehicleTasks = 0;
                     waitingVehicles = 0;
@@ -185,9 +206,12 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
                     state = closing ? State.CLOSED : State.FAILED;
                     unfinished = List.copyOf(continuations.values());
                     continuations.clear();
+                    unfinishedCommands = List.copyOf(deviceCommands);
+                    deviceCommands.clear();
                 }
                 var reason = cause == null ? new CancellationException("Traffic runtime closed") : cause;
                 unfinished.forEach(continuation -> continuation.result().completeExceptionally(reason));
+                unfinishedCommands.forEach(command -> command.result().completeExceptionally(reason));
             }
         }
     }
@@ -209,19 +233,25 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
 
             Instant nextAction = schedule.nextTime();
             Continuation continuation;
+            DeviceCommand command;
             synchronized (control) {
                 remainingVehicleTasks = schedule.vehicleTasks();
                 waitingVehicles = traffic.waitingVehicles();
                 if (closing || state != work.state()) continue;
                 continuation = continuations.values().stream().findFirst().orElse(null);
-                boolean finished = state == State.RUNNING && nextAction == null && continuation == null;
-                boolean drained = state == State.DRAINING && remainingVehicleTasks == 0 && continuation == null;
+                command = deviceCommands.peekFirst();
+                boolean finished = state == State.RUNNING && nextAction == null && continuation == null && command == null;
+                boolean drained = state == State.DRAINING && remainingVehicleTasks == 0 && continuation == null && command == null;
                 if (finished || drained) {
                     state = State.IDLE;
                     nextSelfTest = null;
                     sweep = null;
                     continue;
                 }
+            }
+            if (command != null) {
+                runDeviceCommand(command);
+                continue;
             }
             if (continuation != null) {
                 runContinuation(continuation);
@@ -274,10 +304,23 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
         }
     }
 
+    private void runDeviceCommand(DeviceCommand command) {
+        DeviceView.Status status;
+        try {
+            status = traffic.setBayDeviceActive(command.bay(), command.type(), command.active());
+        } catch (ParkingException rejection) {
+            synchronized (control) { deviceCommands.removeFirst(); }
+            command.result().completeExceptionally(rejection);
+            return;
+        }
+        synchronized (control) { deviceCommands.removeFirst(); }
+        command.result().complete(status);
+    }
+
     private @Nullable Work awaitWork() throws InterruptedException {
         synchronized (control) {
             // Core monitoring outlives a traffic run, so an idle worker still checks for failure.
-            if (!closing && state == State.IDLE && traffic.schedule().nextTime() == null)
+            if (!closing && state == State.IDLE && deviceCommands.isEmpty() && traffic.schedule().nextTime() == null)
                 control.wait(CLOCK_POLL_INTERVAL.toMillis());
             if (closing) return null;
             var work = new Work(state, startPending, stopPending);
