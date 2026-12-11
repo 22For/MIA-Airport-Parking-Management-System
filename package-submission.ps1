@@ -2,13 +2,18 @@ param(
     [Parameter(Mandatory=$true)][string]$OutputDirectory,
     [string]$DbSql,
     [string]$Maven = 'mvn',
-    [switch]$SkipTests
+    [switch]$SkipTests,
+    [string]$SampleDbSql
 )
 $ErrorActionPreference = 'Stop'
 $miaRoot = $PSScriptRoot
 $miaOutput = [System.IO.Path]::GetFullPath($OutputDirectory)
 if (Test-Path -LiteralPath $miaOutput) { throw 'OutputDirectory already exists; choose a NEW folder.' }
+if ($DbSql -and $SampleDbSql) { throw 'Supply either DbSql or SampleDbSql.' }
 if ($DbSql -and !(Test-Path -LiteralPath $DbSql -PathType Leaf)) { throw 'DbSql file does not exist.' }
+if ($DbSql) { $DbSql = (Resolve-Path -LiteralPath $DbSql).Path }
+if ($SampleDbSql -and !(Test-Path -LiteralPath $SampleDbSql -PathType Leaf)) { throw 'SampleDbSql file does not exist.' }
+if ($SampleDbSql) { $SampleDbSql = (Resolve-Path -LiteralPath $SampleDbSql).Path }
 Push-Location $miaRoot
 try {
     $miaArgs = @('clean', 'package', '-Dstyle.color=never')
@@ -39,6 +44,12 @@ try {
     Write-MiaZip 'sources.zip' $miaSources
     Write-MiaZip 'files.zip' $miaResources
     if ($DbSql) { Copy-Item -LiteralPath $DbSql -Destination (Join-Path $miaOutput 'db.sql') }
+    if ($SampleDbSql) {
+        $miaSampleOutput = Join-Path $miaOutput 'db.sql'
+        Copy-Item -LiteralPath $SampleDbSql -Destination $miaSampleOutput
+        $miaFlightSetup = [IO.File]::ReadAllText((Join-Path $miaRoot 'files/resources/sample-timetable-on-import.sql'))
+        [IO.File]::AppendAllText($miaSampleOutput, [Environment]::NewLine + $miaFlightSetup, [Text.UTF8Encoding]::new($false))
+    }
     Write-Output "Prepared: $miaOutput"
     Write-Output 'Still required: final project-report.pdf with the Youku video URL.'
 } finally { Pop-Location }

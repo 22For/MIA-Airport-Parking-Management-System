@@ -9,6 +9,11 @@ import static mia.parking.gui.GuiTestSupport.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.nio.file.*;
+import java.time.*;
+import java.util.UUID;
+import mia.parking.core.SimulationClock;
+import mia.parking.domain.Vehicle;
+import mia.parking.dto.EntryRequest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -36,11 +41,17 @@ class DashboardApplicationTest {
     }
 
     @Test void defaultGeographicConfigurationProducesTenThousandBays() throws Exception {
+        Instant now = Instant.parse("2031-05-06T08:00:00Z");
         try (var app = DashboardApplication.open(DashboardApplication.Files.parse(new String[0]),
-                clock(new TestClock()), null, dir.resolve("backups"))) {
+                new SimulationClock(Clock.fixed(now, ZoneOffset.UTC), now, 1), null, dir.resolve("backups"))) {
             assertEquals(10_000, app.core.dashboard().spaces().size());
             assertEquals(39, app.core.dashboard().spaces().stream().map(s -> s.groupId()).distinct().count());
             assertEquals(java.util.List.of("A", "B", "C"), app.core.getZones().stream().map(z -> z.zoneId()).toList());
+            var flight = app.core.getFlights().getFirst();
+            assertEquals(now.plus(Duration.ofHours(1)), flight.scheduledAt());
+            var entry = app.core.enter(new EntryRequest(UUID.randomUUID(), new Vehicle("DEMO-AIRLINE", "US"),
+                    null, null, flight.airline(), null, null, false, false));
+            assertNotNull(entry.spaceId());
         }
     }
 

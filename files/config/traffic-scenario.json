@@ -20,7 +20,7 @@
       "startSeconds": 20,
       "arrivalIntervalSeconds": 90,
       "hallId": "H2",
-      "vehicleKind": "COMMERCIAL",
+      "dimensions": { "lengthMm": 6200, "widthMm": 2280, "heightMm": 2800 },
       "toBaySeconds": 55,
       "parkingSeconds": 800,
       "toExitSeconds": 60

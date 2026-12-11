@@ -65,6 +65,26 @@ The angle-bracket values are placeholders, not supplied credentials. Configure a
 TLS to match your server. The JDBC URL must select the application database. MySQL must be running;
 the Java demo never starts/stops a server or resets an existing database.
 
+## Parking-space row IDs and labels
+
+New `mia_spaces` tables use an auto-increment `BIGINT UNSIGNED` primary key and a
+unique `space_label` column. The label remains the bay identifier used by Core,
+devices and the GUI. The saved payload holds the occupancy and version data.
+Session, payment and replay record keys retain their domain identifiers.
+
+The application can recover and update deployments whose space table still has
+the original string primary key. To upgrade, take a backup, stop writers and
+run this command against the deployment with a MySQL account authorized to
+alter the space table.
+
+```text
+java -cp project.jar mia.parking.demo.RecoveryDemo migrate-space-labels
+```
+
+One MySQL DDL statement carries the original labels into `space_label` and
+assigns row IDs. Existing parking state and visit references are preserved.
+The command reports an already upgraded table when run again.
+
 ## Demonstrate separate process restarts in IntelliJ
 
 Run `mia.parking.demo.RecoveryDemo` with the repository root as the working directory and the same
@@ -114,7 +134,7 @@ not the final reporting schema.
 | Table | Durable information |
 | --- | --- |
 | `mia_deployment` | One installation row; format version, optimistic revision, complete validated airport/pricing JSON, arrival window and exit grace |
-| `mia_spaces` | One row per stable bay ID: occupancy, operational state, occupant session, version and update time |
+| `mia_spaces` | One auto-numbered row per unique bay label, with occupancy, operational state, occupant session, version and update time |
 | `mia_sessions` | One row per visit, including all current timestamps and bound tariff IDs |
 | `mia_requests` | Accepted entry request and original result, keyed by request UUID |
 | `mia_events` | Accepted arrival/departure/physical-exit/fault payloads, keyed by event UUID |

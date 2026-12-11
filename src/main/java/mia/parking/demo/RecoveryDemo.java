@@ -22,10 +22,15 @@ public final class RecoveryDemo {
 
     public static void main(String[] args) throws Exception {
         String command = args.length == 0 ? "resume" : args[0];
-        if (!Set.of("init", "park", "resume", "leave", "pay", "exit").contains(command)
+        if (!Set.of("init", "park", "resume", "leave", "pay", "exit", "migrate-space-labels").contains(command)
                 || (command.equals("init") ? args.length > 4 : Set.of("exit", "park").contains(command) ? args.length > 2 : args.length > 1))
-            throw new IllegalArgumentException("Usage: RecoveryDemo init [airport-json] [pricing-json] [members-json] | park [membership-number] | resume | leave | pay | exit [exit-binding-json]");
+            throw new IllegalArgumentException("Usage: RecoveryDemo init [airport-json] [pricing-json] [members-json] | park [membership-number] | resume | leave | pay | exit [exit-binding-json] | migrate-space-labels");
         var store = JdbcCoreStore.fromEnvironment();
+        if (command.equals("migrate-space-labels")) {
+            System.out.println(store.migrateSpaceLabels() ? "Parking-space IDs and labels migrated."
+                    : "Parking-space labels already have a separate column.");
+            return;
+        }
         store.createSchema();
         Clock clock = Clock.systemUTC();
         EntryParkingService core;

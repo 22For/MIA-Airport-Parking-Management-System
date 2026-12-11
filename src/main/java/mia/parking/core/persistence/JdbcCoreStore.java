@@ -23,9 +23,11 @@ import mia.parking.dto.CoreRecord;
 public final class JdbcCoreStore implements CoreStore {
     private static final List<String> DATA_TABLES = List.of("spaces", "sessions", "requests", "events", "payments", "exits", "members", "visit_memberships",
             "alerts", "member_accounts", "member_updates", "subscription_purchases", "operations_log");
+    private static final String LABEL_TYPE = "VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin";
     @FunctionalInterface public interface Connections { Connection open() throws SQLException; }
     private final Connections connections;
     private final String prefix;
+    private volatile boolean labeledSpaces;
     private final ObjectMapper json = new ObjectMapper().registerModule(new JavaTimeModule())
             .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
@@ -57,11 +59,26 @@ public final class JdbcCoreStore implements CoreStore {
                     + "id INT PRIMARY KEY, revision BIGINT NOT NULL, format_version INT NOT NULL, "
                     + "airport_json LONGTEXT NOT NULL, pricing_json LONGTEXT NOT NULL, "
                     + "arrival_window VARCHAR(64) NOT NULL, exit_grace VARCHAR(64) NOT NULL) ENGINE=InnoDB");
-            for (String table : DATA_TABLES)
+            for (String table : DATA_TABLES) {
+                String keys = table.equals("spaces")
+                        ? "id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, space_label " + LABEL_TYPE + " NOT NULL UNIQUE"
+                        : "id " + LABEL_TYPE + " PRIMARY KEY";
                 s.executeUpdate("CREATE TABLE IF NOT EXISTS " + prefix + table
-                        + " (id VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin PRIMARY KEY, "
-                        + "payload LONGTEXT NOT NULL) ENGINE=InnoDB");
+                        + " (" + keys + ", payload LONGTEXT NOT NULL) ENGINE=InnoDB");
+            }
         } catch (SQLException ex) { throw new PersistenceException("Cannot create persistence schema", ex); }
+    }
+
+    /** Upgrade a legacy space table in one atomic DDL statement. Run with other writers stopped. */
+    public boolean migrateSpaceLabels() {
+        try (Connection c = connections.open(); Statement s = c.createStatement()) {
+            if (keyColumn(c, "spaces").equals("space_label")) return false;
+            s.executeUpdate("ALTER TABLE " + prefix + "spaces DROP PRIMARY KEY, CHANGE COLUMN id space_label "
+                    + LABEL_TYPE + " NOT NULL, ADD UNIQUE KEY (space_label), "
+                    + "ADD COLUMN id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY FIRST");
+            labeledSpaces = true;
+            return true;
+        } catch (SQLException ex) { throw failure("Cannot migrate the parking space table", ex); }
     }
 
     @Override public Optional<Stored> load() {
@@ -162,9 +179,28 @@ public final class JdbcCoreStore implements CoreStore {
         } catch (SQLException ex) { throw failure("Cannot persist parking change; recover before retrying", ex); }
     }
 
+    private String keyColumn(Connection c, String table) throws SQLException {
+        if (!table.equals("spaces")) return "id";
+        if (!labeledSpaces) {
+            // Older deployments remain readable and writable until the explicit upgrade.
+            try (Statement s = c.createStatement(); ResultSet r = s.executeQuery("SELECT * FROM " + prefix + "spaces LIMIT 0")) {
+                var columns = r.getMetaData();
+                for (int i = 1; i <= columns.getColumnCount(); i++) {
+                    if (columns.getColumnName(i).equals("space_label")) {
+                        labeledSpaces = true;
+                        break;
+                    }
+                }
+            }
+        }
+        return labeledSpaces ? "space_label" : "id";
+    }
+
     private <T> List<T> read(Connection c, String table, Class<T> type) throws Exception {
         List<T> values = new ArrayList<>();
-        try (Statement s = c.createStatement(); ResultSet r = s.executeQuery("SELECT id,payload FROM " + prefix + table + " ORDER BY id")) {
+        String key = keyColumn(c, table);
+        try (Statement s = c.createStatement(); ResultSet r = s.executeQuery(
+                "SELECT " + key + ",payload FROM " + prefix + table + " ORDER BY " + key)) {
             while (r.next()) {
                 T value = json.readValue(r.getString(2), type);
                 String id = switch (value) {
@@ -191,7 +227,8 @@ public final class JdbcCoreStore implements CoreStore {
     }
 
     private void insert(Connection c, String table, String id, Object value) throws Exception {
-        try (PreparedStatement s = c.prepareStatement("INSERT INTO " + prefix + table + " (id,payload) VALUES (?,?)")) {
+        try (PreparedStatement s = c.prepareStatement(
+                "INSERT INTO " + prefix + table + " (" + keyColumn(c, table) + ",payload) VALUES (?,?)")) {
             s.setString(1, id); s.setString(2, json.writeValueAsString(value)); s.executeUpdate();
         }
     }
@@ -206,7 +243,8 @@ public final class JdbcCoreStore implements CoreStore {
     }
 
     private int update(Connection c, String table, String id, Object value) throws Exception {
-        try (PreparedStatement s = c.prepareStatement("UPDATE " + prefix + table + " SET payload=? WHERE id=?")) {
+        try (PreparedStatement s = c.prepareStatement(
+                "UPDATE " + prefix + table + " SET payload=? WHERE " + keyColumn(c, table) + "=?")) {
             s.setString(1, json.writeValueAsString(value)); s.setString(2, id); return s.executeUpdate();
         }
     }

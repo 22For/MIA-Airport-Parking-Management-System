@@ -11,6 +11,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
+import mia.parking.contract.Nullable;
 import mia.parking.domain.VehicleKind;
 
 record TrafficScenario(double speed, String entranceGateId, String exitGateId, List<Flow> flows, List<BayFault> faults,
@@ -29,12 +30,20 @@ record TrafficScenario(double speed, String entranceGateId, String exitGateId, L
         faults = faults == null ? List.of() : List.copyOf(faults);
     }
 
-    record Flow(int count, long startSeconds, long arrivalIntervalSeconds, String hallId, VehicleKind vehicleKind,
+    record Flow(int count, long startSeconds, long arrivalIntervalSeconds, String hallId, @Nullable VehicleKind vehicleKind,
             long toBaySeconds, long parkingSeconds, long toExitSeconds, String tariffOptionId,
-            String wrongBayId, long wrongBaySeconds) {
+            String wrongBayId, long wrongBaySeconds, @Nullable VehicleDimensions dimensions) {
+        Flow(int count, long startSeconds, long arrivalIntervalSeconds, String hallId, VehicleKind vehicleKind,
+                long toBaySeconds, long parkingSeconds, long toExitSeconds, String tariffOptionId,
+                String wrongBayId, long wrongBaySeconds) {
+            this(count, startSeconds, arrivalIntervalSeconds, hallId, vehicleKind, toBaySeconds, parkingSeconds,
+                    toExitSeconds, tariffOptionId, wrongBayId, wrongBaySeconds, null);
+        }
+
         Flow {
             requireId(hallId, "hallId");
-            Objects.requireNonNull(vehicleKind, "vehicleKind");
+            if ((vehicleKind == null) == (dimensions == null))
+                throw new IllegalArgumentException("Specify either vehicleKind or measured dimensions for each traffic flow");
             if (count < 1 || parkingSeconds < 1)
                 throw new IllegalArgumentException("count and parkingSeconds must be positive");
             if (startSeconds < 0 || arrivalIntervalSeconds < 0 || toBaySeconds < 0 || toExitSeconds < 0)
@@ -43,6 +52,10 @@ record TrafficScenario(double speed, String entranceGateId, String exitGateId, L
             if (wrongBayId != null) requireId(wrongBayId, "wrongBayId");
             if (wrongBayId == null ? wrongBaySeconds != 0 : wrongBaySeconds < 1)
                 throw new IllegalArgumentException("Use a wrongBayId with a positive wrongBaySeconds");
+        }
+
+        VehicleDimensions cameraDimensions() {
+            return dimensions != null ? dimensions : VehicleDimensions.sample(vehicleKind);
         }
     }
 

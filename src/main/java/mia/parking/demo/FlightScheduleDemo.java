@@ -14,9 +14,18 @@ import mia.parking.core.SimulationClock;
 import mia.parking.core.persistence.JdbcCoreStore;
 import mia.parking.dto.*;
 
-/** Explicit timetable maintenance for an installed database; never runs during GUI startup. */
+/** Sample timetable setup and explicit maintenance for an installed database. */
 public final class FlightScheduleDemo {
     private FlightScheduleDemo() {}
+
+    public static List<FlightView> upcomingSample(List<FlightView> flights, Instant now) {
+        var earliest = flights.stream().map(FlightView::scheduledAt).min(Comparator.naturalOrder())
+                .orElseThrow(() -> new IllegalArgumentException("No installed flights; use apply with an explicit timetable"));
+        Duration shift = Duration.between(earliest, now.plusSeconds(3600));
+        return flights.stream().map(f -> new FlightView(f.flightNumber(), f.airline(), f.hall(),
+                f.scheduledAt().plus(shift), f.departure())).toList();
+    }
+
     public static void main(String[] args) throws Exception {
         if (args.length == 0 || !(args[0].equals("show") && args.length == 1
                 || args[0].equals("demo-now") && args.length == 1 || args[0].equals("apply") && args.length == 2))
@@ -27,11 +36,8 @@ public final class FlightScheduleDemo {
         var core = EntryParkingService.recover(store, clock);
         if (args[0].equals("demo-now")) {
             var before = core.getFlightSchedule();
-            var earliest = before.flights().stream().map(FlightView::scheduledAt).min(Comparator.naturalOrder())
-                    .orElseThrow(() -> new IllegalArgumentException("No installed flights; use apply with an explicit timetable"));
-            Duration shift = Duration.between(earliest, clock.instant().plusSeconds(3600));
-            var flights = before.flights().stream().map(f -> new FlightView(f.flightNumber(), f.airline(), f.hall(), f.scheduledAt().plus(shift), f.departure())).toList();
-            core.updateFlightSchedule(new FlightScheduleUpdateRequest(UUID.randomUUID(), before.version(), flights,
+            core.updateFlightSchedule(new FlightScheduleUpdateRequest(UUID.randomUUID(), before.version(),
+                    upcomingSample(before.flights(), clock.instant()),
                     "DEMO-SETUP", "Explicit demonstration: first flight is one hour from now; intervals preserved"));
         } else if (args[0].equals("apply")) {
             var mapper = new ObjectMapper().registerModule(new JavaTimeModule());

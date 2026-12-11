@@ -19,6 +19,8 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import mia.parking.device.DeviceEvent;
 import mia.parking.device.DeviceEventListener;
 import mia.parking.device.ParkingDevice;
@@ -166,6 +168,41 @@ class DeviceSimulationTest {
         assertEquals(DeviceEventType.EXIT_DETECTED, events.get(1).type());
         assertEquals(sessionId, events.get(1).sessionId());
         assertNull(events.get(1).vehicle());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "3000, 1200, 1800, MOTORCYCLE",
+        "3001, 1200, 1800, CAR",
+        "5000, 2050, 2200, CAR",
+        "5001, 2050, 2200, COMMERCIAL",
+        "5000, 2051, 2200, COMMERCIAL",
+        "5000, 2050, 2201, COMMERCIAL"
+    })
+    void entryCameraClassifiesMeasurementsAndPublishesItsEvidence(
+            int length, int width, int height, VehicleKind expected) {
+        List<DeviceEvent> events = new ArrayList<>();
+        var entry = new SimulatedEntryTerminal("entry-1", "gate-in", CLOCK, ignored -> {});
+        try (var simulation = new DeviceSimulation(events::add)) {
+            simulation.register(entry);
+            simulation.startAll();
+            var measured = entry.simulateVehicleDetected("MEASURED1", "US",
+                    new VehicleDimensions(length, width, height));
+            assertEquals(new Vehicle("MEASURED1", "US", expected), measured);
+            var event = events.getFirst();
+            assertEquals(DeviceEventType.ENTRY_DETECTED, event.type());
+            assertEquals(measured, event.vehicle());
+            assertNull(event.sessionId());
+            assertEquals("Entrance detection: %d x %d x %d mm (L/W/H), %s".formatted(length, width, height, expected),
+                    event.detail());
+        }
+    }
+
+    @Test
+    void incompleteOrNonpositiveMeasurementsAreRejected() {
+        assertThrows(IllegalArgumentException.class, () -> new VehicleDimensions(0, 1800, 1450));
+        assertThrows(IllegalArgumentException.class, () -> new VehicleDimensions(4500, -1, 1450));
+        assertThrows(IllegalArgumentException.class, () -> new VehicleDimensions(4500, 1800, 0));
     }
 
     @Test
