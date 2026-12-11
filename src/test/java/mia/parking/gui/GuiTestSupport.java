@@ -60,6 +60,13 @@ final class GuiTestSupport {
         assertTrue(condition.call(), "Timed out waiting for the GUI/Core state");
     }
     static DashboardFrame frame(DashboardApplication app) throws Exception {
+        if (Boolean.getBoolean("mia.expectPackagedJar")) {
+            for (Class<?> type : java.util.List.of(DashboardFrame.class, mia.parking.core.EntryParkingService.class,
+                    mia.parking.simulation.TrafficSimulationRuntime.class)) {
+                assertEquals("project.jar", Path.of(type.getProtectionDomain().getCodeSource().getLocation().toURI())
+                        .getFileName().toString(), "Packaged acceptance must not load loose production classes");
+            }
+        }
         return edt(() -> new DashboardFrame(app.core, app.clock, app.traffic, app));
     }
     static void start(DashboardFrame frame) throws Exception {
