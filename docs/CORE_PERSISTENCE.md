@@ -128,10 +128,16 @@ not the final reporting schema.
 | `mia_subscription_purchases` | Monthly purchase/renewal request, simulated outcome, paid interval and operation sequence |
 | `mia_operations_log` | Append-only traffic, security, fines, accruals, invoices, simulated settlements and zone transition journal |
 
-Stored versions 1, 2, 3 and 4 remain readable after createSchema adds any missing empty tables. The
-first successful mutation upgrades metadata to version 5 in the same transaction. Existing data
-is never reinitialized or repriced. An older binary that does not understand version 5 cannot
+Stored versions 1, 2, 3, 4 and 5 remain readable after createSchema adds any missing empty tables. The
+first successful mutation upgrades metadata to version 6 in the same transaction. Existing data
+is never reinitialized or repriced. An older binary that does not understand version 6 cannot
 read the upgraded deployment. The archive format version is separate from this storage version.
+
+Version 6 adds patrol-report evidence and versioned flight-schedule replacements to the existing
+operations_log table. A report and its incident commit together; a manual report does not alter
+physical occupancy. Flight edits affect new allocations, while previous visits retain their
+original resolved destinations. Recovery validates report links, observation times, timetable
+versions and configured halls. See [the A/C interface handoff](A_SECURITY_FLIGHTS_HANDOFF.md).
 
 The row-key/payload relationship and cross-record lifecycle invariants are checked on recovery.
 Database identifiers for stored bays are limited to 255 characters; an oversized ID fails the

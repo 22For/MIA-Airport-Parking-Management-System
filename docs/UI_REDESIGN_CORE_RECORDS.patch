@@ -1,0 +1,13 @@
+diff --git a/src/main/java/mia/parking/gui/AuditTrailPanel.java b/src/main/java/mia/parking/gui/AuditTrailPanel.java
+index 75efbae..943f188 100644
+--- a/src/main/java/mia/parking/gui/AuditTrailPanel.java
++++ b/src/main/java/mia/parking/gui/AuditTrailPanel.java
+@@ -47,6 +47,8 @@ final class AuditTrailPanel extends JPanel {
+             case CoreRecord.Invoice r -> "Member "+r.membershipNumber()+" · "+r.currency()+" "+r.amount();
+             case CoreRecord.Settlement r -> (r.approved()?"Approved":"Declined")+" · "+r.currency()+" "+r.amount()+" · invoice "+r.invoiceId();
+             case CoreRecord.ZoneChange r -> "Zone "+r.zoneId()+" · "+UiTheme.human(r.capacity())+" · "+r.occupied()+" occupied / "+r.committed()+" committed / "+r.total()+" total";
++            case CoreRecord.SecurityReport r -> "Patrol · "+r.request().operator()+" · "+UiTheme.human(r.request().type())+" · observed "+r.request().observedAt()+" · session "+r.request().sessionId()+" · bay "+r.request().spaceId()+" · "+r.request().note();
++            case CoreRecord.FlightSchedule r -> "Timetable v"+r.view().version()+" · "+r.request().flights().size()+" flights · "+r.request().operator()+": "+r.request().note();
+         };
+     }
+ }

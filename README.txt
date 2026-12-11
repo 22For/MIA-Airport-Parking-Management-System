@@ -111,6 +111,16 @@ distances and operations rules. Quantities generate unique spaces dynamically.
 pricing-standard.json and pricing-flexible.json demonstrate the same schema
 with different tariffs. pricing-operations.json includes the full member rules.
 Detailed field/validation examples are in the source README.md and docs/ files.
+The installed sample flight dates are fixed data. Before a later demonstration,
+close the GUI and use the NEW JAR to explicitly refresh that database's timetable:
+  java -cp project.jar mia.parking.demo.FlightScheduleDemo demo-now
+Use 'show' instead of 'demo-now' to inspect it. This shifts sample flights into
+the future without changing recorded parking times or charges. For an explicit
+replacement, use 'apply timetable-update.json'; its request fields and C's new
+interface work are documented in docs/A_SECURITY_FLIGHTS_HANDOFF.md.
+This Core upgrades storage to version 6 on the first successful write. Keep a
+backup and use the new application version consistently; old JARs cannot read
+the upgraded deployment. No database reinitialization is needed.
 To compare the two simple pricing files without changing the installed DB:
   java -cp project.jar mia.parking.core.PricingDemo
 

@@ -20,11 +20,13 @@ import mia.parking.contract.Nullable;
     @JsonSubTypes.Type(value = CoreRecord.Accrual.class, name = "ACCRUAL"),
     @JsonSubTypes.Type(value = CoreRecord.Invoice.class, name = "INVOICE"),
     @JsonSubTypes.Type(value = CoreRecord.Settlement.class, name = "SETTLEMENT"),
-    @JsonSubTypes.Type(value = CoreRecord.ZoneChange.class, name = "ZONE_CHANGE")
+    @JsonSubTypes.Type(value = CoreRecord.ZoneChange.class, name = "ZONE_CHANGE"),
+    @JsonSubTypes.Type(value = CoreRecord.SecurityReport.class, name = "SECURITY_REPORT"),
+    @JsonSubTypes.Type(value = CoreRecord.FlightSchedule.class, name = "FLIGHT_SCHEDULE")
 })
 public sealed interface CoreRecord {
     UUID id(); Instant at(); long sequence();
-    enum IncidentType { WRONG_BAY, ACCESSIBILITY_MISUSE, LATE_EXIT, NO_SHOW, UNAUTHORIZED_ENTRY, ENTRY_GATE_FAILURE }
+    enum IncidentType { WRONG_BAY, ACCESSIBILITY_MISUSE, LATE_EXIT, NO_SHOW, UNAUTHORIZED_ENTRY, ENTRY_GATE_FAILURE, SECURITY_REPORT }
     enum Action { ACKNOWLEDGE, CONFIRM_FINE, CLEAR, EXTEND_EXIT }
     enum Capacity { NORMAL, WARNING, SUSPENDED }
     record Traffic(UUID id, Instant at, long sequence, UUID eventId, @Nullable UUID sessionId, String gateId,
@@ -60,6 +62,21 @@ public sealed interface CoreRecord {
         public ZoneChange { base(id, at, sequence); text(zoneId); Objects.requireNonNull(capacity);
             if (total < 0 || committed < 0 || occupied < 0 || committed > total || occupied > committed)
                 throw new IllegalArgumentException("Invalid zone counts"); }
+    }
+    record SecurityReport(UUID id, Instant at, long sequence, SecurityReportRequest request,
+            UUID incidentId) implements CoreRecord {
+        public SecurityReport {
+            base(id, at, sequence); Objects.requireNonNull(request); Objects.requireNonNull(incidentId);
+            if (!id.equals(request.requestId()) || id.equals(incidentId) || request.observedAt().isAfter(at))
+                throw new IllegalArgumentException("Invalid patrol report audit");
+        }
+    }
+    record FlightSchedule(UUID id, Instant at, long sequence, FlightScheduleUpdateRequest request) implements CoreRecord {
+        public FlightSchedule {
+            base(id, at, sequence); Objects.requireNonNull(request);
+            if (!id.equals(request.requestId())) throw new IllegalArgumentException("Invalid timetable audit");
+        }
+        public FlightScheduleView view() { return new FlightScheduleView(request.expectedVersion() + 1, at, request.flights()); }
     }
     private static void base(UUID id, Instant at, long sequence) {
         Objects.requireNonNull(id); Objects.requireNonNull(at);

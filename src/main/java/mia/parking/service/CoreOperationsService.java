@@ -11,6 +11,18 @@ import mia.parking.dto.*;
 /** Additive A/B/C contract: obtain it from the same EntryParkingService instance as ParkingService. */
 public interface CoreOperationsService {
     List<FlightView> getFlights();
+    default FlightScheduleView getFlightSchedule() {
+        throw new UnsupportedOperationException("Managed flight schedules are unavailable");
+    }
+    default FlightScheduleView updateFlightSchedule(FlightScheduleUpdateRequest request) {
+        throw new UnsupportedOperationException("Managed flight schedules are unavailable");
+    }
+    default CoreRecord.SecurityReport reportSecurityObservation(SecurityReportRequest request) {
+        throw new UnsupportedOperationException("Patrol reports are unavailable");
+    }
+    default List<CoreRecord.SecurityReport> getSecurityReports() {
+        throw new UnsupportedOperationException("Patrol reports are unavailable");
+    }
     List<CoreOperationsView.SpacePolicy> getSpacePolicies();
     List<CoreOperationsView.ZoneCapacity> getZoneCapacity();
     List<CoreOperationsView.IncidentStatus> getIncidents();

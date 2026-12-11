@@ -529,6 +529,20 @@ Core owns allocation, session transitions, in-memory state maps, registered-user
 
 All Java files begin with the team members' names and student IDs. FIELD_REFERENCE.md is the field/nullability contract. Hall IDs come from the external layout. Currency, rounding, tariff, membership discounts, default visit duration, arrival grace and exit grace are configurable Core policies. Package prices and grace periods are demonstration choices; official discount percentages and duration restrictions are recorded in the pricing section above.
 
+## Patrol reports, retrospective fines and timetable maintenance
+
+Core now separates a cleared physical obstruction from the decision to charge a verified fine.
+Patrol reports and versioned flight-timetable changes are stored with the operational audit,
+survive restart/backup, and do not rewrite sensor occupancy or existing visits.
+The additive APIs, request fields and C's remaining GUI work are documented in
+[the A/C handoff](docs/A_SECURITY_FLIGHTS_HANDOFF.md).
+
+For an installed demonstration database, close other writers and run
+`java -cp project.jar mia.parking.demo.FlightScheduleDemo demo-now` using the new JAR.
+This explicitly moves the current sample flight timetable into the future while keeping its
+intervals; it never runs automatically on GUI startup. `show` lists it and `apply <request-json>`
+publishes an explicit versioned replacement. Existing visits and prices remain unchanged.
+
 ## Core invariants
 Every accepted visit creates a ParkingSession, including occasional visitors. An occasional visitor has registeredUserId=null and no RegisteredUser is manufactured. Membership number may exist without a registered-user association. Reject invalid supplied membership according to the agreed policy; never silently register a visitor. If both tariff option ID and requested duration are absent, Core resolves the positive configured default. Never derive billing time from entry or planned duration; bill confirmed parking occupancy according to the agreed tariff.
 
