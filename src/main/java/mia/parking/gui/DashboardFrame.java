@@ -200,6 +200,9 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         grid.setSpaceOperationHandler(this::setSelectedSpaceOperation);
         spacesGrid.setSpaceOperationHandler(status -> setSpaceOperation(spacesGrid, status));
         grid.setConfiguredZones(configuredZones); spacesGrid.setConfiguredZones(configuredZones);
+        if (service instanceof CoreOperationsService operations) guiTasks.submit(operations::getSpacePolicies,
+                policies -> { grid.setSpacePolicies(policies); spacesGrid.setSpacePolicies(policies); },
+                error -> operationStatus.setText("Could not load bay uses: " + error.getMessage()));
         grid.setSelectionHandler(id -> requestBayDetails(grid, id));
         spacesGrid.setSelectionHandler(id -> requestBayDetails(spacesGrid, id));
         setDefaultCloseOperation(trafficRuntime == null && applicationRuntime == null
@@ -781,7 +784,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         c.gridx = 0; c.weightx = .65; c.insets = new Insets(0, 0, 0, 12); columns.add(grid, c);
         c.gridx = 1; c.weightx = .35; c.insets = new Insets(0, 0, 0, 0); columns.add(occupancy, c);
         grid.setMinimumSize(new Dimension(0, 0)); occupancy.setMinimumSize(new Dimension(0, 0));
-        columns.setPreferredSize(new Dimension(900, 440)); columns.setMinimumSize(new Dimension(0, 440)); columns.setMaximumSize(new Dimension(Integer.MAX_VALUE, 440));
+        columns.setPreferredSize(new Dimension(900, 460)); columns.setMinimumSize(new Dimension(0, 460)); columns.setMaximumSize(new Dimension(Integer.MAX_VALUE, 460));
         columns.addComponentListener(new java.awt.event.ComponentAdapter() {
             @Override public void componentResized(java.awt.event.ComponentEvent event) {
                 boolean stacked = columns.getWidth() < 930;
@@ -792,10 +795,10 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
                 left.insets = stacked ? new Insets(0, 0, 12, 0) : new Insets(0, 0, 0, 12);
                 right.gridx = stacked ? 0 : 1; right.gridy = stacked ? 1 : 0; right.weightx = stacked ? 1 : .35;
                 left.weighty = stacked ? 0 : 1; right.weighty = stacked ? 0 : 1;
-                grid.setMinimumSize(new Dimension(0, stacked ? 500 : 0));
+                grid.setMinimumSize(new Dimension(0, stacked ? 520 : 0));
                 occupancy.setMinimumSize(new Dimension(0, stacked ? 410 : 0));
                 layout.setConstraints(grid, left); layout.setConstraints(occupancy, right);
-                int height = stacked ? 922 : 440;
+                int height = stacked ? 942 : 460;
                 columns.setPreferredSize(new Dimension(900, height)); columns.setMinimumSize(new Dimension(0, height));
                 columns.setMaximumSize(new Dimension(Integer.MAX_VALUE, height)); columns.revalidate();
             }

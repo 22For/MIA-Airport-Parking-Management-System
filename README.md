@@ -7,11 +7,19 @@
 ## Run the integrated Swing GUI
 
 Run **`mia.parking.gui.ParkingDashboardApp`** in IntelliJ with JDK 25 or newer and the repository
-root as the working directory. Empty Program arguments load `airport-operations.json`,
+root as the working directory. Empty Program arguments load `airport-geographic.json`,
 `pricing-operations.json` and `traffic-scenario.json` from `files/config`.
-The default airport contains **62 bays across 12 groups**. Each group's `numberOfSpaces`
-is used unchanged. The Dashboard pages 10 bays; Parking Spaces pages 50. These are display
+The default airport contains **96 bays across 3 geographical zones and 39 groups**, with the
+same parking-category proportions in each zone. Each group's `numberOfSpaces`
+is used unchanged. The Dashboard pages 8 bays; Parking Spaces pages 50. These are display
 limits, not capacities. See [GUI redesign, retained features and validation](docs/GUI_REDESIGN.md).
+
+Select a Parking zone and Bay group to inspect its bays. Floor is the zone's read-only location
+(A: ground, B: level 1, C: basement 1), not a second independent selector. Group-use text comes
+from Core's actual vehicle/use policy. See [geographical layout and allocation](docs/GEOGRAPHIC_LAYOUT.md).
+The old 62-bay operations file remains available for focused demos/tests; B's traffic scenario
+and device code are unchanged. Its H1/H2 flows mostly visit A; manual entry for H3/H4 and H5/H6
+demonstrates B and C. Existing MySQL deployments continue to show their saved layout.
 
 Optional GUI arguments are `[airport-json] [pricing-json] [traffic-json]` in that order.
 The traffic file must use gates, halls and fault target bays that exist in the airport.
@@ -43,8 +51,8 @@ The 2026-12-09 GUI audit adds Core queries for observed versus allocated bay occ
 details with entry-time membership and charge reconciliation, effective exit deadlines, and
 Zone-scoped historical statistics. See [Core data contracts and B/C handoff](docs/GUI_CORE_DATA.md).
 The redesigned GUI consumes these APIs for bay observations, movement/charge details and
-historical statistics. Cancelled-visit runtime continuation remains integration work tracked in
-[issue #9](https://github.com/22For/MIA-Airport-Parking-Management-System/issues/9).
+historical statistics. The redesign branch includes B's device-confirmed continuation for cancelled
+visits with recorded entrance; Core authorization and security decisions remain required.
 Validation on 2026-12-09: **352 tests passed, 0 failures/errors/skips**, including **60 real-MySQL
 cases**. The new queries are rebuilt from the existing persisted data; no database migration is required.
 

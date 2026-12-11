@@ -25,12 +25,14 @@ public final class ParkingGridPanel extends JPanel {
     private final Map<String, ParkingSpace> metadata = new HashMap<>();
     private final Map<String, SpaceView> views = new LinkedHashMap<>();
     private final Map<String, SessionView> sessions = new HashMap<>();
+    private final Map<String, CoreOperationsView.SpacePolicy> policies = new HashMap<>();
     private final Map<String, VisualAlert> visualAlerts = new HashMap<>();
     private final Set<String> faultedBays = new HashSet<>();
     private final Map<String, JButton> tiles = new LinkedHashMap<>();
     private final JComboBox<String> zoneSelector = new JComboBox<>();
-    private final JComboBox<Integer> floorSelector = new JComboBox<>();
+    private final JLabel floorLabel = new JLabel("No zone selected");
     private final JComboBox<Object> groupSelector = new JComboBox<>();
+    private final JLabel groupDescription = new JLabel("Choose a bay group to see its use.");
     private final JLabel contextLabel = new JLabel("No spaces loaded"), groupRate = new JLabel(" ");
     private final JButton previous = UiTheme.button("‹", false), next = UiTheme.button("›", false);
     private final JButton disableSpaceButton = UiTheme.button("Disable space", false), enableSpaceButton = UiTheme.button("Enable space", false);
@@ -47,19 +49,26 @@ public final class ParkingGridPanel extends JPanel {
 
     public ParkingGridPanel() { this(false); }
     ParkingGridPanel(boolean compact) {
-        super(new BorderLayout(0, 10)); this.compact = compact; pageSize = compact ? 10 : 50;
+        super(new BorderLayout(0, 10)); this.compact = compact; pageSize = compact ? 8 : 50;
         if (compact) detailFields.setLayout(new GridLayout(1, 3, 12, 0));
         setBackground(Color.WHITE); setBorder(new EmptyBorder(14, 16, 14, 16));
         JPanel head = new JPanel(); head.setOpaque(false); head.setLayout(new BoxLayout(head, BoxLayout.Y_AXIS));
         JLabel title = new JLabel("Parking Space Monitor"); title.setFont(new Font("Segoe UI", Font.BOLD, 15)); title.setForeground(UiTheme.INK);
         title.setAlignmentX(Component.LEFT_ALIGNMENT); head.add(title); head.add(Box.createVerticalStrut(5));
         JPanel filters = new JPanel(new GridLayout(1, 3, 8, 0)); filters.setOpaque(false);
-        for (JComboBox<?> box : List.of(zoneSelector, floorSelector, groupSelector)) box.setPreferredSize(new Dimension(box == groupSelector ? 135 : 110, 30));
-        String[] filterNames = {"Zone", "Floor", "Group"}; JComboBox<?>[] selectors = {zoneSelector, floorSelector, groupSelector};
+        for (JComboBox<?> box : List.of(zoneSelector, groupSelector)) box.setPreferredSize(new Dimension(box == groupSelector ? 135 : 110, 30));
+        zoneSelector.setToolTipText("Physical parking area from the airport configuration.");
+        groupSelector.setToolTipText("Nearby bays sharing distances to halls and vehicle gates; not an entrance or exit gate.");
+        floorLabel.setForeground(UiTheme.INK); floorLabel.setBorder(new EmptyBorder(6, 8, 6, 8));
+        floorLabel.setToolTipText("Each configured zone has one floor. Select another zone to view its location.");
+        String[] filterNames = {"Parking zone", "Floor (zone location)", "Bay group"}; JComponent[] selectors = {zoneSelector, floorLabel, groupSelector};
         for (int i=0;i<selectors.length;i++) { JPanel field = new JPanel(new BorderLayout(0, 3)); field.setOpaque(false);
             JLabel label = new JLabel(filterNames[i]); label.setFont(new Font("Segoe UI", Font.PLAIN, 12)); label.setForeground(UiTheme.MUTED);
             field.add(label, BorderLayout.NORTH); field.add(selectors[i]); filters.add(field); }
         filters.setAlignmentX(Component.LEFT_ALIGNMENT); filters.setMaximumSize(new Dimension(Integer.MAX_VALUE, 49)); head.add(filters);
+        groupDescription.setFont(new Font("Segoe UI", Font.PLAIN, 12)); groupDescription.setForeground(UiTheme.INK);
+        groupDescription.setAlignmentX(Component.LEFT_ALIGNMENT);
+        groupDescription.setMaximumSize(new Dimension(Integer.MAX_VALUE, 20)); head.add(groupDescription);
         groupRate.setForeground(UiTheme.MUTED);
         groupRate.setFont(new Font("Segoe UI", Font.PLAIN, 12));
         groupRate.setAlignmentX(Component.LEFT_ALIGNMENT);
@@ -104,11 +113,14 @@ public final class ParkingGridPanel extends JPanel {
         disableSpaceButton.addActionListener(e -> spaceOperationHandler.accept(OperationalStatus.DISABLED)); enableSpaceButton.addActionListener(e -> spaceOperationHandler.accept(OperationalStatus.ENABLED));
         details.add(actions, BorderLayout.SOUTH); footer.add(details); add(footer, BorderLayout.SOUTH);
         zoneSelector.addActionListener(e -> { if (!refreshingFilters) { selectedZone = (String) zoneSelector.getSelectedItem(); selectedFloor = -1; selectedGroup = null; selectedAreaIndex = 0; rebuildFilters(); render(); } });
-        floorSelector.addActionListener(e -> { if (!refreshingFilters && floorSelector.getSelectedItem() != null) { selectedFloor = (Integer) floorSelector.getSelectedItem(); selectedGroup = null; selectedAreaIndex = 0; rebuildFilters(); render(); } });
         groupSelector.addActionListener(e -> { if (!refreshingFilters) { selectedGroup = groupSelector.getSelectedItem() instanceof String id ? id : null; selectedAreaIndex = 0; render(); } });
         flashTimer = new javax.swing.Timer(650, e -> { flashPhase = !flashPhase; tiles.forEach((id, b) -> { if (views.get(id).occupancy() == OccupancyStatus.RESERVED) b.repaint(); }); }); flashTimer.start();
     }
     void setConfiguredZones(List<ZoneView> zones) { configuredZones = List.copyOf(zones); }
+    void setSpacePolicies(List<CoreOperationsView.SpacePolicy> values) {
+        policies.clear(); values.forEach(policy -> policies.put(policy.spaceId(), policy));
+        describeGroup();
+    }
     public void setSnapshot(DashboardView snapshot) {
         views.clear(); metadata.clear(); sessions.clear(); bayDetails = null;
         snapshot.spaces().stream().sorted(Comparator.comparing(SpaceView::spaceId)).forEach(s -> {
@@ -139,7 +151,7 @@ public final class ParkingGridPanel extends JPanel {
         var floors = new TreeSet<Integer>(); configuredZones.stream().filter(z -> Objects.equals(z.zoneId(), selectedZone)).forEach(z -> floors.add(z.floor()));
         views.values().stream().filter(s -> Objects.equals(s.zone(), selectedZone)).forEach(s -> floors.add(s.floor()));
         if (!floors.contains(selectedFloor)) selectedFloor = floors.isEmpty() ? -1 : floors.first();
-        syncOptions(floorSelector, new ArrayList<>(floors), selectedFloor);
+        floorLabel.setText(floors.isEmpty() ? "No floor configured" : floorDescription(selectedFloor));
         var groups = new TreeSet<String>(); views.values().stream().filter(s -> Objects.equals(s.zone(), selectedZone) && s.floor() == selectedFloor).forEach(s -> groups.add(group(s)));
         if (selectedGroup != null && !groups.contains(selectedGroup)) selectedGroup = null;
         List<Object> choices = new ArrayList<>(); choices.add(ALL); choices.addAll(groups);
@@ -153,6 +165,23 @@ public final class ParkingGridPanel extends JPanel {
         if (!Objects.equals(box.getSelectedItem(), selected)) box.setSelectedItem(selected);
     }
     private String group(SpaceView s) { return Objects.requireNonNullElse(s.groupId(), "Ungrouped"); }
+    static String floorDescription(int floor) {
+        return floor == 0 ? "Ground floor (0)" : floor < 0 ? "Basement " + -(long)floor + " (" + floor + ")" : "Level " + floor;
+    }
+    private void describeGroup() {
+        if (selectedGroup == null) {
+            groupDescription.setText("All bay groups in this zone; choose a group to see its use.");
+        } else {
+            var space = views.values().stream().filter(s -> group(s).equals(selectedGroup)).findFirst().orElse(null);
+            var policy = space == null ? null : policies.get(space.spaceId());
+            String description = policy == null ? "Nearby parking bays" : UiTheme.human(policy.use()) + " · "
+                    + String.join(", ", policy.vehicles().stream().sorted().map(UiTheme::human).toList());
+            if (space != null && space.accessible()) description += " · Accessible";
+            if (space != null && space.chargingAvailable()) description += " · Charging";
+            groupDescription.setText(description);
+        }
+        groupDescription.setToolTipText(groupDescription.getText());
+    }
     private List<SpaceView> selectedSpaces() { return views.values().stream().filter(s -> Objects.equals(s.zone(), selectedZone) && s.floor() == selectedFloor && (selectedGroup == null || group(s).equals(selectedGroup))).toList(); }
     private List<SpaceView> visibleSpaces() {
         var all = selectedSpaces(); selectedAreaIndex = Math.max(0, Math.min(selectedAreaIndex, Math.max(0, (all.size() - 1) / pageSize)));
@@ -183,6 +212,7 @@ public final class ParkingGridPanel extends JPanel {
         previous.setEnabled(selectedAreaIndex > 0); next.setEnabled((selectedAreaIndex + 1) * pageSize < all.size());
         long occupied = all.stream().filter(s -> s.occupancy() == OccupancyStatus.OCCUPIED).count(), reserved = all.stream().filter(s -> s.occupancy() == OccupancyStatus.RESERVED).count();
         groupRate.setText((selectedGroup == null ? "Selected area" : "Group " + selectedGroup) + "   " + occupied + " occupied  ·  " + reserved + " pending  ·  " + (all.isEmpty() ? "0" : String.format(Locale.ROOT, "%.0f", occupied * 100.0 / all.size())) + "%");
+        describeGroup();
         slots.repaint();
     }
     private String state(SpaceView s) {

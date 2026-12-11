@@ -73,10 +73,10 @@ class UiRedesignTest {
     }
 
     @Test void allPagesRemainReachableAtDesktopAndSmallWindowSizes() throws Exception {
-        try (var app=DashboardApplication.open(new DashboardApplication.Files(AIRPORT,PRICE,scenario(dir,flow(300,5,10,10),"")),clock(new TestClock()),null,dir.resolve("backups"))) {
+        try (var app=DashboardApplication.open(DashboardApplication.Files.parse(new String[0]),clock(new TestClock()),null,dir.resolve("backups"))) {
             var frame=frame(app);
             try {
-                await(()->text(frame,"totalValue").equals("62"));
+                await(()->text(frame,"totalValue").equals("96"));
                 String[] pages={"Dashboard","Active Parking","Parking Spaces","Sessions & Billing","Alerts & Incidents","Members & Plans","Gates & Sensors","Traffic","Statistics","Settings","Pricing Plans","System & Simulation","New parking session","Activity log"};
                 for(int[] size:new int[][]{{1440,940},{1100,760},{980,640}}) for(String page:pages) {
                     edt(()->{frame.setSize(size[0],size[1]); frame.addNotify();frame.navigateTo(page);frame.validate(); return null;});
@@ -260,11 +260,35 @@ class UiRedesignTest {
             try {
                 grid.setSnapshot(snapshot);
                 var changed = new java.util.concurrent.atomic.AtomicInteger();
-                for(String name:List.of("zoneSelector","floorSelector","groupSelector")) ((JComboBox<?>)field(grid,name)).addItemListener(e->changed.incrementAndGet());
+                for(String name:List.of("zoneSelector","groupSelector")) ((JComboBox<?>)field(grid,name)).addItemListener(e->changed.incrementAndGet());
                 grid.setSnapshot(snapshot); grid.setSnapshot(snapshot);
+                assertEquals("Level 1", ((JLabel)field(grid,"floorLabel")).getText());
                 assertEquals(0,changed.get(),"A data refresh must not rebuild unchanged filter choices");
             } finally {grid.stopAnimation();} return null;
         });
+    }
+    @Test void zoneLocationIsReadOnlyAndBayGroupExplainsActualCorePolicy() throws Exception {
+        try (var app = DashboardApplication.open(DashboardApplication.Files.parse(new String[0]),
+                clock(new TestClock()), null, dir.resolve("backups"))) {
+            var frame = frame(app);
+            try {
+                await(() -> text(frame, "totalValue").equals("96"));
+                var grid = (ParkingGridPanel)field(frame, "grid");
+                edt(() -> {
+                    var zone = (JComboBox<?>)field(grid, "zoneSelector");
+                    zone.setSelectedItem("A"); assertEquals("Ground floor (0)", ((JLabel)field(grid, "floorLabel")).getText());
+                    ((JComboBox<?>)field(grid, "groupSelector")).setSelectedItem("COMM-ACCESS");
+                    String description = ((JLabel)field(grid, "groupDescription")).getText();
+                    assertTrue(description.contains("Commercial"));
+                    assertTrue(description.contains("Accessible"));
+                    assertTrue(description.contains("Charging"));
+                    assertEquals(1, ((Map<?, ?>)field(grid, "tiles")).size());
+                    zone.setSelectedItem("B"); assertEquals("Level 1", ((JLabel)field(grid, "floorLabel")).getText());
+                    zone.setSelectedItem("C"); assertEquals("Basement 1 (-1)", ((JLabel)field(grid, "floorLabel")).getText());
+                    return null;
+                });
+            } finally { close(frame); }
+        }
     }
     private static void capture(DashboardFrame frame,String page,int width)throws Exception {
         if(!Boolean.getBoolean("mia.gui.capture"))return;

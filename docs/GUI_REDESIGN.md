@@ -2,6 +2,8 @@
 
 This redesign is based on `feature/core` commit `8dfacf7` (PR #10). It consumes the approved read-only detail/statistics queries. The branch also includes C's optional airport name and gate-traffic queries and B's device-confirmed exit fix (`e8a24ae`, integrated as `908d8cd`). The presentation changes described below do not alter charging rules or the database schema, and add no dependencies.
 
+The geographic-layout follow-up also incorporates A's separate PR #10 update: a mixed-use airport example and allocation that chooses a nearby eligible zone before applying far-bay or dispersion preferences. This follow-up changes A/C files only; the existing device/simulator code and traffic scenario are unchanged.
+
 The compatible additions already on this branch are `ParkingService.airportName()`, `CoreOperationsService.getGateTraffic()`, `TrafficSimulationRuntime.admissionQueue()` and their read-only values. `airportName` is optional in airport JSON; old layouts continue to load. Gate totals count actual crossings, while the admission queue belongs to the live simulator.
 
 ## Requirements retained
@@ -17,7 +19,7 @@ Teacher notes about first deployment versus database recovery still apply: JSON 
 | Dashboard | Dashboard / Airport Overview | Four live bay counts, compact monitor, airport/Zone occupancy, latest device activity, actual alert and device counts |
 | Vehicles & Sessions / Active Vehicles; Dashboard vehicle search | Active Parking | Search, current visits and device-backed arrival / departure / exit continuation |
 | Add Parking | Active Parking → New parking session | Capture arrival information and selected tariff; Core assigns the bay |
-| Dashboard bay operations | Parking Spaces; compact Dashboard monitor | Zone/Floor/Group filters, real configured IDs, paging, details, Enable/Disable |
+| Dashboard bay operations | Parking Spaces; compact Dashboard monitor | Zone/Group filters, read-only zone floor, real configured IDs, paging, details, Enable/Disable |
 | Session History & Billing | Sessions & Billing | Visits, selected card receipts, member invoices, payment and exit authorization |
 | Members & Monthly Plans | Members & Plans | Eligibility editing, enable/disable, purchase/renewal, purchase history |
 | Security & Devices / incidents | Alerts & Incidents | Active/all records, read-only alerts, actionable incidents, security decisions and fines |
@@ -32,7 +34,9 @@ The sidebar has OVERVIEW, OPERATIONS and MANAGEMENT headings. Common pages are d
 
 - Pure Swing/Java2D line icons, Segoe UI, white cards, navy headings, muted blue actions and a light background. No framework or new dependency.
 - Bay tiles show their configured ID and a written status without hovering. Shared colors use pale green for free, amber for pending, blue for occupied, red for unauthorized, orange for overtime and gray for disabled, with contrasting text and outlines. Pending outlines pulse while labels remain steady. An active device fault keeps the affected bay disabled and is shown alongside its status.
-- The Dashboard pages 10 bays; Parking Spaces pages 50. These are display limits, not configured capacities. Empty zones remain selectable. Width-tracking layouts wrap real bays and never fabricate filler bays.
+- The Dashboard pages 8 bays; Parking Spaces pages 50. These are display limits, not configured capacities. Empty zones remain selectable. Width-tracking layouts wrap real bays and never fabricate filler bays.
+- The default in-memory showcase uses 96 bays in geographic zones A/B/C with the same category mix in every zone, following the official Parking Zones description. The existing 62-bay operations fixture and B's traffic file are unchanged. See [layout and allocation rules](GEOGRAPHIC_LAYOUT.md).
+- Floor is a read-only description of the selected zone: Ground floor (0), Level 1 or Basement 1 (-1) in the sample. These values come from the layout; other signed floors still work. Bay group selection shows its actual Core use, allowed vehicles and accessible/charging attributes. Group and vehicle Gate are explicitly distinguished in tooltips.
 - The overview shows bays and Zone occupancy side by side on wide windows and stacks them on narrower windows. It reserves enough height for readable bay labels rather than shrinking them into color-only blocks. Long narrow layouts scroll; the toolbar stays reachable.
 - Sessions & Billing initially shows five visit columns: plate, bay, status, balance and exit time. Show all columns restores all eleven recorded fields without changing the selected visit, model or search. Visit details still exposes the full movement and charge breakdown. The three separate actions are Pay balance, Authorize exit and Simulate exit. Authorization uses the selected gate; simulation uses the configured runtime exit gate and records physical crossing only through Devices.
 - Empty tables explain their next step without inserting fake rows. Filtered-out results have a distinct No matching records message. Body/table text and action heights are shared across pages; disabled actions have a muted background.
@@ -60,7 +64,7 @@ The sidebar has OVERVIEW, OPERATIONS and MANAGEMENT headings. Common pages are d
 
 ## Run and verify
 
-Open this checkout in IntelliJ, use JDK 25 or later, and run `mia.parking.gui.ParkingDashboardApp` with the repository root as working directory. No arguments loads the existing 62-bay operations airport, pricing and traffic files. Optional arguments and MySQL environment variables are unchanged; see [GUI integration](GUI_INTEGRATION.md).
+Open this checkout in IntelliJ, use JDK 25 or later, and run `mia.parking.gui.ParkingDashboardApp` with the repository root as working directory. No arguments loads `airport-geographic.json`, `pricing-operations.json` and the unchanged `traffic-scenario.json`. Optional arguments and MySQL environment variables are unchanged; see [GUI integration](GUI_INTEGRATION.md). Existing databases recover their original layout instead of silently changing to the new default.
 
 Set `"airportName": "North Terminal International"` in the airport JSON to change the window title, top bar and Airport Information. Older layouts may omit the field. A recovered deployment uses the airport name stored with its configuration.
 
@@ -77,6 +81,6 @@ Manual demonstration: open each navigation page; start simulation; observe assig
 
 ## Integration boundary
 
-Validation on 2026-12-11: the combined branch passed 372 tests with 0 failures/errors/skips, including 62 real-MySQL cases. After the final combo-box presentation adjustment, all 53 GUI tests passed again, including three MySQL GUI cases. GUI commands exercise assignment, arrival, departure, card payment, physical exit, stop/drain, faults, member operations, security decisions and recovery. The suite also checks shutdown with 1,000 bays and 2,004 devices. Automated navigation/rendering covers all 14 pages at the documented sizes; the bay visibility assertion checks that the standard overview's entire page of labelled bays fits its internal viewport. Representative renderings and a native Windows window were visually inspected. This is a simulated-device project, so no physical airport hardware was tested.
+Validation on 2026-12-11: the combined branch passed 386 tests with 0 failures/errors/skips, including 62 real-MySQL cases. The geographic-layout update adds 12 Core allocation/configuration cases, a GUI zone/floor/group description check and manual parking/payment/exit coverage using the new 96-bay layout. GUI commands exercise assignment, arrival, departure, card payment, physical exit, stop/drain, faults, member operations, security decisions and recovery. The suite also checks shutdown with 1,000 bays and 2,004 devices. Automated navigation/rendering covers all 14 pages at the documented sizes with the new default layout; the bay visibility assertion checks that the overview's entire page of labelled bays fits its internal viewport. Representative renderings and a native Windows window were visually inspected. This is a simulated-device project, so no physical airport hardware was tested.
 
 B's `e8a24ae` is integrated on this branch as `908d8cd`. Cancelled visits with recorded entrance and no recorded exit can leave through the existing device runtime after Core authorizes departure. `GuiCancelledExitRecoveryTest` exercises actual Swing history actions and Devices against disposable MySQL tables, checks recovery before and after exit, and verifies that no parking times or payment are invented. Deployment/report packaging and the final executable JAR remain the team's delivery task. PR #10 must complete team review and merge before PR #11 is retargeted to main; a successful local test run does not perform that merge.

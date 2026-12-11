@@ -21,14 +21,17 @@ import mia.parking.dto.*;
 import mia.parking.simulation.*;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class GuiWorkflowTest {
     @TempDir Path dir;
     @BeforeEach void display() { assumeFalse(GraphicsEnvironment.isHeadless(), "Swing window tests need a display"); }
 
-    @Test void manualVisitContinuesThroughGuiAndUsesExistingBillingForPayment() throws Exception {
+    @ParameterizedTest @ValueSource(strings = {"files/config/airport-operations.json", "files/config/airport-geographic.json"})
+    void manualVisitContinuesThroughGuiAndUsesExistingBillingForPayment(String airportFile) throws Exception {
         var source = new TestClock();
-        try (var app = DashboardApplication.open(new DashboardApplication.Files(AIRPORT, PRICE,
+        try (var app = DashboardApplication.open(new DashboardApplication.Files(Path.of(airportFile), PRICE,
                 scenario(dir, flow(300, 5, 10, 10), "")), clock(source), null, dir.resolve("backups"))) {
             var frame = frame(app);
             try {
