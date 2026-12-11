@@ -80,16 +80,21 @@ are stored facts: a plan may need renewal if demonstrated after its expiry.
 Dashboard: verify 10,000 spaces, A/B/C floor/group filters and compact paging.
 Start simulation: devices connect; the configured scenario exercises a small
 set of journeys and deliberate anomalies, not 10,000 concurrent vehicles.
-The initial speed is 10x. Use 1x on slower machines. 60x is available, but the
-10,000-bay startup/self-tests can advance simulated time enough to trigger
-additional arrival deadlines; use the validated 10x setting for the large demo.
+The initial speed is 10x. Use 1x on slower machines. At 60x, the scenario
+starts after all devices report online and vehicle tasks can run during a
+self-test sweep.
 Active Parking: enter a vehicle manually or continue a recovered visit.
 Sessions & Billing: inspect parking/exit evidence, pay a remaining balance,
 request an eligible exit and inspect receipts. Paid does not mean physically
 exited; EXIT_DETECTED closes the visit. Member invoices are distinct from
 ordinary parking card receipts.
 Alerts & Incidents: inspect faults, late arrivals and wrong-bay cases; record an
-operator decision where required. Do not dismiss a real unresolved obstruction.
+operator decision where required. Select All records to review cleared incidents
+and confirm applicable fines. The charge is calculated by Core.
+Patrol Reports: record an observation with the officer, UTC time and visit or bay.
+Open the linked incident to decide how to handle it.
+Settings > Flight Timetable: stage additions, edits or removals, then publish
+the complete draft. Review the published version if another operator updates it.
 Members & Plans: inspect/update accounts and purchase or renew a transport plan.
 Gates & Sensors: observe online/offline/fault states and supported controls.
 Live Traffic / Statistics / Activity log: inspect real observations, historical
@@ -115,6 +120,16 @@ distances and operations rules. Quantities generate unique spaces dynamically.
 pricing-standard.json and pricing-flexible.json demonstrate the same schema
 with different tariffs. pricing-operations.json includes the full member rules.
 Detailed field/validation examples are in the source README.md and docs/ files.
+The installed sample flight dates are fixed data. Before a later demonstration,
+close the GUI and use the NEW JAR to explicitly refresh that database's timetable:
+  java -cp project.jar mia.parking.demo.FlightScheduleDemo demo-now
+Use 'show' instead of 'demo-now' to inspect it. This shifts sample flights into
+the future without changing recorded parking times or charges. For an explicit
+replacement, use the Flight Timetable page or 'apply timetable-update.json'.
+The request fields are documented in docs/A_SECURITY_FLIGHTS_HANDOFF.md.
+This Core upgrades storage to version 6 on the first successful write. Keep a
+backup and use the new application version consistently; old JARs cannot read
+the upgraded deployment. No database reinitialization is needed.
 To compare the two simple pricing files without changing the installed DB:
   java -cp project.jar mia.parking.core.PricingDemo
 

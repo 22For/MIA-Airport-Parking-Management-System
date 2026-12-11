@@ -33,7 +33,7 @@ try {
             }
         } finally { $zip.Dispose(); $stream.Dispose() }
     }
-    $miaSources = @($miaTracked | Where-Object { $_ -match '^src/(main|test)/java/.+\.java$|^docs/.+\.md$|^(pom.xml|README.md|README.txt|package-submission.ps1)$' })
+    $miaSources = @($miaTracked | Where-Object { $_ -match '^src/(main|test)/java/.+\.java$|^src/(main|test)/resources/|^docs/.+\.(md|patch)$|^(pom.xml|README.md|README.txt|package-submission.ps1)$' })
     $miaResources = @($miaTracked | Where-Object { $_ -match '^files/(config|resources)/' })
     if (!$miaSources -or !$miaResources) { throw 'No tracked source/configuration files found.' }
     Write-MiaZip 'sources.zip' $miaSources

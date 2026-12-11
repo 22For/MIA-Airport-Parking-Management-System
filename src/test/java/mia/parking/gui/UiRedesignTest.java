@@ -78,7 +78,7 @@ class UiRedesignTest {
             var frame=frame(app);
             try {
                 await(()->text(frame,"totalValue").equals("10000"));
-                String[] pages={"Dashboard","Active Parking","Parking Spaces","Sessions & Billing","Alerts & Incidents","Members & Plans","Gates & Sensors","Traffic","Statistics","Settings","Pricing Plans","System & Simulation","New parking session","Activity log"};
+                String[] pages={"Dashboard","Active Parking","Parking Spaces","Sessions & Billing","Alerts & Incidents","Patrol Reports","Members & Plans","Gates & Sensors","Traffic","Statistics","Settings","Pricing Plans","System & Simulation","Flight Timetable","New parking session","Activity log"};
                 for(int[] size:new int[][]{{1440,940},{1100,760},{980,640}}) for(String page:pages) {
                     edt(()->{frame.setSize(size[0],size[1]); frame.addNotify();frame.navigateTo(page);frame.validate(); return null;});
                     if(page.equals("Statistics")) await(()->edt(()->!((JLabel)field(field(frame,"statisticsPanel"),"message")).getText().startsWith("Loading")));

@@ -168,6 +168,8 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     private StatisticsPanel statisticsPanel;
     private TrafficPanel trafficPanel;
     private AuditTrailPanel auditPanel;
+    private PatrolReportsPanel patrolReports;
+    private FlightTimetablePanel flightTimetable;
     private Subscription subscription;
 
     private record LiveEvent(Instant occurredAt, String source, String gateId, String channel,
@@ -269,10 +271,20 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         pageDeck.add(page("Parking Spaces", "Live bay occupancy, observed vehicles and space availability.", spacesScroll), "Parking Spaces");
         pageDeck.add(page("Sessions & Billing", "Registration, physical movement, parking charges and member invoices.", buildSessionHistoryTab()), "Sessions & Billing");
         pageDeck.add(page("Members & Plans", "Manage member eligibility and transport operator monthly plans.", new MemberManagementPanel(service, guiTasks, simulationClock)), "Members & Plans");
-        storedAlerts = new StoredAlertsPanel(service, guiTasks);
+        storedAlerts = new StoredAlertsPanel(service, guiTasks, () -> {
+            historyBilling.refreshData();
+            auditPanel.refreshData();
+            refresh();
+        });
         JPanel safety = new JPanel(new BorderLayout(0, 12)); safety.setOpaque(false);
         safety.add(buildMetricStrip(new String[]{"Active alerts", "Open incidents", "Devices online", "Device faults"}, securityMetricValues), BorderLayout.NORTH);
         safety.add(storedAlerts); pageDeck.add(page("Alerts & Incidents", "Persisted conditions and security decisions. Acknowledging an incident does not clear it.", safety), "Alerts & Incidents");
+        patrolReports = new PatrolReportsPanel(service, guiTasks, simulationClock, id -> {
+            navigateTo("Alerts & Incidents");
+            storedAlerts.showIncident(id);
+            auditPanel.refreshData();
+        });
+        pageDeck.add(page("Patrol Reports", "Record human observations and open the linked security incident.", patrolReports), "Patrol Reports");
         pageDeck.add(page("Gates & Sensors", "Device health and self-test reports from the shared runtime.", buildSecurityDevicesTab()), "Gates & Sensors");
         trafficPanel = new TrafficPanel(service, trafficRuntime, guiTasks);
         pageDeck.add(page("Traffic", "Physical entrance and exit counts and the current simulated admission queue.", trafficPanel), "Traffic");
@@ -281,6 +293,8 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         pageDeck.add(buildSettingsPage("Airport Information", buildAirportInfoTab()), "Settings");
         pageDeck.add(buildSettingsPage("Pricing Plans", buildPricingTab()), "Pricing Plans");
         pageDeck.add(buildSettingsPage("System & Simulation", buildSimulationTab()), "System & Simulation");
+        flightTimetable = new FlightTimetablePanel(service, configuredHalls, guiTasks, simulationClock, () -> auditPanel.refreshData());
+        pageDeck.add(page("Flight Timetable", "Edit a draft and publish the complete airport timetable.", flightTimetable), "Flight Timetable");
         pageDeck.add(page("New parking session", "Simulate arrival information. Core selects the bay; this does not confirm physical parking.", buildAddParkingPage()), "New parking session");
         JTabbedPane activityTabs = new JTabbedPane(); activityTabs.addTab("Live feed", buildEventPanel());
         auditPanel = new AuditTrailPanel(service, guiTasks); activityTabs.addTab("Recorded operations", auditPanel);
@@ -326,6 +340,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         addNavigationLink(side, "Parking Spaces", "Parking Spaces");
         addNavigationLink(side, "Sessions & Billing", "Sessions & Billing");
         addNavigationLink(side, "Alerts & Incidents", "Alerts & Incidents");
+        addNavigationLink(side, "Patrol Reports", "Patrol Reports");
         addNavigationLink(side, "Activity log", "Activity log");
         addNavigationSection(side, "MANAGEMENT");
         addNavigationLink(side, "Members & Plans", "Members & Plans");
@@ -333,7 +348,8 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         addNavigationLink(side, "Live Traffic", "Traffic");
         addNavigationLink(side, "Statistics", "Statistics");
         addNavigationGroup(side, "Settings", "Settings", new String[][]{
-                {"Airport Information", "Settings"}, {"Pricing Plans", "Pricing Plans"}, {"System & Simulation", "System & Simulation"}});
+                {"Airport Information", "Settings"}, {"Pricing Plans", "Pricing Plans"}, {"System & Simulation", "System & Simulation"},
+                {"Flight Timetable", "Flight Timetable"}});
         side.add(Box.createVerticalGlue()); return side;
     }
 
@@ -433,6 +449,8 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         if (activePage.equals("Traffic")) trafficPanel.refresh();
         if (activePage.equals("Statistics")) statisticsPanel.refreshData();
         if (activePage.equals("Activity log")) auditPanel.refreshData();
+        if (activePage.equals("Patrol Reports")) patrolReports.refreshData();
+        if (activePage.equals("Flight Timetable")) flightTimetable.refreshData();
         if (activePage.equals("Settings")) refreshSettings();
         refreshSidebar();
     }

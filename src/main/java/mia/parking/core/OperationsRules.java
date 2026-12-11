@@ -47,6 +47,9 @@ public record OperationsRules(int warningPercent, int stopPercent, Duration long
         if (flights.stream().anyMatch(f -> !layout.halls().contains(f.hall()))) throw new IllegalArgumentException("Unknown flight hall");
     }
     public Destination destination(EntryRequest request, AirportLayout layout, Instant at) {
+        return destination(request, layout, at, flights);
+    }
+    public Destination destination(EntryRequest request, AirportLayout layout, Instant at, List<FlightView> flights) {
         FlightView flight = flights.stream().filter(f -> f.flightNumber().equals(request.flightNumber())).findFirst().orElse(null);
         if (flight == null && request.flightNumber() != null && !flights.isEmpty())
             throw new ParkingException(ErrorCode.INVALID_REQUEST, "Unknown flight in this airport catalog");

@@ -7,6 +7,8 @@ package mia.parking.gui;
 import java.awt.BorderLayout;
 import java.util.List;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.UUID;
 import java.time.Instant;
 import javax.swing.*;
@@ -16,7 +18,7 @@ import mia.parking.service.*;
 
 /** Durable alerts remain visible after restart; transient device messages stay in the live feed. */
 final class StoredAlertsPanel extends JPanel {
-    private record Data(List<AlertView> alerts, List<CoreOperationsView.IncidentStatus> incidents, List<CoreRecord.Decision> decisions) {}
+    private record Data(List<AlertView> alerts, List<CoreOperationsView.IncidentStatus> incidents, List<CoreRecord> records) {}
     private final ParkingService service;
     private final GuiTasks tasks;
     private final DefaultTableModel model = new DefaultTableModel(
@@ -28,17 +30,24 @@ final class StoredAlertsPanel extends JPanel {
     private boolean commandPending;
     private final JTable table = new JTable(model);
     private final List<CoreOperationsView.IncidentStatus> rowIncidents = new ArrayList<>();
+    private final Map<UUID, SecurityReportRequest.Type> reportTypes = new HashMap<>();
+    private final JComboBox<String> scope = new JComboBox<>(new String[]{"Active / unresolved", "All records"});
     private final JButton resolve = new JButton("Resolve selected incident / confirm fine");
     private final JLabel resultMessage = new JLabel("Select an incident to review and resolve");
     private IncidentResolutionRequest pendingRequest;
+    private UUID requestedIncident;
+    private final Runnable onChange;
 
     StoredAlertsPanel(ParkingService service, GuiTasks tasks) {
-        super(new BorderLayout(0, 6)); this.service = service; this.tasks = tasks;
+        this(service, tasks, () -> {});
+    }
+
+    StoredAlertsPanel(ParkingService service, GuiTasks tasks, Runnable onChange) {
+        super(new BorderLayout(0, 6)); this.service = service; this.tasks = tasks; this.onChange = onChange;
         UiTheme.table(table); table.setAutoCreateRowSorter(true); table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         table.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
         for (int i = 0; i < table.getColumnCount(); i++)
             table.getColumnModel().getColumn(i).setPreferredWidth(i == 4 ? 420 : 170);
-        JComboBox<String> scope = new JComboBox<>(new String[]{"Active / unresolved", "All records"});
         Runnable filter = () -> {
             @SuppressWarnings("unchecked") var sorter = (javax.swing.table.TableRowSorter<DefaultTableModel>) table.getRowSorter();
             sorter.setRowFilter(scope.getSelectedIndex() == 1 ? null : RowFilter.regexFilter("^(ACTIVE|OPEN)", 3));
@@ -58,10 +67,10 @@ final class StoredAlertsPanel extends JPanel {
         refreshing = true;
         tasks.submit(() -> new Data(service.getAlerts(),
                 service instanceof CoreOperationsService core ? core.getIncidents() : List.of(),
-                service instanceof CoreOperationsService core ? core.getOperationalRecords().stream()
-                    .filter(CoreRecord.Decision.class::isInstance).map(CoreRecord.Decision.class::cast).toList() : List.of()), data -> {
+                service instanceof CoreOperationsService core ? core.getOperationalRecords() : List.of()), data -> {
             refreshing = false;
-            UUID selected = selectedIncidentId();
+            UUID selected = requestedIncident == null ? selectedIncidentId() : requestedIncident;
+            requestedIncident = null;
             model.setRowCount(0); rowIncidents.clear();
             for (var alert : data.alerts()) {
                 rowIncidents.add(null);
@@ -77,7 +86,11 @@ final class StoredAlertsPanel extends JPanel {
                         (status.cleared() ? "CLEARED" : "OPEN") + (status.fineConfirmed() ? " · Fine " + status.fine() : ""),
                         incident.detail()});
             }
-            for (var decision : data.decisions()) {
+            reportTypes.clear();
+            for (var record : data.records()) {
+                if (record instanceof CoreRecord.SecurityReport report)
+                    reportTypes.put(report.incidentId(), report.request().type());
+                if (!(record instanceof CoreRecord.Decision decision)) continue;
                 rowIncidents.add(null);
                 model.addRow(new Object[]{decision.at(), "DECISION · " + decision.action(), decision.incidentId(),
                     "RECORDED · " + decision.fine() + " " + decision.currency(),
@@ -92,6 +105,11 @@ final class StoredAlertsPanel extends JPanel {
             message.setText(model.getRowCount() + " stored alerts / incidents");
             updateControls();
         }, ex -> { refreshing = false; message.setText("Could not load stored alerts: " + ex.getMessage()); });
+    }
+    void showIncident(UUID id) {
+        requestedIncident = id;
+        scope.setSelectedIndex(1);
+        refreshData();
     }
     private UUID selectedIncidentId() {
         var status = selectedIncident(); return status == null ? null : status.incident().id();
@@ -114,8 +132,7 @@ final class StoredAlertsPanel extends JPanel {
             if (status == null) { resultMessage.setText("Select an operational incident, not a read-only alert."); return; }
             List<CoreRecord.Action> allowed = new ArrayList<>(); allowed.add(CoreRecord.Action.ACKNOWLEDGE);
             if (!status.cleared()) allowed.add(CoreRecord.Action.CLEAR);
-            if (!status.fineConfirmed() && status.incident().sessionId() != null
-                    && !(status.cleared() && status.incident().type() == CoreRecord.IncidentType.WRONG_BAY)) allowed.add(CoreRecord.Action.CONFIRM_FINE);
+            if (canConfirmFine(status, reportTypes.get(status.incident().id()))) allowed.add(CoreRecord.Action.CONFIRM_FINE);
             if (status.incident().type() == CoreRecord.IncidentType.NO_SHOW || status.incident().type() == CoreRecord.IncidentType.LATE_EXIT) allowed.add(CoreRecord.Action.EXTEND_EXIT);
             JComboBox<CoreRecord.Action> action = new JComboBox<>(allowed.toArray(CoreRecord.Action[]::new));
             JTextField operator = new JTextField(), note = new JTextField(), expiry = new JTextField();
@@ -131,6 +148,14 @@ final class StoredAlertsPanel extends JPanel {
         }
         submitResolution(pendingRequest);
     }
+    static boolean canConfirmFine(CoreOperationsView.IncidentStatus status, SecurityReportRequest.Type reportType) {
+        if (status.fineConfirmed() || status.incident().sessionId() == null) return false;
+        return switch (status.incident().type()) {
+            case WRONG_BAY, ACCESSIBILITY_MISUSE, LATE_EXIT -> true;
+            case SECURITY_REPORT -> reportType != null && reportType != SecurityReportRequest.Type.GENERAL;
+            default -> false;
+        };
+    }
     void submitResolution(IncidentResolutionRequest request) {
         if (commandPending || !(service instanceof CoreOperationsService core)) return;
         pendingRequest = request; commandPending = true; resolve.setEnabled(false);
@@ -138,6 +163,7 @@ final class StoredAlertsPanel extends JPanel {
             commandPending = false; pendingRequest = null; updateControls();
             resultMessage.setText(decision.action() + " · Fine " + decision.fine() + " " + decision.currency() + " · " + decision.note());
             refreshData();
+            onChange.run();
         }, ex -> {
             commandPending = false;
             if (ex instanceof ParkingException) pendingRequest = null;

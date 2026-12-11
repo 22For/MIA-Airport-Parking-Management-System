@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static mia.parking.gui.GuiTestSupport.*;
 import java.time.*;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.swing.*;
 import javax.swing.table.DefaultTableModel;
 import mia.parking.core.*;
@@ -73,6 +74,89 @@ class OperatorManagementTest {
             await(() -> text(panel,"resultMessage").contains("Rejected"));
             assertEquals(1,core.getOperationalRecords().stream().filter(CoreRecord.Decision.class::isInstance).count());
         }
+    }
+
+    @Test void patrolFormRecordsAndOpensTheLinkedIncident() throws Exception {
+        var clock = new TestClock();
+        var core = core(clock);
+        var before = core.dashboard().spaces();
+        var incident = new AtomicReference<UUID>();
+        try (var tasks = new GuiTasks()) {
+            var panel = edt(() -> new PatrolReportsPanel(core, tasks, clock, incident::set));
+            edt(() -> {
+                ((JTextField) field(panel, "officer")).setText("OPS-1");
+                ((JTextField) field(panel, "bay")).setText(before.getFirst().spaceId());
+                ((JTextField) field(panel, "note")).setText("Verified clear");
+                return null;
+            });
+            click(panel, "submit");
+            await(() -> incident.get() != null);
+            var report = core.getSecurityReports().getFirst();
+            assertEquals(incident.get(), report.incidentId());
+            assertEquals(START, report.request().observedAt());
+            assertEquals(before, core.dashboard().spaces());
+            assertFalse(StoredAlertsPanel.canConfirmFine(core.getIncidents().getFirst(), report.request().type()));
+            await(() -> enabled(panel, "submit"));
+            edt(() -> {
+                ((JTextField) field(panel, "note")).setText("Verified clear");
+                return null;
+            });
+            incident.set(null);
+            click(panel, "submit");
+            await(() -> incident.get() != null);
+            assertEquals(report.incidentId(), incident.get());
+            assertEquals(1, core.getSecurityReports().size());
+        }
+    }
+
+    @Test void timetablePublishesTheCompleteDraftAndKeepsItOnVersionConflict() throws Exception {
+        var clock = new TestClock();
+        var core = core(clock);
+        var original = core.getFlightSchedule();
+        try (var tasks = new GuiTasks()) {
+            var panel = edt(() -> new FlightTimetablePanel(core, core.halls(), tasks, clock, () -> {}));
+            edt(() -> { panel.refreshData(); return null; });
+            await(() -> enabled(panel, "add"));
+            addDraftFlight(panel, "OPS-101");
+            click(panel, "publish");
+            await(() -> core.getFlightSchedule().version() == original.version() + 1);
+            await(() -> enabled(panel, "add"));
+            var first = core.getFlightSchedule();
+            assertTrue(first.flights().containsAll(original.flights()));
+            assertTrue(first.flights().stream().anyMatch(flight -> flight.flightNumber().equals("OPS-101")));
+
+            addDraftFlight(panel, "OPS-102");
+            core.updateFlightSchedule(new FlightScheduleUpdateRequest(UUID.randomUUID(), first.version(),
+                    original.flights(), "OTHER", "Concurrent revision"));
+            click(panel, "publish");
+            await(() -> text(panel, "version").contains("review required"));
+            assertFalse(enabled(panel, "publish"));
+            assertTrue(enabled(panel, "showPublished"));
+            assertEquals(first.flights().size() + 1,
+                    edt(() -> ((JTable) field(panel, "table")).getRowCount()));
+            assertEquals(original.flights(), core.getFlightSchedule().flights());
+        }
+    }
+
+    @Test void aClearedWrongBayIncidentRemainsEligibleForFineReview() {
+        var incident = new CoreRecord.Incident(UUID.randomUUID(), START, 1, CoreRecord.IncidentType.WRONG_BAY,
+                UUID.randomUUID(), UUID.randomUUID(), "BAY-001", "sensor", new Vehicle("CASE", "US"), "Wrong bay");
+        assertTrue(StoredAlertsPanel.canConfirmFine(new CoreOperationsView.IncidentStatus(
+                incident, 1, true, false, java.math.BigDecimal.ZERO), null));
+        assertFalse(StoredAlertsPanel.canConfirmFine(new CoreOperationsView.IncidentStatus(
+                incident, 2, true, true, java.math.BigDecimal.TEN), null));
+    }
+
+    private static void addDraftFlight(FlightTimetablePanel panel, String code) throws Exception {
+        edt(() -> {
+            ((JTextField) field(panel, "number")).setText(code);
+            ((JTextField) field(panel, "airline")).setText("Demo Air");
+            ((JTextField) field(panel, "operator")).setText("OPS-1");
+            ((JTextField) field(panel, "reason")).setText("Publish an updated flight");
+            ((UtcDateTimePicker) field(panel, "scheduled")).setInstant(START.plusSeconds(3600));
+            return null;
+        });
+        click(panel, "add");
     }
 }
 

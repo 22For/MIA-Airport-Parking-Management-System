@@ -47,6 +47,11 @@ final class AuditTrailPanel extends JPanel {
             case CoreRecord.Invoice r -> "Member "+r.membershipNumber()+" · "+r.currency()+" "+r.amount();
             case CoreRecord.Settlement r -> (r.approved()?"Approved":"Declined")+" · "+r.currency()+" "+r.amount()+" · invoice "+r.invoiceId();
             case CoreRecord.ZoneChange r -> "Zone "+r.zoneId()+" · "+UiTheme.human(r.capacity())+" · "+r.occupied()+" occupied / "+r.committed()+" committed / "+r.total()+" total";
+            case CoreRecord.SecurityReport r -> "Patrol · " + r.request().operator() + " · "
+                    + UiTheme.human(r.request().type()) + " · observed " + r.request().observedAt()
+                    + " · " + r.request().note() + " · incident " + r.incidentId();
+            case CoreRecord.FlightSchedule r -> "Timetable v" + r.view().version() + " · "
+                    + r.view().flights().size() + " flights · " + r.request().operator() + " · " + r.request().note();
         };
     }
 }
