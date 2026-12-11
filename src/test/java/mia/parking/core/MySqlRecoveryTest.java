@@ -336,6 +336,48 @@ class MySqlRecoveryTest {
         assertTrue(restored.getParkingSpaces("FUTURE_EXTENSION").isEmpty());
     }
 
+    @Test @Timeout(120) void tenThousandBaysAndMixedVisitStatesSurviveMySqlRecovery() throws Exception {
+        long begin = System.nanoTime();
+        var layout = AirportLayout.load(Path.of("files/config/airport-10000.json"));
+        var core = EntryParkingService.initialize(store, layout, clock,
+                PricingConfig.load(Path.of("files/config/pricing-operations.json")), Duration.ofMinutes(10), Duration.ofMinutes(15));
+        long initializedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - begin);
+        List<EntryResult> visits = new ArrayList<>();
+        for (String hall : List.of("H1", "H3", "H5")) visits.add(core.enter(new EntryRequest(UUID.randomUUID(),
+                new Vehicle("LARGE-" + hall, "US"), null, new Hall(hall), null, null, null, false, false, "H2", "IN")));
+        for (var entry : visits) register(core, entry);
+        time.set(START.plusSeconds(30));
+        for (var entry : visits.subList(0, 2)) core.onDeviceEvent(event(entry, DeviceEventType.SPACE_ARRIVED));
+        time.set(time.get().plusSeconds(3600));
+        var leaving = visits.getFirst(); core.onDeviceEvent(event(leaving, DeviceEventType.SPACE_LEFT));
+        var due = core.findSession(leaving.sessionId()).orElseThrow();
+        assertEquals(0, new BigDecimal("4.00").compareTo(due.amountDue()));
+        core.pay(new PaymentRequest(UUID.randomUUID(), leaving.sessionId(), due.amountDue(), due.currency(), PaymentMethod.CARD));
+        core.setSpaceOperation("C-MOTO-060", OperationalStatus.DISABLED);
+        begin = System.nanoTime();
+        var restored = EntryParkingService.recover(new JdbcCoreStore(MySqlRecoveryTest::connection, prefix), clock);
+        long recoveredMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - begin);
+        var before = core.dashboard(); var after = restored.dashboard();
+        assertEquals(before.generatedAt(), after.generatedAt());
+        var savedSpaces = after.spaces().stream().collect(java.util.stream.Collectors.toMap(SpaceView::spaceId, s -> s));
+        assertEquals(before.spaces().size(), savedSpaces.size());
+        for (var space : before.spaces()) assertEquals(space, savedSpaces.get(space.spaceId()));
+        // Recovery reads records by primary key, not by their original insertion order.
+        var savedVisits = after.activeSessions().stream().collect(java.util.stream.Collectors.toMap(SessionView::sessionId, s -> s));
+        assertEquals(before.activeSessions().size(), savedVisits.size());
+        for (var visit : before.activeSessions()) assertEquals(visit, savedVisits.get(visit.sessionId()));
+        assertEquals(core.getZoneCapacity(), restored.getZoneCapacity());
+        assertEquals(core.getPayments(leaving.sessionId()), restored.getPayments(leaving.sessionId()));
+        assertEquals(3, restored.dashboard().activeSessions().size());
+        assertEquals(SessionStatus.AWAITING_EXIT, restored.findSession(leaving.sessionId()).orElseThrow().status());
+        assertEquals(0, restored.findSession(leaving.sessionId()).orElseThrow().amountDue().signum());
+        try (Connection c = connection(); Statement sql = c.createStatement(); ResultSet rows = sql.executeQuery("SELECT COUNT(*) FROM " + prefix + "spaces")) {
+            assertTrue(rows.next()); assertEquals(10_000, rows.getInt(1));
+        }
+        assertEquals(10_000, restored.dashboard().spaces().size());
+        System.out.printf(Locale.ROOT, "SCALE MySQL: 10000 rows initialized=%d ms; recovered=%d ms%n", initializedMs, recoveredMs);
+    }
+
     @Test void committedParkingSurvivesAbruptChildJvmTermination() throws Exception {
         String javaExecutable = Path.of(System.getProperty("java.home"), "bin", "java.exe").toString();
         if (!Files.exists(Path.of(javaExecutable))) javaExecutable = Path.of(System.getProperty("java.home"), "bin", "java").toString();

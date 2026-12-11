@@ -1,0 +1,1067 @@
+{
+  "halls": [
+    "H1",
+    "H2",
+    "H3",
+    "H4",
+    "H5",
+    "H6"
+  ],
+  "gates": [
+    "IN",
+    "OUT"
+  ],
+  "zones": [
+    {
+      "zoneId": "A",
+      "floor": 0,
+      "groups": [
+        {
+          "groupId": "NEAR",
+          "numberOfSpaces": 800,
+          "chargingAvailable": false,
+          "accessible": false,
+          "distancesToHalls": {
+            "H1": 30,
+            "H2": 90,
+            "H3": 530,
+            "H4": 590,
+            "H5": 1030,
+            "H6": 1090
+          },
+          "distancesToGates": {
+            "IN": 130,
+            "OUT": 570
+          }
+        },
+        {
+          "groupId": "FAR",
+          "numberOfSpaces": 480,
+          "chargingAvailable": true,
+          "accessible": false,
+          "distancesToHalls": {
+            "H1": 250,
+            "H2": 310,
+            "H3": 750,
+            "H4": 810,
+            "H5": 1250,
+            "H6": 1310
+          },
+          "distancesToGates": {
+            "IN": 350,
+            "OUT": 790
+          }
+        },
+        {
+          "groupId": "ACCESS",
+          "numberOfSpaces": 160,
+          "chargingAvailable": true,
+          "accessible": true,
+          "distancesToHalls": {
+            "H1": 20,
+            "H2": 80,
+            "H3": 520,
+            "H4": 580,
+            "H5": 1020,
+            "H6": 1080
+          },
+          "distancesToGates": {
+            "IN": 120,
+            "OUT": 560
+          }
+        },
+        {
+          "groupId": "MOTO",
+          "numberOfSpaces": 240,
+          "chargingAvailable": true,
+          "accessible": false,
+          "distancesToHalls": {
+            "H1": 45,
+            "H2": 105,
+            "H3": 545,
+            "H4": 605,
+            "H5": 1045,
+            "H6": 1105
+          },
+          "distancesToGates": {
+            "IN": 145,
+            "OUT": 585
+          }
+        },
+        {
+          "groupId": "MOTO-ACCESS",
+          "numberOfSpaces": 80,
+          "chargingAvailable": true,
+          "accessible": true,
+          "distancesToHalls": {
+            "H1": 25,
+            "H2": 85,
+            "H3": 525,
+            "H4": 585,
+            "H5": 1025,
+            "H6": 1085
+          },
+          "distancesToGates": {
+            "IN": 125,
+            "OUT": 565
+          }
+        },
+        {
+          "groupId": "EMP",
+          "numberOfSpaces": 400,
+          "chargingAvailable": true,
+          "accessible": false,
+          "distancesToHalls": {
+            "H1": 60,
+            "H2": 120,
+            "H3": 560,
+            "H4": 620,
+            "H5": 1060,
+            "H6": 1120
+          },
+          "distancesToGates": {
+            "IN": 160,
+            "OUT": 600
+          }
+        },
+        {
+          "groupId": "EMP-ACCESS",
+          "numberOfSpaces": 80,
+          "chargingAvailable": true,
+          "accessible": true,
+          "distancesToHalls": {
+            "H1": 50,
+            "H2": 110,
+            "H3": 550,
+            "H4": 610,
+            "H5": 1050,
+            "H6": 1110
+          },
+          "distancesToGates": {
+            "IN": 150,
+            "OUT": 590
+          }
+        },
+        {
+          "groupId": "AIR",
+          "numberOfSpaces": 400,
+          "chargingAvailable": true,
+          "accessible": false,
+          "distancesToHalls": {
+            "H1": 80,
+            "H2": 140,
+            "H3": 580,
+            "H4": 640,
+            "H5": 1080,
+            "H6": 1140
+          },
+          "distancesToGates": {
+            "IN": 180,
+            "OUT": 620
+          }
+        },
+        {
+          "groupId": "AIR-ACCESS",
+          "numberOfSpaces": 80,
+          "chargingAvailable": true,
+          "accessible": true,
+          "distancesToHalls": {
+            "H1": 70,
+            "H2": 130,
+            "H3": 570,
+            "H4": 630,
+            "H5": 1070,
+            "H6": 1130
+          },
+          "distancesToGates": {
+            "IN": 170,
+            "OUT": 610
+          }
+        },
+        {
+          "groupId": "COMM",
+          "numberOfSpaces": 400,
+          "chargingAvailable": true,
+          "accessible": false,
+          "distancesToHalls": {
+            "H1": 120,
+            "H2": 180,
+            "H3": 620,
+            "H4": 680,
+            "H5": 1120,
+            "H6": 1180
+          },
+          "distancesToGates": {
+            "IN": 220,
+            "OUT": 660
+          }
+        },
+        {
+          "groupId": "COMM-ACCESS",
+          "numberOfSpaces": 80,
+          "chargingAvailable": true,
+          "accessible": true,
+          "distancesToHalls": {
+            "H1": 110,
+            "H2": 170,
+            "H3": 610,
+            "H4": 670,
+            "H5": 1110,
+            "H6": 1170
+          },
+          "distancesToGates": {
+            "IN": 210,
+            "OUT": 650
+          }
+        },
+        {
+          "groupId": "LONG",
+          "numberOfSpaces": 640,
+          "chargingAvailable": true,
+          "accessible": false,
+          "distancesToHalls": {
+            "H1": 650,
+            "H2": 710,
+            "H3": 1150,
+            "H4": 1210,
+            "H5": 1650,
+            "H6": 1710
+          },
+          "distancesToGates": {
+            "IN": 750,
+            "OUT": 1190
+          }
+        },
+        {
+          "groupId": "LONG-ACCESS",
+          "numberOfSpaces": 160,
+          "chargingAvailable": true,
+          "accessible": true,
+          "distancesToHalls": {
+            "H1": 600,
+            "H2": 660,
+            "H3": 1100,
+            "H4": 1160,
+            "H5": 1600,
+            "H6": 1660
+          },
+          "distancesToGates": {
+            "IN": 700,
+            "OUT": 1140
+          }
+        }
+      ]
+    },
+    {
+      "zoneId": "B",
+      "floor": 1,
+      "groups": [
+        {
+          "groupId": "B-CAR-N",
+          "numberOfSpaces": 600,
+          "chargingAvailable": false,
+          "accessible": false,
+          "distancesToHalls": {
+            "H1": 530,
+            "H2": 590,
+            "H3": 30,
+            "H4": 90,
+            "H5": 530,
+            "H6": 590
+          },
+          "distancesToGates": {
+            "IN": 350,
+            "OUT": 350
+          }
+        },
+        {
+          "groupId": "B-CAR-F",
+          "numberOfSpaces": 360,
+          "chargingAvailable": true,
+          "accessible": false,
+          "distancesToHalls": {
+            "H1": 750,
+            "H2": 810,
+            "H3": 250,
+            "H4": 310,
+            "H5": 750,
+            "H6": 810
+          },
+          "distancesToGates": {
+            "IN": 570,
+            "OUT": 570
+          }
+        },
+        {
+          "groupId": "B-CAR-ACC",
+          "numberOfSpaces": 120,
+          "chargingAvailable": true,
+          "accessible": true,
+          "distancesToHalls": {
+            "H1": 520,
+            "H2": 580,
+            "H3": 20,
+            "H4": 80,
+            "H5": 520,
+            "H6": 580
+          },
+          "distancesToGates": {
+            "IN": 340,
+            "OUT": 340
+          }
+        },
+        {
+          "groupId": "B-MOTO",
+          "numberOfSpaces": 180,
+          "chargingAvailable": true,
+          "accessible": false,
+          "distancesToHalls": {
+            "H1": 545,
+            "H2": 605,
+            "H3": 45,
+            "H4": 105,
+            "H5": 545,
+            "H6": 605
+          },
+          "distancesToGates": {
+            "IN": 365,
+            "OUT": 365
+          }
+        },
+        {
+          "groupId": "B-MOTO-ACC",
+          "numberOfSpaces": 60,
+          "chargingAvailable": true,
+          "accessible": true,
+          "distancesToHalls": {
+            "H1": 525,
+            "H2": 585,
+            "H3": 25,
+            "H4": 85,
+            "H5": 525,
+            "H6": 585
+          },
+          "distancesToGates": {
+            "IN": 345,
+            "OUT": 345
+          }
+        },
+        {
+          "groupId": "B-EMP",
+          "numberOfSpaces": 300,
+          "chargingAvailable": true,
+          "accessible": false,
+          "distancesToHalls": {
+            "H1": 560,
+            "H2": 620,
+            "H3": 60,
+            "H4": 120,
+            "H5": 560,
+            "H6": 620
+          },
+          "distancesToGates": {
+            "IN": 380,
+            "OUT": 380
+          }
+        },
+        {
+          "groupId": "B-EMP-ACC",
+          "numberOfSpaces": 60,
+          "chargingAvailable": true,
+          "accessible": true,
+          "distancesToHalls": {
+            "H1": 550,
+            "H2": 610,
+            "H3": 50,
+            "H4": 110,
+            "H5": 550,
+            "H6": 610
+          },
+          "distancesToGates": {
+            "IN": 370,
+            "OUT": 370
+          }
+        },
+        {
+          "groupId": "B-AIR",
+          "numberOfSpaces": 300,
+          "chargingAvailable": true,
+          "accessible": false,
+          "distancesToHalls": {
+            "H1": 580,
+            "H2": 640,
+            "H3": 80,
+            "H4": 140,
+            "H5": 580,
+            "H6": 640
+          },
+          "distancesToGates": {
+            "IN": 400,
+            "OUT": 400
+          }
+        },
+        {
+          "groupId": "B-AIR-ACC",
+          "numberOfSpaces": 60,
+          "chargingAvailable": true,
+          "accessible": true,
+          "distancesToHalls": {
+            "H1": 570,
+            "H2": 630,
+            "H3": 70,
+            "H4": 130,
+            "H5": 570,
+            "H6": 630
+          },
+          "distancesToGates": {
+            "IN": 390,
+            "OUT": 390
+          }
+        },
+        {
+          "groupId": "B-COMM",
+          "numberOfSpaces": 300,
+          "chargingAvailable": true,
+          "accessible": false,
+          "distancesToHalls": {
+            "H1": 620,
+            "H2": 680,
+            "H3": 120,
+            "H4": 180,
+            "H5": 620,
+            "H6": 680
+          },
+          "distancesToGates": {
+            "IN": 440,
+            "OUT": 440
+          }
+        },
+        {
+          "groupId": "B-COMM-ACC",
+          "numberOfSpaces": 60,
+          "chargingAvailable": true,
+          "accessible": true,
+          "distancesToHalls": {
+            "H1": 610,
+            "H2": 670,
+            "H3": 110,
+            "H4": 170,
+            "H5": 610,
+            "H6": 670
+          },
+          "distancesToGates": {
+            "IN": 430,
+            "OUT": 430
+          }
+        },
+        {
+          "groupId": "B-LONG",
+          "numberOfSpaces": 480,
+          "chargingAvailable": true,
+          "accessible": false,
+          "distancesToHalls": {
+            "H1": 1150,
+            "H2": 1210,
+            "H3": 650,
+            "H4": 710,
+            "H5": 1150,
+            "H6": 1210
+          },
+          "distancesToGates": {
+            "IN": 970,
+            "OUT": 970
+          }
+        },
+        {
+          "groupId": "B-LONG-ACC",
+          "numberOfSpaces": 120,
+          "chargingAvailable": true,
+          "accessible": true,
+          "distancesToHalls": {
+            "H1": 1100,
+            "H2": 1160,
+            "H3": 600,
+            "H4": 660,
+            "H5": 1100,
+            "H6": 1160
+          },
+          "distancesToGates": {
+            "IN": 920,
+            "OUT": 920
+          }
+        }
+      ]
+    },
+    {
+      "zoneId": "C",
+      "floor": -1,
+      "groups": [
+        {
+          "groupId": "C-CAR-N",
+          "numberOfSpaces": 600,
+          "chargingAvailable": false,
+          "accessible": false,
+          "distancesToHalls": {
+            "H1": 1030,
+            "H2": 1090,
+            "H3": 530,
+            "H4": 590,
+            "H5": 30,
+            "H6": 90
+          },
+          "distancesToGates": {
+            "IN": 570,
+            "OUT": 130
+          }
+        },
+        {
+          "groupId": "C-CAR-F",
+          "numberOfSpaces": 360,
+          "chargingAvailable": true,
+          "accessible": false,
+          "distancesToHalls": {
+            "H1": 1250,
+            "H2": 1310,
+            "H3": 750,
+            "H4": 810,
+            "H5": 250,
+            "H6": 310
+          },
+          "distancesToGates": {
+            "IN": 790,
+            "OUT": 350
+          }
+        },
+        {
+          "groupId": "C-CAR-ACC",
+          "numberOfSpaces": 120,
+          "chargingAvailable": true,
+          "accessible": true,
+          "distancesToHalls": {
+            "H1": 1020,
+            "H2": 1080,
+            "H3": 520,
+            "H4": 580,
+            "H5": 20,
+            "H6": 80
+          },
+          "distancesToGates": {
+            "IN": 560,
+            "OUT": 120
+          }
+        },
+        {
+          "groupId": "C-MOTO",
+          "numberOfSpaces": 180,
+          "chargingAvailable": true,
+          "accessible": false,
+          "distancesToHalls": {
+            "H1": 1045,
+            "H2": 1105,
+            "H3": 545,
+            "H4": 605,
+            "H5": 45,
+            "H6": 105
+          },
+          "distancesToGates": {
+            "IN": 585,
+            "OUT": 145
+          }
+        },
+        {
+          "groupId": "C-MOTO-ACC",
+          "numberOfSpaces": 60,
+          "chargingAvailable": true,
+          "accessible": true,
+          "distancesToHalls": {
+            "H1": 1025,
+            "H2": 1085,
+            "H3": 525,
+            "H4": 585,
+            "H5": 25,
+            "H6": 85
+          },
+          "distancesToGates": {
+            "IN": 565,
+            "OUT": 125
+          }
+        },
+        {
+          "groupId": "C-EMP",
+          "numberOfSpaces": 300,
+          "chargingAvailable": true,
+          "accessible": false,
+          "distancesToHalls": {
+            "H1": 1060,
+            "H2": 1120,
+            "H3": 560,
+            "H4": 620,
+            "H5": 60,
+            "H6": 120
+          },
+          "distancesToGates": {
+            "IN": 600,
+            "OUT": 160
+          }
+        },
+        {
+          "groupId": "C-EMP-ACC",
+          "numberOfSpaces": 60,
+          "chargingAvailable": true,
+          "accessible": true,
+          "distancesToHalls": {
+            "H1": 1050,
+            "H2": 1110,
+            "H3": 550,
+            "H4": 610,
+            "H5": 50,
+            "H6": 110
+          },
+          "distancesToGates": {
+            "IN": 590,
+            "OUT": 150
+          }
+        },
+        {
+          "groupId": "C-AIR",
+          "numberOfSpaces": 300,
+          "chargingAvailable": true,
+          "accessible": false,
+          "distancesToHalls": {
+            "H1": 1080,
+            "H2": 1140,
+            "H3": 580,
+            "H4": 640,
+            "H5": 80,
+            "H6": 140
+          },
+          "distancesToGates": {
+            "IN": 620,
+            "OUT": 180
+          }
+        },
+        {
+          "groupId": "C-AIR-ACC",
+          "numberOfSpaces": 60,
+          "chargingAvailable": true,
+          "accessible": true,
+          "distancesToHalls": {
+            "H1": 1070,
+            "H2": 1130,
+            "H3": 570,
+            "H4": 630,
+            "H5": 70,
+            "H6": 130
+          },
+          "distancesToGates": {
+            "IN": 610,
+            "OUT": 170
+          }
+        },
+        {
+          "groupId": "C-COMM",
+          "numberOfSpaces": 300,
+          "chargingAvailable": true,
+          "accessible": false,
+          "distancesToHalls": {
+            "H1": 1120,
+            "H2": 1180,
+            "H3": 620,
+            "H4": 680,
+            "H5": 120,
+            "H6": 180
+          },
+          "distancesToGates": {
+            "IN": 660,
+            "OUT": 220
+          }
+        },
+        {
+          "groupId": "C-COMM-ACC",
+          "numberOfSpaces": 60,
+          "chargingAvailable": true,
+          "accessible": true,
+          "distancesToHalls": {
+            "H1": 1110,
+            "H2": 1170,
+            "H3": 610,
+            "H4": 670,
+            "H5": 110,
+            "H6": 170
+          },
+          "distancesToGates": {
+            "IN": 650,
+            "OUT": 210
+          }
+        },
+        {
+          "groupId": "C-LONG",
+          "numberOfSpaces": 480,
+          "chargingAvailable": true,
+          "accessible": false,
+          "distancesToHalls": {
+            "H1": 1650,
+            "H2": 1710,
+            "H3": 1150,
+            "H4": 1210,
+            "H5": 650,
+            "H6": 710
+          },
+          "distancesToGates": {
+            "IN": 1190,
+            "OUT": 750
+          }
+        },
+        {
+          "groupId": "C-LONG-ACC",
+          "numberOfSpaces": 120,
+          "chargingAvailable": true,
+          "accessible": true,
+          "distancesToHalls": {
+            "H1": 1600,
+            "H2": 1660,
+            "H3": 1100,
+            "H4": 1160,
+            "H5": 600,
+            "H6": 660
+          },
+          "distancesToGates": {
+            "IN": 1140,
+            "OUT": 700
+          }
+        }
+      ]
+    }
+  ],
+  "operations": {
+    "warningPercent": 80,
+    "stopPercent": 90,
+    "longStayThreshold": "PT72H",
+    "urgentDepartureWindow": "PT2H",
+    "dispersionWindow": "PT2M",
+    "drivingMetresPerSecond": 5,
+    "arrivalBuffer": "PT2M",
+    "automaticMemberSettlement": true,
+    "groups": {
+      "NEAR": {
+        "use": "GENERAL",
+        "vehicles": [
+          "CAR"
+        ]
+      },
+      "FAR": {
+        "use": "GENERAL",
+        "vehicles": [
+          "CAR"
+        ]
+      },
+      "ACCESS": {
+        "use": "GENERAL",
+        "vehicles": [
+          "CAR"
+        ]
+      },
+      "MOTO": {
+        "use": "GENERAL",
+        "vehicles": [
+          "MOTORCYCLE"
+        ]
+      },
+      "MOTO-ACCESS": {
+        "use": "GENERAL",
+        "vehicles": [
+          "MOTORCYCLE"
+        ]
+      },
+      "EMP": {
+        "use": "AIRPORT_EMPLOYEE",
+        "vehicles": [
+          "CAR",
+          "MOTORCYCLE"
+        ]
+      },
+      "EMP-ACCESS": {
+        "use": "AIRPORT_EMPLOYEE",
+        "vehicles": [
+          "CAR",
+          "MOTORCYCLE"
+        ]
+      },
+      "AIR": {
+        "use": "AIRLINE_STAFF",
+        "vehicles": [
+          "CAR",
+          "MOTORCYCLE"
+        ]
+      },
+      "AIR-ACCESS": {
+        "use": "AIRLINE_STAFF",
+        "vehicles": [
+          "CAR",
+          "MOTORCYCLE"
+        ]
+      },
+      "COMM": {
+        "use": "GENERAL",
+        "vehicles": [
+          "COMMERCIAL"
+        ]
+      },
+      "COMM-ACCESS": {
+        "use": "GENERAL",
+        "vehicles": [
+          "COMMERCIAL"
+        ]
+      },
+      "LONG": {
+        "use": "LONG_STAY",
+        "vehicles": [
+          "CAR",
+          "MOTORCYCLE",
+          "COMMERCIAL"
+        ]
+      },
+      "LONG-ACCESS": {
+        "use": "LONG_STAY",
+        "vehicles": [
+          "CAR",
+          "MOTORCYCLE",
+          "COMMERCIAL"
+        ]
+      },
+      "B-CAR-N": {
+        "use": "GENERAL",
+        "vehicles": [
+          "CAR"
+        ]
+      },
+      "B-CAR-F": {
+        "use": "GENERAL",
+        "vehicles": [
+          "CAR"
+        ]
+      },
+      "B-CAR-ACC": {
+        "use": "GENERAL",
+        "vehicles": [
+          "CAR"
+        ]
+      },
+      "B-MOTO": {
+        "use": "GENERAL",
+        "vehicles": [
+          "MOTORCYCLE"
+        ]
+      },
+      "B-MOTO-ACC": {
+        "use": "GENERAL",
+        "vehicles": [
+          "MOTORCYCLE"
+        ]
+      },
+      "B-EMP": {
+        "use": "AIRPORT_EMPLOYEE",
+        "vehicles": [
+          "CAR",
+          "MOTORCYCLE"
+        ]
+      },
+      "B-EMP-ACC": {
+        "use": "AIRPORT_EMPLOYEE",
+        "vehicles": [
+          "CAR",
+          "MOTORCYCLE"
+        ]
+      },
+      "B-AIR": {
+        "use": "AIRLINE_STAFF",
+        "vehicles": [
+          "CAR",
+          "MOTORCYCLE"
+        ]
+      },
+      "B-AIR-ACC": {
+        "use": "AIRLINE_STAFF",
+        "vehicles": [
+          "CAR",
+          "MOTORCYCLE"
+        ]
+      },
+      "B-COMM": {
+        "use": "GENERAL",
+        "vehicles": [
+          "COMMERCIAL"
+        ]
+      },
+      "B-COMM-ACC": {
+        "use": "GENERAL",
+        "vehicles": [
+          "COMMERCIAL"
+        ]
+      },
+      "B-LONG": {
+        "use": "LONG_STAY",
+        "vehicles": [
+          "CAR",
+          "MOTORCYCLE",
+          "COMMERCIAL"
+        ]
+      },
+      "B-LONG-ACC": {
+        "use": "LONG_STAY",
+        "vehicles": [
+          "CAR",
+          "MOTORCYCLE",
+          "COMMERCIAL"
+        ]
+      },
+      "C-CAR-N": {
+        "use": "GENERAL",
+        "vehicles": [
+          "CAR"
+        ]
+      },
+      "C-CAR-F": {
+        "use": "GENERAL",
+        "vehicles": [
+          "CAR"
+        ]
+      },
+      "C-CAR-ACC": {
+        "use": "GENERAL",
+        "vehicles": [
+          "CAR"
+        ]
+      },
+      "C-MOTO": {
+        "use": "GENERAL",
+        "vehicles": [
+          "MOTORCYCLE"
+        ]
+      },
+      "C-MOTO-ACC": {
+        "use": "GENERAL",
+        "vehicles": [
+          "MOTORCYCLE"
+        ]
+      },
+      "C-EMP": {
+        "use": "AIRPORT_EMPLOYEE",
+        "vehicles": [
+          "CAR",
+          "MOTORCYCLE"
+        ]
+      },
+      "C-EMP-ACC": {
+        "use": "AIRPORT_EMPLOYEE",
+        "vehicles": [
+          "CAR",
+          "MOTORCYCLE"
+        ]
+      },
+      "C-AIR": {
+        "use": "AIRLINE_STAFF",
+        "vehicles": [
+          "CAR",
+          "MOTORCYCLE"
+        ]
+      },
+      "C-AIR-ACC": {
+        "use": "AIRLINE_STAFF",
+        "vehicles": [
+          "CAR",
+          "MOTORCYCLE"
+        ]
+      },
+      "C-COMM": {
+        "use": "GENERAL",
+        "vehicles": [
+          "COMMERCIAL"
+        ]
+      },
+      "C-COMM-ACC": {
+        "use": "GENERAL",
+        "vehicles": [
+          "COMMERCIAL"
+        ]
+      },
+      "C-LONG": {
+        "use": "LONG_STAY",
+        "vehicles": [
+          "CAR",
+          "MOTORCYCLE",
+          "COMMERCIAL"
+        ]
+      },
+      "C-LONG-ACC": {
+        "use": "LONG_STAY",
+        "vehicles": [
+          "CAR",
+          "MOTORCYCLE",
+          "COMMERCIAL"
+        ]
+      }
+    },
+    "flights": [
+      {
+        "flightNumber": "MIA101",
+        "airline": "Demo Air",
+        "hall": {
+          "id": "H1"
+        },
+        "scheduledAt": "2026-12-11T07:00:00Z",
+        "departure": true
+      },
+      {
+        "flightNumber": "MIA102",
+        "airline": "Demo Air",
+        "hall": {
+          "id": "H2"
+        },
+        "scheduledAt": "2026-12-11T08:00:00Z",
+        "departure": true
+      },
+      {
+        "flightNumber": "MIA103",
+        "airline": "Demo Air",
+        "hall": {
+          "id": "H3"
+        },
+        "scheduledAt": "2026-12-11T09:00:00Z",
+        "departure": true
+      },
+      {
+        "flightNumber": "MIA104",
+        "airline": "Demo Air",
+        "hall": {
+          "id": "H4"
+        },
+        "scheduledAt": "2026-12-11T10:00:00Z",
+        "departure": true
+      },
+      {
+        "flightNumber": "MIA105",
+        "airline": "Arrival Air",
+        "hall": {
+          "id": "H5"
+        },
+        "scheduledAt": "2026-12-11T11:00:00Z",
+        "departure": false
+      },
+      {
+        "flightNumber": "MIA106",
+        "airline": "Arrival Air",
+        "hall": {
+          "id": "H6"
+        },
+        "scheduledAt": "2026-12-11T12:00:00Z",
+        "departure": false
+      }
+    ],
+    "fines": {
+      "WRONG_BAY": 30,
+      "ACCESSIBILITY_MISUSE": 100,
+      "LATE_EXIT": 10
+    }
+  }
+}

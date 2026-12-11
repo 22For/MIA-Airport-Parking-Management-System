@@ -4,6 +4,8 @@ The official project description (Parking Zones, page 2) describes geographical 
 
 `files/config/airport-geographic.json` provides a mixed-use example without changing the configuration format or public contracts. It has 96 bays, 39 groups, six halls and the existing IN/OUT vehicle gates.
 
+The GUI's default large deployment uses `airport-10000.json` with the same geography and 39 groups: A has 4,000 bays, B and C have 3,000 each. The categories keep equal proportions across zones; their exact proportions differ from this small example so all counts are integers and the total is exactly 10,000. See [large-airport configuration and validation](LARGE_AIRPORT_VALIDATION.md).
+
 | Zone | Nearby halls | Floor | Bays | Groups |
 | --- | --- | --- | --- | --- |
 | A | H1, H2 | 0 (ground) | 32 | 13 |
