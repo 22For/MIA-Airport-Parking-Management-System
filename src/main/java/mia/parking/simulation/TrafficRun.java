@@ -120,11 +120,12 @@ final class TrafficRun implements AutoCloseable {
         }
     }
 
-    void start(Instant start, String prefix) {
-        checkClosing();
-        plan(start, prefix);
+    Instant start(String prefix) {
         startDevices();
+        Instant start = clock.instant();
+        plan(start, prefix);
         log("Traffic started at " + scenario.entranceGateId() + " / " + scenario.exitGateId());
+        return start;
     }
 
     private void startDevices() {
@@ -442,16 +443,33 @@ final class TrafficRun implements AutoCloseable {
     }
 
     void runSelfTests() {
-        int checked = 0;
-        for (var device : devices) {
+        var sweep = beginSelfTests();
+        while (!sweep.checkNextDevice()) {
+            // Standalone playback holds the simulated instant for the whole sweep.
+        }
+    }
+
+    SelfTestSweep beginSelfTests() {
+        return new SelfTestSweep();
+    }
+
+    final class SelfTestSweep {
+        private int nextDevice;
+        private int checked;
+
+        /** Checks one device so the background worker can dispatch due traffic between checks. */
+        boolean checkNextDevice() {
+            checkClosing();
+            var device = devices.get(nextDevice++);
             if (device.operationalStatus() == DeviceView.Status.ONLINE) {
-                checkClosing();
                 device.completeSelfTest();
                 verifyDevices();
                 checked++;
             }
+            if (nextDevice < devices.size()) return false;
+            log("Periodic self-test passed on " + checked + " online devices");
+            return true;
         }
-        log("Periodic self-test passed on " + checked + " online devices");
     }
 
     private boolean canPark(SessionView session) {

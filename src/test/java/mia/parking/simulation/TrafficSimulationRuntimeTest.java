@@ -23,6 +23,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import mia.parking.core.AirportLayout;
 import mia.parking.core.EntryParkingService;
 import mia.parking.core.persistence.CoreStore;
@@ -36,10 +37,12 @@ import mia.parking.domain.SessionStatus;
 import mia.parking.domain.Vehicle;
 import mia.parking.domain.VehicleKind;
 import mia.parking.dto.CoreRecord;
+import mia.parking.dto.DashboardView;
 import mia.parking.dto.DeviceView;
 import mia.parking.dto.EntryRequest;
 import mia.parking.dto.IncidentResolutionRequest;
 import mia.parking.dto.PaymentRequest;
+import mia.parking.gui.ParkingViewListener;
 import mia.parking.service.ParkingException;
 import mia.parking.simulation.TrafficSimulationRuntime.State;
 import org.junit.jupiter.api.Test;
@@ -50,6 +53,55 @@ class TrafficSimulationRuntimeTest {
     private static final Instant START = Instant.parse("2027-01-31T08:30:00Z");
     private static final Path AIRPORT = Path.of("src/test/resources/six-bay-airport.json");
     private static final Path PRICE = Path.of("files/config/pricing-standard.json");
+
+    @Test void arrivalOffsetsStartAfterDeviceRegistration() throws Exception {
+        var clock = new TestClock();
+        var core = core(AirportLayout.load(AIRPORT), clock);
+        var slowStartup = Duration.ofMinutes(3);
+        var scenario = new TrafficScenario(0, "WEST", "EAST",
+                List.of(flow(1, 0, 0, 5), flow(1, 20, 0, 5)), List.of(), 0, 0);
+        try (var subscription = onDeviceStatus(core, device -> {
+            if (device.deviceId().equals("traffic-in-gate") && device.operationalStatus() == DeviceView.Status.ONLINE)
+                clock.advance(slowStartup);
+        }); var runtime = new TrafficSimulationRuntime(core, clock, scenario, Optional::empty, ignored -> {})) {
+            runtime.start();
+            await(() -> core.dashboard().activeSessions().stream().anyMatch(visit -> visit.status() == SessionStatus.PARKED));
+            var afterStartup = history(core, clock);
+            assertEquals(1, afterStartup.size());
+            assertEquals(START.plus(slowStartup), afterStartup.getFirst().session().entryTime());
+
+            clock.advance(Duration.ofSeconds(20));
+            await(() -> history(core, clock).size() == 2);
+            assertEquals(START.plus(slowStartup).plusSeconds(20), history(core, clock).getLast().session().entryTime());
+        }
+    }
+
+    @Test void dueBayArrivalRunsBetweenDeviceChecksDuringASlowSweep() throws Exception {
+        var clock = new TestClock();
+        var core = core(AirportLayout.load(AIRPORT), clock);
+        var finishedFirstDevice = new AtomicBoolean();
+        var checkedSecondDevice = new CountDownLatch(1);
+        var scenario = new TrafficScenario(0, "WEST", "EAST", List.of(flow(1, 0, 20, 5)), List.of(), 1, 10);
+        try (var subscription = onDeviceStatus(core, device -> {
+            if (device.operationalStatus() != DeviceView.Status.ONLINE || clock.instant().isBefore(START.plusSeconds(10))) return;
+            if (device.deviceId().equals("traffic-in-gate") && finishedFirstDevice.compareAndSet(false, true))
+                clock.advance(Duration.ofSeconds(10));
+            if (device.deviceId().equals("traffic-in-terminal")) {
+                var visit = core.dashboard().activeSessions().getFirst();
+                if (visit.status() == SessionStatus.ASSIGNED)
+                    clock.advance(Duration.between(clock.instant(), visit.arrivalDeadline().plusSeconds(1)));
+                checkedSecondDevice.countDown();
+            }
+        }); var runtime = new TrafficSimulationRuntime(core, clock, scenario, Optional::empty, ignored -> {})) {
+            runtime.start();
+            await(() -> runtime.status().remainingVehicleTasks() > 0);
+            clock.advance(Duration.ofSeconds(10));
+            assertTrue(checkedSecondDevice.await(5, TimeUnit.SECONDS));
+            var visit = history(core, clock).getFirst().session();
+            assertEquals(SessionStatus.PARKED, visit.status());
+            assertEquals(START.plusSeconds(20), visit.parkingStartTime());
+        }
+    }
 
     @Test void duplicateStartAndStopDrainAdmittedCarsAndDropWaitingAndFutureArrivals() throws Exception {
         var clock = new TestClock();
@@ -432,6 +484,14 @@ class TrafficSimulationRuntimeTest {
 
     private static TrafficScenario scenario(List<TrafficScenario.Flow> flows) {
         return new TrafficScenario(0, "WEST", "EAST", flows, List.of(), 1, 0);
+    }
+
+    private static AutoCloseable onDeviceStatus(EntryParkingService core, Consumer<DeviceView> observation) {
+        return core.subscribe(new ParkingViewListener() {
+            @Override public void onDashboardChanged(DashboardView snapshot) {}
+            @Override public void onError(ErrorCode code, String message) {}
+            @Override public void onDeviceStatusChanged(DeviceView device) { observation.accept(device); }
+        })::close;
     }
 
     private static TrafficScenario.Flow flow(int count, long start, long toBay, long toExit) {

@@ -39,7 +39,7 @@ public final class TrafficPlayback {
             Consumer<String> output) throws InterruptedException {
         var start = clock.instant();
         try (var traffic = new TrafficRun(core, clock, scenario, output, () -> false)) {
-            traffic.start(start, "");
+            traffic.start("");
             var timeline = new TrafficTimeline(clock, scenario.speed(), traffic.schedule());
             timeline.play(core::checkTimeouts, Duration.ofSeconds(scenario.selfTestIntervalSeconds()),
                     traffic::runSelfTests);

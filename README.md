@@ -107,7 +107,9 @@ var traffic = new TrafficSimulationRuntime(core, clock,
         Path.of("files/config/traffic-scenario.json"), persistentRuntime::monitorFailure, System.out::println);
 ```
 
-Call `start()` to request a background run. `stop()` drops arrivals, including cars waiting
+Call `start()` to request a background run. Scenario offsets start once the devices are online.
+Periodic self-tests let due scenario actions run between individual device checks.
+`stop()` drops arrivals, including cars waiting
 for a slot, and lets admitted vehicles finish their scheduled tasks. It also cancels future
 scenario fault injections. Repairs already scheduled can finish while the runtime is idle.
 Use `status()` for the run state, remaining vehicle tasks, and any failure message.
