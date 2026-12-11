@@ -1,6 +1,8 @@
 # Swing operations control center
 
-This GUI-only redesign is based on `feature/core` commit `8dfacf7` (PR #10). It consumes the approved read-only detail/statistics queries. It does not change Core rules, Devices, public DTOs, database tables, configuration files or dependencies.
+This redesign is based on `feature/core` commit `8dfacf7` (PR #10). It consumes the approved read-only detail/statistics queries. The branch also includes C's optional airport name and gate-traffic queries and B's device-confirmed exit fix (`e8a24ae`, integrated as `908d8cd`). The presentation changes described below do not alter charging rules or the database schema, and add no dependencies.
+
+The compatible additions already on this branch are `ParkingService.airportName()`, `CoreOperationsService.getGateTraffic()`, `TrafficSimulationRuntime.admissionQueue()` and their read-only values. `airportName` is optional in airport JSON; old layouts continue to load. Gate totals count actual crossings, while the admission queue belongs to the live simulator.
 
 ## Requirements retained
 
@@ -24,13 +26,16 @@ Teacher notes about first deployment versus database recovery still apply: JSON 
 | Live Event Monitor | Dashboard → View activity log | Filterable latest 300 live messages plus a separate persisted operations table |
 | Settings | Settings | Airport structure, pricing catalog, storage and simulation information |
 
-The sidebar has five expandable groups: Dashboard, Vehicles & Sessions, Security & Devices, Traffic Statistics and Settings. It starts with the groups closed. Local tabs separate related information, such as visits versus receipts.
+The sidebar has OVERVIEW, OPERATIONS and MANAGEMENT headings. Common pages are direct links, including Active Parking, Parking Spaces, Sessions & Billing and Alerts & Incidents. Only the three Settings pages use an expandable group. Collapsing the sidebar keeps the direct links available as named, tooltipped icons. New parking session remains an action on Active Parking. Local tabs separate related information, such as visits versus receipts.
 
 ## Presentation and data semantics
 
 - Pure Swing/Java2D line icons, Segoe UI, white cards, navy headings, muted blue actions and a light background. No framework or new dependency.
-- Bay tiles use gray for free, flashing green for pending, solid green for occupied, red for unauthorized, orange for overtime and dark gray for disabled. Hover or select a bay for its configured ID and status. An active device fault keeps the affected bay disabled and is shown alongside its status.
+- Bay tiles show their configured ID and a written status without hovering. Shared colors use pale green for free, amber for pending, blue for occupied, red for unauthorized, orange for overtime and gray for disabled, with contrasting text and outlines. Pending outlines pulse while labels remain steady. An active device fault keeps the affected bay disabled and is shown alongside its status.
 - The Dashboard pages 10 bays; Parking Spaces pages 50. These are display limits, not configured capacities. Empty zones remain selectable. Width-tracking layouts wrap real bays and never fabricate filler bays.
+- The overview shows bays and Zone occupancy side by side on wide windows and stacks them on narrower windows. It reserves enough height for readable bay labels rather than shrinking them into color-only blocks. Long narrow layouts scroll; the toolbar stays reachable.
+- Sessions & Billing initially shows five visit columns: plate, bay, status, balance and exit time. Show all columns restores all eleven recorded fields without changing the selected visit, model or search. Visit details still exposes the full movement and charge breakdown. The three separate actions are Pay balance, Authorize exit and Simulate exit. Authorization uses the selected gate; simulation uses the configured runtime exit gate and records physical crossing only through Devices.
+- Empty tables explain their next step without inserting fake rows. Filtered-out results have a distinct No matching records message. Body/table text and action heights are shared across pages; disabled actions have a muted background.
 - Bay details distinguish the reservation owner from vehicles actually observed by sensors. Incidents can override the visual state without replacing either identity.
 - `AWAITING_EXIT` means the bay was released and the vehicle has not been confirmed through the exit. Two such visits can refer to the same former bay while it is Free. Availability counts only enabled, physically Free bays; a released visit is never rendered as the current bay occupant.
 - The supplied screenshot alone cannot establish whether its particular visits came from an old run or a recovered database. The new regression reproduces the same valid situation using two real Core visits and device events; no existing user records were deleted or rewritten.
@@ -72,6 +77,6 @@ Manual demonstration: open each navigation page; start simulation; observe assig
 
 ## Integration boundary
 
-Validation on 2026-12-10: 357 tests passed, 0 failures/errors/skips, including 60 real-MySQL cases. Existing GUI commands exercise assignment, arrival, departure, card payment, physical exit, stop/drain, faults, member operations, security decisions and recovery. The suite also checks shutdown with 1,000 bays and 2,004 devices. Actual Swing renderings for every navigation page were inspected at the documented sizes; a native Windows application window was also opened and visually inspected. This is a simulated-device project, so no physical airport hardware was tested.
+Validation on 2026-12-11: the combined branch passed 372 tests with 0 failures/errors/skips, including 62 real-MySQL cases. After the final combo-box presentation adjustment, all 53 GUI tests passed again, including three MySQL GUI cases. GUI commands exercise assignment, arrival, departure, card payment, physical exit, stop/drain, faults, member operations, security decisions and recovery. The suite also checks shutdown with 1,000 bays and 2,004 devices. Automated navigation/rendering covers all 14 pages at the documented sizes; the bay visibility assertion checks that the standard overview's entire page of labelled bays fits its internal viewport. Representative renderings and a native Windows window were visually inspected. This is a simulated-device project, so no physical airport hardware was tested.
 
-The existing Devices runtime's continuation of cancelled/no-show visits remains B's work tracked in [issue #9](https://github.com/22For/MIA-Airport-Parking-Management-System/issues/9). This redesign neither claims to fix it nor bypasses it. Core's security-authorized exit and persisted recovery remain tested separately. Deployment/report packaging and the final executable JAR remain the team's delivery task.
+B's `e8a24ae` is integrated on this branch as `908d8cd`. Cancelled visits with recorded entrance and no recorded exit can leave through the existing device runtime after Core authorizes departure. `GuiCancelledExitRecoveryTest` exercises actual Swing history actions and Devices against disposable MySQL tables, checks recovery before and after exit, and verifies that no parking times or payment are invented. Deployment/report packaging and the final executable JAR remain the team's delivery task. PR #10 must complete team review and merge before PR #11 is retargeted to main; a successful local test run does not perform that merge.

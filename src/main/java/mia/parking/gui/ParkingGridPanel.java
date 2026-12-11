@@ -57,11 +57,11 @@ public final class ParkingGridPanel extends JPanel {
         for (JComboBox<?> box : List.of(zoneSelector, floorSelector, groupSelector)) box.setPreferredSize(new Dimension(box == groupSelector ? 135 : 110, 30));
         String[] filterNames = {"Zone", "Floor", "Group"}; JComboBox<?>[] selectors = {zoneSelector, floorSelector, groupSelector};
         for (int i=0;i<selectors.length;i++) { JPanel field = new JPanel(new BorderLayout(0, 3)); field.setOpaque(false);
-            JLabel label = new JLabel(filterNames[i]); label.setFont(new Font("Segoe UI", Font.PLAIN, 11)); label.setForeground(UiTheme.MUTED);
+            JLabel label = new JLabel(filterNames[i]); label.setFont(new Font("Segoe UI", Font.PLAIN, 12)); label.setForeground(UiTheme.MUTED);
             field.add(label, BorderLayout.NORTH); field.add(selectors[i]); filters.add(field); }
         filters.setAlignmentX(Component.LEFT_ALIGNMENT); filters.setMaximumSize(new Dimension(Integer.MAX_VALUE, 49)); head.add(filters);
         groupRate.setForeground(UiTheme.MUTED);
-        groupRate.setFont(new Font("Segoe UI", Font.PLAIN, 11));
+        groupRate.setFont(new Font("Segoe UI", Font.PLAIN, 12));
         groupRate.setAlignmentX(Component.LEFT_ALIGNMENT);
         groupRate.setMaximumSize(new Dimension(Integer.MAX_VALUE, groupRate.getPreferredSize().height));
         head.add(groupRate);
@@ -89,9 +89,10 @@ public final class ParkingGridPanel extends JPanel {
         String[] states = {"Free", "Pending", "Occupied", "Disabled", "Unauthorized", "Overtime"};
         for (int i = 0; i < states.length; i++) {
             JPanel item = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 0)); item.setOpaque(false);
-            JPanel swatch = new JPanel(); swatch.setPreferredSize(new Dimension(10, 10)); swatch.setBackground(color(states[i]));
+            JPanel swatch = new JPanel(); swatch.setPreferredSize(new Dimension(12, 12)); swatch.setBackground(color(states[i]));
+            swatch.setBorder(BorderFactory.createLineBorder(UiTheme.stateForeground(states[i])));
             JLabel label = new JLabel(states[i].equals("Pending") ? "Pending (flashes)" : states[i]);
-            label.setFont(new Font("Segoe UI", Font.PLAIN, 11));
+            label.setFont(new Font("Segoe UI", Font.PLAIN, 12));
             label.setBorder(new EmptyBorder(0, 0, 0, 8));
             item.add(swatch); item.add(label); legend.add(item);
         }
@@ -190,31 +191,26 @@ public final class ParkingGridPanel extends JPanel {
                 : s.occupancy() == OccupancyStatus.RESERVED ? "Pending" : UiTheme.human(s.occupancy());
     }
     private static Color color(String state) {
-        return switch (state) {
-            case "Free" -> new Color(0xB5BFCC);
-            case "Pending" -> new Color(0x57C98C);
-            case "Occupied" -> new Color(0x147D50);
-            case "Unauthorized" -> new Color(0xD43B46);
-            case "Overtime" -> new Color(0xE99A25);
-            default -> new Color(0x202631);
-        };
+        return UiTheme.stateBackground(state);
     }
     private JButton tile(String id) {
         JButton b = new JButton() {
             @Override protected void paintComponent(Graphics graphics) {
                 Graphics2D g = (Graphics2D) graphics.create(); g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
                 String state = state(views.get(id));
-                Color fill = state.equals("Pending") && flashPhase ? new Color(0xC5F0D5) : color(state);
+                Color fill = color(state);
                 g.setColor(fill); g.fillRoundRect(1, 1, getWidth()-3, getHeight()-3, 8, 8);
                 boolean selected = Objects.equals(selectedId, id) || hasFocus();
-                g.setStroke(new BasicStroke(selected ? 2 : 1));
-                g.setColor(selected ? UiTheme.BLUE : fill.darker());
+                boolean pulse = state.equals("Pending") && flashPhase;
+                g.setStroke(new BasicStroke(selected || pulse ? 2 : 1));
+                g.setColor(pulse ? UiTheme.ORANGE : selected ? UiTheme.BLUE : UiTheme.stateForeground(state));
                 g.drawRoundRect(1, 1, getWidth()-3, getHeight()-3, 10, 10); g.dispose(); super.paintComponent(graphics);
             }
         };
         b.putClientProperty("mia.custom", true); b.setOpaque(false); b.setContentAreaFilled(false); b.setBorderPainted(false);
-        b.setForeground(UiTheme.INK);
-        b.setPreferredSize(new Dimension(58, compact ? 26 : 32));
+        b.setFont(new Font("Segoe UI", Font.PLAIN, 13));
+        b.setHorizontalAlignment(SwingConstants.CENTER);
+        b.setMargin(new Insets(5, 8, 5, 8));
         b.addActionListener(e -> { selectedId = id; bayDetails = null; renderTiles(); renderDetails(); selectionHandler.accept(id); });
         return b;
     }
@@ -222,7 +218,15 @@ public final class ParkingGridPanel extends JPanel {
     private void describeTile(JButton b, SpaceView space) {
         String state = state(space);
         b.setBackground(color(state));
+        b.setForeground(UiTheme.stateForeground(state));
         String condition = state + (faultedBays.contains(space.spaceId()) ? " · Device fault" : "");
+        String label = "<html><center><b>" + UiTheme.html(space.spaceId()) + "</b><br>" + UiTheme.html(state)
+                + (faultedBays.contains(space.spaceId()) ? " · Fault" : "") + "</center></html>";
+        if (!label.equals(b.getText())) b.setText(label);
+        FontMetrics metrics = b.getFontMetrics(b.getFont().deriveFont(Font.BOLD));
+        int width = Math.max(132, Math.min(230, metrics.stringWidth(space.spaceId()) + 28));
+        Dimension size = new Dimension(width, compact ? 58 : 64);
+        if (!size.equals(b.getPreferredSize())) b.setPreferredSize(size);
         var session = sessions.get(space.spaceId());
         String tooltip = space.spaceId() + " · " + condition + " · Zone " + space.zone() + " · Group " + group(space)
                 + (session != null && !visualAlerts.containsKey(space.spaceId()) ? " · License plate " + session.plateNumber() : "");
@@ -253,7 +257,7 @@ public final class ParkingGridPanel extends JPanel {
     }
     private JPanel cell(String label, String value) {
         JPanel cell = new JPanel(new BorderLayout(0, 3)); cell.setOpaque(false);
-        JLabel caption = new JLabel(label); caption.setFont(new Font("Segoe UI", Font.PLAIN, 10)); caption.setForeground(UiTheme.MUTED);
+        JLabel caption = new JLabel(label); caption.setFont(new Font("Segoe UI", Font.PLAIN, 12)); caption.setForeground(UiTheme.MUTED);
         JLabel text = new JLabel(value); text.setFont(new Font("Segoe UI", Font.PLAIN, 12)); text.setForeground(UiTheme.INK); text.setToolTipText(value);
         cell.add(caption, BorderLayout.NORTH); cell.add(text); return cell;
     }

@@ -28,6 +28,8 @@ final class LineIcon implements Icon {
             case "Alerts & Incidents" -> { g.drawPolygon(new int[]{10, 19, 1}, new int[]{2, 18, 18}, 3); g.drawLine(10, 7, 10, 12); g.drawLine(10, 15, 10, 15); }
             case "Gates & Sensors" -> { g.drawRect(2, 10, 4, 8); g.drawLine(6, 10, 18, 5); g.drawLine(10, 8, 11, 11); g.drawLine(15, 6, 16, 9); g.drawLine(1, 19, 19, 19); }
             case "Statistics" -> { g.drawLine(3, 2, 3, 18); g.drawLine(3, 18, 19, 18); g.drawLine(7, 14, 7, 10); g.drawLine(12, 14, 12, 6); g.drawLine(17, 14, 17, 3); }
+            case "Traffic" -> { g.drawLine(2, 6, 18, 6); g.drawPolyline(new int[]{14,18,14}, new int[]{2,6,10}, 3); g.drawLine(18, 14, 2, 14); g.drawPolyline(new int[]{6,2,6}, new int[]{10,14,18}, 3); }
+            case "Activity log" -> { g.drawRect(3,2,14,17); for(int y0:new int[]{6,10,14}) {g.drawOval(6,y0,1,1);g.drawLine(10,y0+1,14,y0+1);} }
             case "Settings" -> { for (int b : new int[]{4, 10, 16}) g.drawLine(2, b, 18, b); g.drawOval(5, 2, 4, 4); g.drawOval(12, 8, 4, 4); g.drawOval(7, 14, 4, 4); }
             default -> { g.drawLine(3, 5, 17, 5); g.drawLine(3, 10, 17, 10); g.drawLine(3, 15, 17, 15); }
         }

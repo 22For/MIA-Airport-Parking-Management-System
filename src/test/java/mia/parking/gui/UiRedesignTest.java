@@ -25,7 +25,7 @@ class UiRedesignTest {
     @BeforeAll static void nativeTheme() throws Exception { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()); UiTheme.install(); }
     @BeforeEach void display() { assumeFalse(GraphicsEnvironment.isHeadless()); }
 
-    @Test void replacementJsonNamesTheWindowAndFiveGroupNavigationOpensItsChildPages() throws Exception {
+    @Test void replacementJsonNamesTheWindowAndCommonPagesOpenDirectly() throws Exception {
         String airport = "North Terminal International";
         Path config = dir.resolve("renamed-airport.json");
         Files.writeString(config, Files.readString(AIRPORT).replace("MIA International Airport", airport));
@@ -42,9 +42,13 @@ class UiRedesignTest {
                     var groups = (Map<?, ?>)field(frame, "groupButtons");
                     var children = (Map<?, ?>)field(frame, "groupChildren");
                     var pages = (Map<?, ?>)field(frame, "navigation");
-                    assertEquals(Set.of("Dashboard", "Vehicles & Sessions", "Security & Devices", "Traffic Statistics", "Settings"),
-                            groups.keySet());
+                    assertEquals(Set.of("Settings"), groups.keySet());
                     assertTrue(children.values().stream().noneMatch(panel -> ((JPanel) panel).isVisible()));
+                    for (String page : List.of("Dashboard", "Active Parking", "Parking Spaces", "Sessions & Billing", "Alerts & Incidents")) {
+                        JButton link = (JButton) pages.get(page);
+                        assertTrue(link.isVisible());
+                        link.doClick(); assertEquals(page, field(frame, "activePage"));
+                    }
                     var settings = (JPanel)children.get("Settings");
                     var settingsHeader = (JButton)groups.get("Settings");
                     settingsHeader.doClick();
@@ -54,11 +58,14 @@ class UiRedesignTest {
                     settingsHeader.doClick();
                     assertFalse(settings.isVisible());
                     ((JButton)field(frame, "sidebarToggle")).doClick();
-                    ((JButton)groups.get("Traffic Statistics")).doClick();
-                    assertFalse((boolean)field(frame, "sidebarCollapsed"));
-                    assertTrue(((JPanel)children.get("Traffic Statistics")).isVisible());
+                    assertEquals("", ((JButton)pages.get("Traffic")).getText());
+                    assertNotNull(((JButton)pages.get("Traffic")).getIcon());
                     ((JButton)pages.get("Traffic")).doClick();
                     assertEquals("Traffic", field(frame, "activePage"));
+                    assertTrue((boolean)field(frame, "sidebarCollapsed"));
+                    settingsHeader.doClick();
+                    assertFalse((boolean)field(frame, "sidebarCollapsed"));
+                    assertTrue(settings.isVisible());
                     return null;
                 });
             } finally { close(frame); }
@@ -75,6 +82,7 @@ class UiRedesignTest {
                     edt(()->{frame.setSize(size[0],size[1]); frame.addNotify();frame.navigateTo(page);frame.validate(); return null;});
                     if(page.equals("Statistics")) await(()->edt(()->!((JLabel)field(field(frame,"statisticsPanel"),"message")).getText().startsWith("Loading")));
                     edt(()->{
+                        frame.validate();
                         JPanel deck=(JPanel)field(frame,"pageDeck"); assertEquals(1,Arrays.stream(deck.getComponents()).filter(Component::isVisible).count(),page);
                         assertEquals(page,field(frame,"activePage"));
                         JButton start=(JButton)field(frame,"trafficStartButton"); assertTrue(start.getWidth()>0);
@@ -87,6 +95,14 @@ class UiRedesignTest {
                             JLabel reserved=(JLabel)field(frame,"reservedValue");
                             Rectangle metric=SwingUtilities.convertRectangle(reserved.getParent(),reserved.getBounds(),frame.getRootPane());
                             assertTrue(metric.x+metric.width<=frame.getRootPane().getWidth(),"Reserved metric clipped");
+                            var bayGrid = (ParkingGridPanel)field(frame, "grid");
+                            JPanel slots = (JPanel)field(bayGrid, "slots");
+                            Rectangle visible = ((JViewport)slots.getParent()).getViewRect();
+                            for (Object value : ((Map<?, ?>)field(bayGrid, "tiles")).values()) {
+                                JButton tile = (JButton)value;
+                                assertTrue(visible.contains(tile.getBounds()), "Bay tile clipped at " + size[0]
+                                        + ": " + tile.getText() + ", tile=" + tile.getBounds() + ", viewport=" + visible);
+                            }
                         }
                         capture(frame,page,size[0]); return null;
                     });
@@ -168,6 +184,19 @@ class UiRedesignTest {
             try {
                 await(()->text(frame,"availableValue").equals("62")); assertEquals("0",text(frame,"occupiedValue"));
                 assertEquals(2,app.core.dashboard().activeSessions().size());
+                var history = history(frame);
+                selectVisit(history, "RELEASED-2");
+                edt(() -> {
+                    JTable table = (JTable)field(history, "visitsTable");
+                    assertEquals(5, table.getColumnCount());
+                    assertEquals("RELEASED-2", table.getValueAt(table.getSelectedRow(), 0));
+                    JCheckBox columns = (JCheckBox)field(history, "showAllColumns");
+                    columns.doClick(); assertEquals(11, table.getColumnCount());
+                    assertEquals("RELEASED-2", table.getValueAt(table.getSelectedRow(), 0));
+                    columns.doClick(); assertEquals(5, table.getColumnCount());
+                    assertEquals("RELEASED-2", table.getValueAt(table.getSelectedRow(), 0));
+                    return null;
+                });
                 String id=bay;
                 edt(()->{var grid=(ParkingGridPanel)field(frame,"spacesGrid");grid.selectSpace(id);return null;});
                 var details=app.core.getBayDetails(id);assertTrue(details.observedVisits().isEmpty());assertNull(details.allocatedVisit());
@@ -212,7 +241,8 @@ class UiRedesignTest {
                     grid.setSnapshot(app.core.dashboard()); grid.setConditions(app.core.getAlerts(),app.core.getIncidents()); grid.selectSpace(owner.spaceId()); grid.setDetails(details);
                     var tiles=(Map<?,?>)field(grid,"tiles");
                     var tile = (JButton) tiles.get(owner.spaceId());
-                    assertTrue(Objects.toString(tile.getText(), "").isEmpty());
+                    assertTrue(tile.getText().contains(owner.spaceId()));
+                    assertTrue(tile.getText().contains("Unauthorized"));
                     assertTrue(tile.getToolTipText().contains("Unauthorized"));
                     var fields=(JPanel)field(grid,"detailFields"); boolean found=false;
                     for(Component child:fields.getComponents()) {var cell=(JPanel)child;var layout=(BorderLayout)cell.getLayout();

@@ -46,6 +46,8 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     private final JPanel dashboardContent = new UiTheme.VerticalPanel();
     private final JScrollPane dashboardScroll = new JScrollPane(dashboardContent);
     private final Map<String, JButton> navigation = new LinkedHashMap<>();
+    private final Map<String, String> navigationLabels = new LinkedHashMap<>();
+    private final List<JLabel> navigationSections = new ArrayList<>();
     private final Map<String, JButton> groupButtons = new LinkedHashMap<>();
     private final Map<String, JPanel> groupChildren = new LinkedHashMap<>();
     private final Map<String, String> pageGroups = new HashMap<>();
@@ -238,11 +240,11 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         sidebarScroll = new JScrollPane(sidebarPanel, ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED, ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
         sidebarScroll.setBorder(null); sidebarScroll.setPreferredSize(new Dimension(220, 0));
         JPanel workspace = new JPanel(new BorderLayout()); workspace.add(sidebarScroll, BorderLayout.WEST);
-        dashboardContent.setBackground(CANVAS); dashboardContent.setBorder(new EmptyBorder(18, 18, 18, 18));
+        dashboardContent.setBackground(CANVAS); dashboardContent.setBorder(new EmptyBorder(16, 18, 16, 18));
         dashboardContent.setLayout(new BoxLayout(dashboardContent, BoxLayout.Y_AXIS));
-        dashboardContent.add(buildDashboardHeading()); dashboardContent.add(Box.createVerticalStrut(12));
-        dashboardContent.add(buildKpis()); dashboardContent.add(Box.createVerticalStrut(12));
-        dashboardContent.add(buildDashboardColumns()); dashboardContent.add(Box.createVerticalStrut(12));
+        dashboardContent.add(buildDashboardHeading()); dashboardContent.add(Box.createVerticalStrut(10));
+        dashboardContent.add(buildKpis()); dashboardContent.add(Box.createVerticalStrut(10));
+        dashboardContent.add(buildDashboardColumns()); dashboardContent.add(Box.createVerticalStrut(10));
         dashboardContent.add(buildRecentActivity());
         dashboardScroll.setBorder(null); dashboardScroll.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
         dashboardScroll.getVerticalScrollBar().setUnitIncrement(24); pageDeck.add(dashboardScroll, "Dashboard");
@@ -307,19 +309,37 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     }
 
     private JPanel buildSidebar() {
-        JPanel side = new JPanel(); side.setBackground(Color.WHITE); side.setBorder(new EmptyBorder(20, 12, 16, 12)); side.setLayout(new BoxLayout(side, BoxLayout.Y_AXIS));
-        addNavigationGroup(side, "Dashboard", "Dashboard", new String[][]{
-                {"Airport overview", "Dashboard"}, {"Parking Spaces", "Parking Spaces"}, {"Activity log", "Activity log"}});
-        addNavigationGroup(side, "Vehicles & Sessions", "Active Parking", new String[][]{
-                {"Active Parking", "Active Parking"}, {"New parking session", "New parking session"},
-                {"Sessions & Billing", "Sessions & Billing"}, {"Members & Plans", "Members & Plans"}});
-        addNavigationGroup(side, "Security & Devices", "Alerts & Incidents", new String[][]{
-                {"Alerts & Incidents", "Alerts & Incidents"}, {"Gates & Sensors", "Gates & Sensors"}});
-        addNavigationGroup(side, "Traffic Statistics", "Statistics", new String[][]{
-                {"Live Traffic", "Traffic"}, {"Historical Statistics", "Statistics"}});
+        JPanel side = new JPanel(); side.setBackground(Color.WHITE); side.setBorder(new EmptyBorder(8, 10, 12, 10)); side.setLayout(new BoxLayout(side, BoxLayout.Y_AXIS));
+        addNavigationSection(side, "OVERVIEW");
+        addNavigationLink(side, "Dashboard", "Dashboard");
+        addNavigationSection(side, "OPERATIONS");
+        addNavigationLink(side, "Active Parking", "Active Parking");
+        addNavigationLink(side, "Parking Spaces", "Parking Spaces");
+        addNavigationLink(side, "Sessions & Billing", "Sessions & Billing");
+        addNavigationLink(side, "Alerts & Incidents", "Alerts & Incidents");
+        addNavigationLink(side, "Activity log", "Activity log");
+        addNavigationSection(side, "MANAGEMENT");
+        addNavigationLink(side, "Members & Plans", "Members & Plans");
+        addNavigationLink(side, "Gates & Sensors", "Gates & Sensors");
+        addNavigationLink(side, "Live Traffic", "Traffic");
+        addNavigationLink(side, "Statistics", "Statistics");
         addNavigationGroup(side, "Settings", "Settings", new String[][]{
                 {"Airport Information", "Settings"}, {"Pricing Plans", "Pricing Plans"}, {"System & Simulation", "System & Simulation"}});
         side.add(Box.createVerticalGlue()); return side;
+    }
+
+    private void addNavigationSection(JPanel side, String title) {
+        JLabel label = new JLabel(title); label.setForeground(MUTED);
+        label.setFont(new Font("Segoe UI", Font.BOLD, 11));
+        label.setBorder(new EmptyBorder(14, 10, 7, 0));
+        label.setAlignmentX(Component.LEFT_ALIGNMENT);
+        navigationSections.add(label); side.add(label);
+    }
+
+    private void addNavigationLink(JPanel side, String label, String page) {
+        JButton button = new JButton(label); styleNavigationButton(button, label, 9, 4);
+        button.setIcon(new LineIcon(page)); button.addActionListener(event -> navigateTo(page));
+        navigation.put(page, button); navigationLabels.put(page, label); side.add(button);
     }
 
     private void addNavigationGroup(JPanel side, String group, String icon, String[][] pages) {
@@ -357,6 +377,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
             styleNavigationButton(item, page[0], 32, 4);
             item.addActionListener(event -> navigateTo(target));
             navigation.put(target, item);
+            navigationLabels.put(target, page[0]);
             pageGroups.put(target, group);
             children.add(item);
         }
@@ -376,6 +397,14 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         item.setAlignmentX(Component.LEFT_ALIGNMENT);
         item.setToolTipText(label);
         item.getAccessibleContext().setAccessibleName(label);
+        item.addMouseListener(new java.awt.event.MouseAdapter() {
+            @Override public void mouseEntered(java.awt.event.MouseEvent event) {
+                if (!Boolean.TRUE.equals(item.getClientProperty("mia.active"))) item.setBackground(UiTheme.HOVER);
+            }
+            @Override public void mouseExited(java.awt.event.MouseEvent event) {
+                styleNavigation(item, Boolean.TRUE.equals(item.getClientProperty("mia.active")));
+            }
+        });
     }
 
     void navigateTo(String page) {
@@ -407,6 +436,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     }
 
     private void refreshSidebar() {
+        navigationSections.forEach(label -> label.setVisible(!sidebarCollapsed));
         groupButtons.forEach((group, button) -> {
             boolean open = !sidebarCollapsed && group.equals(expandedGroup);
             groupChildren.get(group).setVisible(open);
@@ -416,15 +446,21 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
             button.getAccessibleContext().setAccessibleDescription(open ? "Expanded" : "Collapsed");
             styleNavigation(button, !open && group.equals(pageGroups.get(activePage)));
         });
-        navigation.forEach((page, button) -> styleNavigation(button, page.equals(activePage)));
+        navigation.forEach((page, button) -> {
+            boolean nested = pageGroups.containsKey(page);
+            button.setText(sidebarCollapsed && !nested ? "" : navigationLabels.get(page));
+            button.setHorizontalAlignment(sidebarCollapsed && !nested ? SwingConstants.CENTER : SwingConstants.LEFT);
+            styleNavigation(button, page.equals(activePage));
+        });
         sidebarPanel.revalidate();
         sidebarPanel.repaint();
     }
 
     private void styleNavigation(JButton button, boolean active) {
+        button.putClientProperty("mia.active", active);
         button.setBackground(active ? new Color(0xE7EFF8) : Color.WHITE);
         button.setForeground(active ? DARK_BLUE : INK);
-        button.setFont(new Font("Segoe UI", active ? Font.BOLD : Font.PLAIN, 12));
+        button.setFont(new Font("Segoe UI", active ? Font.BOLD : Font.PLAIN, 13));
     }
 
     private JScrollPane buildSettingsPage(String title, JPanel details) {
@@ -512,12 +548,12 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
 
         styleTable(activeVehicleTable, 36);
         activeVehicleTable.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
-        int[] columnWidths = {165, 175, 90, 135, 145, 205};
+        int[] columnWidths = {155, 155, 70, 125, 145, 175};
         for (int i=0;i<columnWidths.length;i++) activeVehicleTable.getColumnModel().getColumn(i).setPreferredWidth(columnWidths[i]);
         activeVehicleTable.getSelectionModel().addListSelectionListener(e -> {
             if (!e.getValueIsAdjusting()) updateSelectedSessionDetails();
         });
-        JScrollPane tableScroll = new JScrollPane(activeVehicleTable);
+        JScrollPane tableScroll = UiTheme.tableScroll(activeVehicleTable, "No current parking visits", "Start simulation or create a new parking session.");
         tableScroll.setBorder(BorderFactory.createLineBorder(new Color(224, 231, 240)));
         tableScroll.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_AS_NEEDED);
         JPanel details = new JPanel(new BorderLayout());
@@ -570,7 +606,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         securityDeviceTable.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
         int[] widths = {300, 130, 100, 135, 340};
         for (int i=0;i<widths.length;i++) securityDeviceTable.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
-        JScrollPane tableScroll = new JScrollPane(securityDeviceTable);
+        JScrollPane tableScroll = UiTheme.tableScroll(securityDeviceTable, "No device reports yet", "Start simulation to connect the configured gates and sensors.");
         tableScroll.setBorder(BorderFactory.createLineBorder(new Color(224, 231, 240)));
         tableScroll.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_AS_NEEDED);
         panel.add(note, BorderLayout.NORTH);
@@ -706,8 +742,8 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     }
 
     private JPanel buildKpis() {
-        JPanel row = new JPanel(new GridLayout(1, 4, 8, 0)); row.setOpaque(false); row.setMaximumSize(new Dimension(Integer.MAX_VALUE, 96)); row.setPreferredSize(new Dimension(900, 96)); row.setAlignmentX(Component.LEFT_ALIGNMENT);
-        row.setMinimumSize(new Dimension(0, 96)); row.add(kpi("Total spaces", totalValue)); row.add(kpi("Available", availableValue)); row.add(kpi("Occupied", occupiedValue)); row.add(kpi("Reserved", reservedValue)); reservedValue.setToolTipText("Assigned bays awaiting physical arrival"); return row;
+        JPanel row = new JPanel(new GridLayout(1, 4, 8, 0)); row.setOpaque(false); row.setMaximumSize(new Dimension(Integer.MAX_VALUE, 88)); row.setPreferredSize(new Dimension(900, 88)); row.setAlignmentX(Component.LEFT_ALIGNMENT);
+        row.setMinimumSize(new Dimension(0, 88)); row.add(kpi("Total spaces", totalValue)); row.add(kpi("Available", availableValue)); row.add(kpi("Occupied", occupiedValue)); row.add(kpi("Reserved", reservedValue)); reservedValue.setToolTipText("Assigned bays awaiting physical arrival"); return row;
     }
 
     private JPanel buildDashboardHeading() {
@@ -745,7 +781,25 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         c.gridx = 0; c.weightx = .65; c.insets = new Insets(0, 0, 0, 12); columns.add(grid, c);
         c.gridx = 1; c.weightx = .35; c.insets = new Insets(0, 0, 0, 0); columns.add(occupancy, c);
         grid.setMinimumSize(new Dimension(0, 0)); occupancy.setMinimumSize(new Dimension(0, 0));
-        columns.setPreferredSize(new Dimension(900, 420)); columns.setMinimumSize(new Dimension(0, 420)); columns.setMaximumSize(new Dimension(Integer.MAX_VALUE, 420));
+        columns.setPreferredSize(new Dimension(900, 440)); columns.setMinimumSize(new Dimension(0, 440)); columns.setMaximumSize(new Dimension(Integer.MAX_VALUE, 440));
+        columns.addComponentListener(new java.awt.event.ComponentAdapter() {
+            @Override public void componentResized(java.awt.event.ComponentEvent event) {
+                boolean stacked = columns.getWidth() < 930;
+                GridBagLayout layout = (GridBagLayout) columns.getLayout();
+                GridBagConstraints left = layout.getConstraints(grid), right = layout.getConstraints(occupancy);
+                if ((right.gridy == 1) == stacked) return;
+                left.gridx = 0; left.gridy = 0; left.weightx = stacked ? 1 : .65;
+                left.insets = stacked ? new Insets(0, 0, 12, 0) : new Insets(0, 0, 0, 12);
+                right.gridx = stacked ? 0 : 1; right.gridy = stacked ? 1 : 0; right.weightx = stacked ? 1 : .35;
+                left.weighty = stacked ? 0 : 1; right.weighty = stacked ? 0 : 1;
+                grid.setMinimumSize(new Dimension(0, stacked ? 500 : 0));
+                occupancy.setMinimumSize(new Dimension(0, stacked ? 410 : 0));
+                layout.setConstraints(grid, left); layout.setConstraints(occupancy, right);
+                int height = stacked ? 922 : 440;
+                columns.setPreferredSize(new Dimension(900, height)); columns.setMinimumSize(new Dimension(0, height));
+                columns.setMaximumSize(new Dimension(Integer.MAX_VALUE, height)); columns.revalidate();
+            }
+        });
         columns.setAlignmentX(Component.LEFT_ALIGNMENT); return columns;
     }
 
@@ -762,7 +816,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         JPanel summary = new JPanel(new UiTheme.WrapLayout(10, 0)); summary.setOpaque(false); activeAlertSummary.setForeground(UiTheme.RED); deviceHealthSummary.setForeground(MUTED);
         summary.add(activeAlertSummary); summary.add(deviceHealthSummary); footer.add(summary);
         JButton all = UiTheme.button("View activity log", false); all.addActionListener(e -> navigateTo("Activity log")); footer.add(all, BorderLayout.EAST); card.add(footer, BorderLayout.SOUTH);
-        card.setPreferredSize(new Dimension(900, 170)); card.setMinimumSize(new Dimension(0, 170)); card.setMaximumSize(new Dimension(Integer.MAX_VALUE, 170)); card.setAlignmentX(Component.LEFT_ALIGNMENT); return card;
+        card.setPreferredSize(new Dimension(900, 180)); card.setMinimumSize(new Dimension(0, 180)); card.setMaximumSize(new Dimension(Integer.MAX_VALUE, 180)); card.setAlignmentX(Component.LEFT_ALIGNMENT); return card;
     }
 
     private void styleTable(JTable table, int rowHeight) { UiTheme.table(table); }

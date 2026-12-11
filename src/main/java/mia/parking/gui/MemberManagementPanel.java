@@ -65,12 +65,12 @@ final class MemberManagementPanel extends JPanel {
         });
         JPanel top = new JPanel(new BorderLayout()); top.add(reload, BorderLayout.WEST); top.add(message);
         JPanel body = new JPanel(new BorderLayout(0, 12));
-        JScrollPane memberScroll = new JScrollPane(table); memberScroll.setPreferredSize(new Dimension(700,180));
+        JScrollPane memberScroll = UiTheme.tableScroll(table, "No members registered", "Use New member below to create a member profile."); memberScroll.setPreferredSize(new Dimension(700,180));
         JPanel editor = UiTheme.card("Member eligibility", "Times use ISO UTC, e.g. 2026-12-01T00:00:00Z"); editor.add(form);
         JSplitPane directory = new JSplitPane(JSplitPane.VERTICAL_SPLIT, memberScroll, new JScrollPane(editor));
         directory.setResizeWeight(.35); directory.setDividerLocation(190); directory.setBorder(null); body.add(directory);
         JTable purchaseTable = new JTable(purchases); purchaseTable.setRowHeight(28);
-        JScrollPane purchaseScroll = new JScrollPane(purchaseTable); purchaseScroll.setPreferredSize(new Dimension(700,180));
+        JScrollPane purchaseScroll = UiTheme.tableScroll(purchaseTable, "No purchases for the selected member", "Select a member to view monthly-plan purchase and renewal records."); purchaseScroll.setPreferredSize(new Dimension(700,180));
         JTabbedPane pages = new JTabbedPane(); pages.addTab("Member directory", body); pages.addTab("Purchase history", purchaseScroll);
         add(top, BorderLayout.NORTH); add(pages);
         UiTheme.table(table); UiTheme.table(purchaseTable);

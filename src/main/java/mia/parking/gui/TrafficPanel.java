@@ -1,3 +1,7 @@
+/* Team member 1 (Core): Yanli Zhang (2026248006)
+ * Team member 2 (Devices): Zhuoyan Zhu (2026248025)
+ * Team member 3 (GUI): Meizhu Pan (2026248067)
+ */
 package mia.parking.gui;
 
 import java.awt.BorderLayout;
@@ -43,7 +47,7 @@ final class TrafficPanel extends JPanel {
         UiTheme.table(table);
         table.setAutoCreateRowSorter(true);
         JPanel detail = UiTheme.card("Gate traffic", "Since deployment · Peak while vehicles are queued");
-        detail.add(new JScrollPane(table));
+        detail.add(UiTheme.tableScroll(table, "No gate traffic recorded", "Actual entrance and exit crossings appear here."));
         message.setForeground(UiTheme.MUTED);
         detail.add(message, BorderLayout.SOUTH);
         add(detail);

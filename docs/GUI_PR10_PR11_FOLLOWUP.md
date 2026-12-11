@@ -1,5 +1,7 @@
 # C：PR #10 / #11 接入补充（2026-12-10）
 
+> 2026-12-11 更新：以下保留 C 当时的接入与验证记录。B 的 `e8a24ae` 已作为 `908d8cd` 整合进 ui-redesign，文中的 CANCELLED 运行时依赖已解决；仓库新增 `GuiCancelledExitRecoveryTest` 验证真实 GUI、设备和 MySQL 恢复。界面按钮现为 `1. Pay balance`、`2. Authorize exit`、`3. Simulate exit`，操作含义不变。当前布局、接口范围及集成说明以 [GUI_REDESIGN.md](GUI_REDESIGN.md) 为准。
+
 基于 `ui-redesign@4cc814c`，包含 `feature/core@8dfacf7` 的只读查询接口。此轮修改 GUI，不更改 Core、Devices、数据库或演示配置。
 
 ## 已接入与新增

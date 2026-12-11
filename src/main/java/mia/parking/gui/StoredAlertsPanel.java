@@ -29,7 +29,7 @@ final class StoredAlertsPanel extends JPanel {
     private final JTable table = new JTable(model);
     private final List<CoreOperationsView.IncidentStatus> rowIncidents = new ArrayList<>();
     private final JButton resolve = new JButton("Resolve selected incident / confirm fine");
-    private final JLabel resultMessage = new JLabel("Select an incident to submit a Core decision");
+    private final JLabel resultMessage = new JLabel("Select an incident to review and resolve");
     private IncidentResolutionRequest pendingRequest;
 
     StoredAlertsPanel(ParkingService service, GuiTasks tasks) {
@@ -45,7 +45,7 @@ final class StoredAlertsPanel extends JPanel {
         };
         scope.addActionListener(e -> { filter.run(); updateControls(); }); filter.run();
         JPanel heading = new JPanel(new BorderLayout(12, 0)); heading.add(message); heading.add(scope, BorderLayout.EAST);
-        add(heading, BorderLayout.NORTH); add(new JScrollPane(table));
+        add(heading, BorderLayout.NORTH); add(UiTheme.tableScroll(table, "No alerts or incidents to display", "New conditions appear here as the simulation runs."));
         JPanel actions = new JPanel(new BorderLayout(8, 8));
         actions.add(resolve, BorderLayout.WEST); actions.add(resultMessage);
         add(actions, BorderLayout.SOUTH);

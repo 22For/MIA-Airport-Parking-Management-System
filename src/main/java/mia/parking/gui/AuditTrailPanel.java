@@ -29,7 +29,7 @@ final class AuditTrailPanel extends JPanel {
         Runnable filter=()->sorter.setRowFilter(search.getText().isBlank()?null:RowFilter.regexFilter("(?i)"+java.util.regex.Pattern.quote(search.getText().strip())));
         find.addActionListener(e->filter.run()); search.addActionListener(e->filter.run()); reload.addActionListener(e->refreshData());
         JPanel controls=new JPanel(new UiTheme.WrapLayout(8,4)); controls.add(search);controls.add(find);controls.add(reload); controls.add(message);
-        add(controls,BorderLayout.NORTH);add(new JScrollPane(table));
+        add(controls,BorderLayout.NORTH);add(UiTheme.tableScroll(table, "No recorded operations", "Parking and security actions will appear in this history."));
     }
     void refreshData() {
         if(core==null||loading)return; loading=true;

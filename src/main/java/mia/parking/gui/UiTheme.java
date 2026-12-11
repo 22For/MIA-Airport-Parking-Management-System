@@ -19,7 +19,29 @@ final class UiTheme {
     static final Color GREEN = new Color(0x14A38B), ORANGE = new Color(0xE6A23C), RED = new Color(0xDC2626);
     static final Color FREE = new Color(0xE7F5EF), PENDING = new Color(0xFFF1D6), OCCUPIED = new Color(0xDDEBFA);
     static final Color DISABLED = new Color(0xE2E8F0), UNAUTHORIZED = new Color(0xFEE2E2);
+    static final Color OVERTIME = new Color(0xFFEDD5), HOVER = new Color(0xEDF3FA);
     private UiTheme() {}
+
+    static Color stateBackground(String state) {
+        return switch (state) {
+            case "Free" -> FREE;
+            case "Pending" -> PENDING;
+            case "Occupied" -> OCCUPIED;
+            case "Unauthorized" -> UNAUTHORIZED;
+            case "Overtime" -> OVERTIME;
+            default -> DISABLED;
+        };
+    }
+    static Color stateForeground(String state) {
+        return switch (state) {
+            case "Free" -> new Color(0x146C54);
+            case "Pending" -> new Color(0x80590B);
+            case "Occupied" -> NAVY;
+            case "Unauthorized" -> new Color(0xB91C1C);
+            case "Overtime" -> new Color(0x9A410B);
+            default -> new Color(0x475569);
+        };
+    }
 
     static void install() {
         Font font = new Font("Segoe UI", Font.PLAIN, 13);
@@ -62,9 +84,22 @@ final class UiTheme {
         b.putClientProperty("mia.primary", primary);
         b.setOpaque(true); b.setContentAreaFilled(true); b.setFocusPainted(true);
         b.setBackground(primary ? BLUE : Color.WHITE); b.setForeground(primary ? Color.WHITE : NAVY);
-        b.setFont(new Font("Segoe UI", primary ? Font.BOLD : Font.PLAIN, 12));
+        b.setFont(new Font("Segoe UI", primary ? Font.BOLD : Font.PLAIN, 13));
         b.setBorder(new CompoundBorder(new LineBorder(primary ? BLUE : BORDER, 1, true), new EmptyBorder(8, 12, 8, 12)));
         b.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        b.setRolloverEnabled(true);
+        if (b.getClientProperty("mia.stateStyle") == null) {
+            b.putClientProperty("mia.stateStyle", true);
+            b.getModel().addChangeListener(event -> updateButtonColors(b));
+        }
+        updateButtonColors(b);
+    }
+    private static void updateButtonColors(JButton button) {
+        if (button.getClientProperty("mia.custom") != null) return;
+        boolean primary = Boolean.TRUE.equals(button.getClientProperty("mia.primary"));
+        boolean hover = button.getModel().isRollover() || button.getModel().isPressed();
+        button.setBackground(!button.isEnabled() ? CANVAS : primary ? (hover ? new Color(0x2F64A5) : BLUE) : hover ? HOVER : Color.WHITE);
+        button.setForeground(!button.isEnabled() ? MUTED : primary ? Color.WHITE : NAVY);
     }
     static JPanel card(String title, String subtitle) {
         JPanel card = new JPanel(new BorderLayout(0, 10)); card.setBackground(Color.WHITE);
@@ -83,14 +118,14 @@ final class UiTheme {
         table.setRowHeight(34); table.setFillsViewportHeight(true); table.setShowVerticalLines(false);
         table.setGridColor(BORDER); table.setIntercellSpacing(new Dimension(0, 1));
         table.setForeground(INK); table.setBackground(Color.WHITE);
-        table.setFont(new Font("Segoe UI", Font.PLAIN, 12));
+        table.setFont(new Font("Segoe UI", Font.PLAIN, 13));
         table.setSelectionBackground(new Color(0xE5EFFA)); table.setSelectionForeground(INK);
         table.getTableHeader().setReorderingAllowed(false);
         table.getTableHeader().setPreferredSize(new Dimension(0, 36));
         table.getTableHeader().setDefaultRenderer(new DefaultTableCellRenderer() {
             @Override public Component getTableCellRendererComponent(JTable t, Object v, boolean s, boolean f, int r, int c) {
                 super.getTableCellRendererComponent(t, v, s, f, r, c);
-                setBackground(CANVAS); setForeground(MUTED); setFont(new Font("Segoe UI", Font.BOLD, 11));
+                setBackground(CANVAS); setForeground(MUTED); setFont(new Font("Segoe UI", Font.BOLD, 12));
                 setBorder(new EmptyBorder(6, 9, 6, 9)); return this;
             }
         });
@@ -123,14 +158,24 @@ final class UiTheme {
             t.setFont(new Font("Segoe UI", Font.PLAIN, 13)); t.setForeground(INK); t.setBackground(Color.WHITE);
             t.setBorder(new CompoundBorder(new LineBorder(BORDER, 1, true), new EmptyBorder(7, 9, 7, 9)));
         } else if (c instanceof JComboBox<?> combo) {
-            combo.setFont(new Font("Segoe UI", Font.PLAIN, 12)); combo.setBackground(Color.WHITE); combo.setForeground(INK);
+            combo.setUI(new javax.swing.plaf.basic.BasicComboBoxUI() {
+                @Override protected JButton createArrowButton() {
+                    JButton arrow = new JButton(new LineIcon("Chevron down"));
+                    arrow.setBackground(Color.WHITE); arrow.setForeground(MUTED);
+                    arrow.setBorder(new EmptyBorder(0, 2, 0, 2)); arrow.setFocusable(false);
+                    return arrow;
+                }
+            });
+            combo.setFont(new Font("Segoe UI", Font.PLAIN, 13)); combo.setBackground(Color.WHITE); combo.setForeground(INK);
+            combo.setBorder(new LineBorder(BORDER));
             combo.setMinimumSize(new Dimension(90, 32));
+            Dimension preferred = combo.getPreferredSize();
+            combo.setPreferredSize(new Dimension(Math.max(90, preferred.width), Math.max(34, preferred.height)));
         } else if (c instanceof JScrollPane scroll) {
             scroll.getViewport().setBackground(Color.WHITE); scroll.getVerticalScrollBar().setUnitIncrement(20);
             if (scroll.getViewport().getView() instanceof JTable table && table.getClientProperty("mia.widthTracking") == null) {
                 table.putClientProperty("mia.widthTracking", true);
-                int minimum = java.util.Collections.list(table.getColumnModel().getColumns()).stream().mapToInt(javax.swing.table.TableColumn::getPreferredWidth).sum();
-                Runnable resize = () -> table.setAutoResizeMode(scroll.getViewport().getWidth() >= minimum ? JTable.AUTO_RESIZE_ALL_COLUMNS : JTable.AUTO_RESIZE_OFF);
+                Runnable resize = () -> fitTableColumns(table);
                 scroll.getViewport().addComponentListener(new java.awt.event.ComponentAdapter() {
                     @Override public void componentResized(java.awt.event.ComponentEvent event) { resize.run(); }
                 }); resize.run();
@@ -140,6 +185,41 @@ final class UiTheme {
         if (c instanceof Container container && !(c instanceof JComboBox<?>) && !(c instanceof JScrollBar)
                 && !(c instanceof JTable) && !(c instanceof JSpinner)) for (Component child : container.getComponents()) apply(child);
     }
+    static void fitTableColumns(JTable table) {
+        if (!(table.getParent() instanceof JViewport viewport)) return;
+        int minimum = Collections.list(table.getColumnModel().getColumns()).stream()
+                .mapToInt(javax.swing.table.TableColumn::getPreferredWidth).sum();
+        table.setAutoResizeMode(viewport.getWidth() >= minimum ? JTable.AUTO_RESIZE_ALL_COLUMNS : JTable.AUTO_RESIZE_OFF);
+    }
+
+    /** Empty guidance belongs to the viewport, never to a fabricated data row. */
+    static JScrollPane tableScroll(JTable table, String title, String guidance) {
+        JViewport viewport = new JViewport() {
+            @Override protected void paintChildren(Graphics graphics) {
+                super.paintChildren(graphics);
+                if (table.getRowCount() != 0) return;
+                Graphics2D g = (Graphics2D) graphics.create();
+                g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+                boolean filtered = table.getModel().getRowCount() > 0;
+                String heading = filtered ? "No matching records" : title;
+                String help = filtered ? "Clear or adjust the search to see more records." : guidance;
+                int y = Math.min(94, Math.max(26, getHeight() / 2 - 10));
+                g.setFont(new Font("Segoe UI", Font.BOLD, 14)); g.setColor(INK);
+                g.drawString(heading, Math.max(12, (getWidth() - g.getFontMetrics().stringWidth(heading)) / 2), y);
+                g.setFont(new Font("Segoe UI", Font.PLAIN, 12)); g.setColor(MUTED);
+                if (getHeight() > 60 && g.getFontMetrics().stringWidth(help) < getWidth() - 24)
+                    g.drawString(help, (getWidth() - g.getFontMetrics().stringWidth(help)) / 2, y + 24);
+                g.dispose();
+            }
+        };
+        viewport.setBackground(Color.WHITE); viewport.setView(table);
+        JScrollPane scroll = new JScrollPane(); scroll.setViewport(viewport);
+        scroll.setBorder(new LineBorder(BORDER));
+        table.getModel().addTableModelListener(event -> viewport.repaint());
+        if (table.getRowSorter() != null) table.getRowSorter().addRowSorterListener(event -> viewport.repaint());
+        return scroll;
+    }
+
     static final class RoundBorder extends AbstractBorder {
         @Override public Insets getBorderInsets(Component c) { return new Insets(1, 1, 1, 1); }
         @Override public void paintBorder(Component c, Graphics g, int x, int y, int w, int h) {
