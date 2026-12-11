@@ -260,9 +260,16 @@ public final class EntryParkingService implements ParkingService, MembershipMana
             Set<String> suspended = new HashSet<>();
             getZoneCapacity().stream().filter(z -> z.capacity() == CoreRecord.Capacity.SUSPENDED).forEach(z -> suspended.add(z.zoneId()));
             // Selection and reservation share one lock: two callers cannot claim the same free bay.
-            AirportLayout.Bay bay = layout.bays().stream().filter(b -> available(b, request)
+            List<AirportLayout.Bay> candidates = layout.bays().stream().filter(b -> available(b, request)
                             && permitted(b, request, verified, planned) && !suspended.contains(b.space().zone()))
-                    .min(allocationOrder(destination, planned, now))
+                    .toList();
+            // Choose a nearby eligible area first. Far-bay and dispersion preferences apply within it.
+            Map<String, Integer> zoneDistances = new HashMap<>();
+            candidates.forEach(b -> zoneDistances.merge(b.space().zone(),
+                    b.group().distancesToHalls().get(destination.hall().id()), Math::min));
+            AirportLayout.Bay bay = candidates.stream()
+                    .min(Comparator.<AirportLayout.Bay>comparingInt(b -> zoneDistances.get(b.space().zone()))
+                            .thenComparing(allocationOrder(destination, planned, now)))
                     .orElseThrow(() -> new ParkingException(ErrorCode.NO_SPACE_AVAILABLE, "No matching enabled free space"));
             String id = bay.space().spaceId();
             Instant deadline = now.plus(layout.operations().arrivalWindow(bay, request.entranceGateId(), arrivalWindow));
