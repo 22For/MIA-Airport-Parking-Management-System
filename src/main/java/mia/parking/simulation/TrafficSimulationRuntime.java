@@ -195,14 +195,14 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
     private void play() throws InterruptedException {
         TrafficSchedule schedule = traffic.schedule();
         Instant nextSelfTest = null;
+        TrafficRun.SelfTestSweep sweep = null;
         long runNumber = 0;
         for (Work work = awaitWork(); work != null; work = awaitWork()) {
             var monitorProblem = monitorFailure.get();
             if (monitorProblem.isPresent())
                 throw new IllegalStateException("Core monitor failed: " + monitorProblem.get().getMessage(), monitorProblem.get());
             if (work.start() && work.state() == State.RUNNING) {
-                Instant start = clock.instant();
-                traffic.start(start, "RUN-" + ++runNumber + "-");
+                Instant start = traffic.start("RUN-" + ++runNumber + "-");
                 if (!selfTestInterval.isZero()) nextSelfTest = start.plus(selfTestInterval);
             }
             if (work.stop()) traffic.stopAdmissions();
@@ -219,6 +219,7 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
                 if (finished || drained) {
                     state = State.IDLE;
                     nextSelfTest = null;
+                    sweep = null;
                     continue;
                 }
             }
@@ -226,11 +227,13 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
                 runContinuation(continuation);
                 continue;
             }
-            // A tie samples current device health before processing scenario actions at that instant.
+            // Start a due sweep in time order, then give due scenario actions a turn between device checks.
             boolean selfTestFirst = nextSelfTest != null && (nextAction == null || !nextSelfTest.isAfter(nextAction));
             Instant next = selfTestFirst ? nextSelfTest : nextAction;
-            if (next == null) continue;
-            Duration delay = Duration.between(clock.instant(), next);
+            Instant now = clock.instant();
+            boolean sweepCanRun = sweep != null && (nextAction == null || nextAction.isAfter(now));
+            if (next == null && !sweepCanRun) continue;
+            Duration delay = sweepCanRun ? Duration.ZERO : Duration.between(now, next);
             synchronized (control) {
                 if (closing || state != work.state()) continue;
                 if (delay.isPositive()) {
@@ -241,9 +244,15 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
                 }
             }
             // Core calls run outside the lifecycle lock. A claimed task can finish while stop is requested.
-            if (selfTestFirst) {
-                traffic.runSelfTests();
-                nextSelfTest = clock.instant().plus(selfTestInterval);
+            if (selfTestFirst || sweepCanRun) {
+                if (sweep == null) {
+                    sweep = traffic.beginSelfTests();
+                    nextSelfTest = null;
+                }
+                if (sweep.checkNextDevice()) {
+                    sweep = null;
+                    nextSelfTest = clock.instant().plus(selfTestInterval);
+                }
             } else {
                 schedule.take().run();
             }
