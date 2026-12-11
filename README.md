@@ -7,12 +7,16 @@
 ## Run the integrated Swing GUI
 
 Run **`mia.parking.gui.ParkingDashboardApp`** in IntelliJ with JDK 25 or newer and the repository
-root as the working directory. Empty Program arguments load `airport-geographic.json`,
+root as the working directory. Empty Program arguments load `airport-10000.json`,
 `pricing-operations.json` and `traffic-scenario.json` from `files/config`.
-The default airport contains **96 bays across 3 geographical zones and 39 groups**, with the
+The default airport contains **10,000 bays across 3 geographical zones and 39 groups**, with the
 same parking-category proportions in each zone. Each group's `numberOfSpaces`
 is used unchanged. The Dashboard pages 8 bays; Parking Spaces pages 50. These are display
 limits, not capacities. See [GUI redesign, retained features and validation](docs/GUI_REDESIGN.md).
+
+Zone A contains 4,000 bays; B and C contain 3,000 each. All bays exist in Core even when only
+one page is shown. The former 96-bay `airport-geographic.json` remains an optional small demo.
+See [large-airport configuration and A/C verification](docs/LARGE_AIRPORT_VALIDATION.md).
 
 Select a Parking zone and Bay group to inspect its bays. Floor is the zone's read-only location
 (A: ground, B: level 1, C: basement 1), not a second independent selector. Group-use text comes

@@ -35,10 +35,10 @@ class DashboardApplicationTest {
         }
     }
 
-    @Test void defaultGeographicConfigurationProduces96Bays() throws Exception {
+    @Test void defaultGeographicConfigurationProducesTenThousandBays() throws Exception {
         try (var app = DashboardApplication.open(DashboardApplication.Files.parse(new String[0]),
                 clock(new TestClock()), null, dir.resolve("backups"))) {
-            assertEquals(96, app.core.dashboard().spaces().size());
+            assertEquals(10_000, app.core.dashboard().spaces().size());
             assertEquals(39, app.core.dashboard().spaces().stream().map(s -> s.groupId()).distinct().count());
             assertEquals(java.util.List.of("A", "B", "C"), app.core.getZones().stream().map(z -> z.zoneId()).toList());
         }

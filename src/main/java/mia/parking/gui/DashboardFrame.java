@@ -153,6 +153,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     private final AtomicBoolean devicesQueued = new AtomicBoolean();
     private final ParkingGridPanel spacesGrid = new ParkingGridPanel();
     private final DefaultListModel<LiveEvent> recentFeedModel = new DefaultListModel<>();
+    private JList<LiveEvent> recentFeedList;
     private final JLabel activeAlertSummary = new JLabel("No active alerts");
     private final JLabel deviceHealthSummary = new JLabel("Waiting for device reports");
     private final Map<ParkingGridPanel, String> pendingBayDetails = new HashMap<>();
@@ -813,7 +814,8 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
                 super.paintComponent(g);
                 if (getModel().getSize() == 0) { g.setColor(MUTED); g.setFont(new Font("Segoe UI", Font.PLAIN, 12)); g.drawString("No device activity yet. Start simulation to receive events.", 6, 22); }
             }
-        }; list.setCellRenderer(new EventRenderer()); list.setVisibleRowCount(3);
+        }; recentFeedList = list; list.setOpaque(true); list.setBackground(Color.WHITE);
+        list.setCellRenderer(new EventRenderer()); list.setVisibleRowCount(3);
         JScrollPane scroll = new JScrollPane(list); scroll.setBorder(null); scroll.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER); card.add(scroll);
         JPanel footer = new JPanel(new BorderLayout(12, 0)); footer.setOpaque(false);
         JPanel summary = new JPanel(new UiTheme.WrapLayout(10, 0)); summary.setOpaque(false); activeAlertSummary.setForeground(UiTheme.RED); deviceHealthSummary.setForeground(MUTED);
@@ -1249,6 +1251,8 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
                 + gateEventCount + " gate · " + sensorEventCount + " sensor received this run");
         updateIncidentMetrics();
         if (eventFeedList != null) { eventFeedList.revalidate(); eventFeedList.repaint(); }
+        // The empty-state message is custom painting, so repaint beyond the changed cell regions.
+        if (recentFeedList != null) { recentFeedList.revalidate(); recentFeedList.repaint(); }
         incidentTable.revalidate(); incidentTable.repaint();
     }
 

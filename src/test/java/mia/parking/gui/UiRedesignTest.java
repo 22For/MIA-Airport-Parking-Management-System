@@ -76,7 +76,7 @@ class UiRedesignTest {
         try (var app=DashboardApplication.open(DashboardApplication.Files.parse(new String[0]),clock(new TestClock()),null,dir.resolve("backups"))) {
             var frame=frame(app);
             try {
-                await(()->text(frame,"totalValue").equals("96"));
+                await(()->text(frame,"totalValue").equals("10000"));
                 String[] pages={"Dashboard","Active Parking","Parking Spaces","Sessions & Billing","Alerts & Incidents","Members & Plans","Gates & Sensors","Traffic","Statistics","Settings","Pricing Plans","System & Simulation","New parking session","Activity log"};
                 for(int[] size:new int[][]{{1440,940},{1100,760},{980,640}}) for(String page:pages) {
                     edt(()->{frame.setSize(size[0],size[1]); frame.addNotify();frame.navigateTo(page);frame.validate(); return null;});
@@ -268,7 +268,7 @@ class UiRedesignTest {
         });
     }
     @Test void zoneLocationIsReadOnlyAndBayGroupExplainsActualCorePolicy() throws Exception {
-        try (var app = DashboardApplication.open(DashboardApplication.Files.parse(new String[0]),
+        try (var app = DashboardApplication.open(new DashboardApplication.Files(Path.of("files/config/airport-geographic.json"), PRICE, Path.of("files/config/traffic-scenario.json")),
                 clock(new TestClock()), null, dir.resolve("backups"))) {
             var frame = frame(app);
             try {

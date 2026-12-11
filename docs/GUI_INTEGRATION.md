@@ -10,19 +10,19 @@ Windows 也可运行 `./run-demo.ps1`，需已配置 Maven 和 JDK。脚本由 M
 
 默认 Program arguments 留空，读取：
 
-- `files/config/airport-geographic.json`：96 个车位、A/B/C 三个地理区域、39 个组；各区车位类型比例相同。
+- `files/config/airport-10000.json`：10,000 个车位，A 区 4,000、B/C 区各 3,000，共 39 个组；各区车位类型比例相同。
 - `files/config/pricing-operations.json`：运营收费规则。
 - `files/config/traffic-scenario.json`：B 的车辆与故障模拟场景。
 
 GUI 的可选参数顺序为：`[airport-json] [pricing-json] [traffic-json]`。这与独立 `TrafficSimulationDemo` 的参数顺序不同。示例：
 
 ```text
-files/config/airport-geographic.json files/config/pricing-operations.json files/config/traffic-scenario.json
+files/config/airport-10000.json files/config/pricing-operations.json files/config/traffic-scenario.json
 ```
 
 程序按 JSON 的 `numberOfSpaces` 原样生成车位，不再强制每组 50 个。新版 Dashboard 每页显示最多 8 个车位，Parking Spaces 每页最多 50 个，分页不改变真实数量。自建配置时，交通场景的 Gate、Hall 和故障目标 spaceId 必须存在于对应机场中。改为小型或 1000 车位机场时，要同时提供匹配的交通场景。
 
-Parking zone 是地理区域；Floor 是区域的只读楼层（A=地面、B=1 层、C=地下 1 层）；Bay group 是附近的一组车位，选中后会显示 Core 给出的用途、允许车型及无障碍/充电属性。楼层和名称都是示例配置值。原 62 车位 `airport-operations.json` 保留为专项业务测试配置；个人 7 车位配置也不改动。
+Parking zone 是地理区域；Floor 是区域的只读楼层（A=地面、B=1 层、C=地下 1 层）；Bay group 是附近的一组车位，选中后会显示 Core 给出的用途、允许车型及无障碍/充电属性。楼层和名称都是示例配置值。原 96 车位 `airport-geographic.json`、62 车位 `airport-operations.json` 及个人 7 车位配置均保留；要运行小样例，将第一个参数换成对应文件。
 
 B 的模拟代码及 `traffic-scenario.json` 保持不变，新机场保留它引用的 IN/OUT、H1/H2、NEAR-001、ACCESS-001。原场景主要进入靠近 H1/H2 的 A 区；演示 B/C 区时，可在 New parking session 手动选择 H3/H4 或 H5/H6，再使用现有继续停车操作。不要把未配置的跨区流量当作已经完成的模拟。
 
@@ -30,7 +30,7 @@ B 的模拟代码及 `traffic-scenario.json` 保持不变，新机场保留它�
 
 ## 2. 课堂演示顺序
 
-1. **Settings → Airport Information / Pricing Plans**：查看真实车位数、区域、组、大厅、Gate 和收费配置。新的内存演示默认 96 个车位，每区 32 个；已有 MySQL 部署显示数据库原来的布局。需要展示配置变化时，在内存模式下修改副本并重新启动。
+1. **Settings → Airport Information / Pricing Plans**：查看真实车位数、区域、组、大厅、Gate 和收费配置。新的内存演示默认 10,000 个车位（4,000/3,000/3,000），分页不减少后台管理的数量；已有 MySQL 部署显示数据库原来的布局。需要展示配置变化时，在内存模式下修改副本并重新启动。大规模测试范围见 [A/C 验证说明](LARGE_AIRPORT_VALIDATION.md)。
 2. **顶部 Start simulation**：启动 B 的后台模拟。速度选择器控制同一只模拟时钟。Active Parking 显示在场会话；完整的 `ASSIGNED → PARKED → AWAITING_EXIT → CLOSED` 过程可在历史页查看。
 3. **车辆离位**：车位变为 `FREE`，车辆仍为 `AWAITING_EXIT`；释放车位与实际出场是两个不同动作。
 4. **Sessions & Billing → Visits**：默认显示车牌、车位、状态、余额和出场时间；勾选 Show all columns 查看刷卡已付（Card paid）、会员递延费用（Deferred）、套餐和全部时间。Visit details 展示实际移动和费用组成。
@@ -63,7 +63,7 @@ MIA_DB_PASSWORD=<fill_locally>
 **仅对新的、尚未部署的专用演示库**，先运行 `mia.parking.demo.RecoveryDemo`，Program arguments：
 
 ```text
-init files/config/airport-geographic.json files/config/pricing-operations.json files/config/members-demo.json
+init files/config/airport-10000.json files/config/pricing-operations.json files/config/members-demo.json
 ```
 
 之后用相同的数据库环境变量运行 GUI。已有部署直接恢复，不能用 init 覆盖。个人原有七车位演示库保持原样；若要用它启动 GUI，需要提供与它的 Gate／Hall／车位匹配的交通 JSON。
