@@ -19,7 +19,9 @@ public final class ParkingDashboardApp {
         final DashboardApplication application;
         try {
             var files = DashboardApplication.Files.parse(args);
-            var clock = new SimulationClock(Clock.systemUTC(), Instant.now(), 60);
+            // Leave headroom for 20,004 device reports during the default 10,000-bay startup.
+            // Operators can still select 1x or 60x while the simulation is idle.
+            var clock = new SimulationClock(Clock.systemUTC(), Instant.now(), 10);
             String url = System.getenv("MIA_DB_URL");
             JdbcCoreStore store = null;
             if (url != null && !url.isBlank()) {

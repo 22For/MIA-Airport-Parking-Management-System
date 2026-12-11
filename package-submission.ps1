@@ -11,7 +11,7 @@ if (Test-Path -LiteralPath $miaOutput) { throw 'OutputDirectory already exists; 
 if ($DbSql -and !(Test-Path -LiteralPath $DbSql -PathType Leaf)) { throw 'DbSql file does not exist.' }
 Push-Location $miaRoot
 try {
-    $miaArgs = @('package', '-Dstyle.color=never')
+    $miaArgs = @('clean', 'package', '-Dstyle.color=never')
     if ($SkipTests) { $miaArgs += '-DskipTests' }
     & $Maven @miaArgs
     if ($LASTEXITCODE -ne 0) { throw 'Maven package failed.' }
