@@ -268,7 +268,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         spacesScroll.setBorder(null);
         pageDeck.add(page("Parking Spaces", "Live bay occupancy, observed vehicles and space availability.", spacesScroll), "Parking Spaces");
         pageDeck.add(page("Sessions & Billing", "Registration, physical movement, parking charges and member invoices.", buildSessionHistoryTab()), "Sessions & Billing");
-        pageDeck.add(page("Members & Plans", "Manage member eligibility and transport operator monthly plans.", new MemberManagementPanel(service, guiTasks)), "Members & Plans");
+        pageDeck.add(page("Members & Plans", "Manage member eligibility and transport operator monthly plans.", new MemberManagementPanel(service, guiTasks, simulationClock)), "Members & Plans");
         storedAlerts = new StoredAlertsPanel(service, guiTasks);
         JPanel safety = new JPanel(new BorderLayout(0, 12)); safety.setOpaque(false);
         safety.add(buildMetricStrip(new String[]{"Active alerts", "Open incidents", "Devices online", "Device faults"}, securityMetricValues), BorderLayout.NORTH);

@@ -59,6 +59,7 @@ The sidebar has OVERVIEW, OPERATIONS and MANAGEMENT headings. Common pages are d
 | `UiTheme`, `LineIcon` | Shared Swing styling and vector icons |
 | `StatisticsPanel`, `AuditTrailPanel`, `SessionDetailsDialog` | Existing Core history/detail APIs made visible to operators |
 | `HistoryBillingPanel`, `MemberManagementPanel`, `StoredAlertsPanel`, `ContinueVisitPanel` | Layout, selection/action clarity, charge details and English UI text |
+| `UtcDateTimePicker` | Native Swing calendar and UTC hour/minute/second selectors for member eligibility |
 | `ParkingDashboardApp` | Install the shared theme after the native look-and-feel |
 
 `GuiWorkflowTest` capture navigation follows the new routes. `UiRedesignTest` adds all-page/size checks, released-bay reuse, observed versus allocated vehicles, historical query scope and duration formatting. Existing business assertions remain intact.
@@ -81,6 +82,14 @@ The second command renders the actual Swing components into `target/ui-redesign-
 Manual demonstration: open each navigation page; start simulation; observe assignment/arrival/leave events; stop and drain; use Active Parking for manual visits; settle a released visit in Sessions & Billing; verify the exit sensor closes it; inspect fault/self-test and stored incidents; close; reopen a persisted deployment. At smaller heights, long forms and bay lists scroll, and the sidebar remains collapsible.
 
 ## Integration boundary
+
+### Member eligibility date selection
+
+Members & Plans now uses a calendar button for each date and separate 24-hour UTC time selectors. Choose a month/year and click a day; no ISO timestamp needs to be typed. New member pre-fills the shared simulation time (whole seconds) and one year later. This is an editable form default, independent of a transport monthly plan's purchase/renewal period. Editing an existing member preserves the stored eligibility instants, including sub-second precision. A blank member number or an expiry not later than the start produces an actionable validation message before calling Core.
+
+The date-picker follow-up passed all 64 GUI tests with no failures, errors or skips, including real-MySQL GUI cases. After final calendar/icon styling, the 7 targeted member tests and executable-JAR build passed again. Native Windows checks opened the calendar, selected a day and saved a temporary in-memory member without typing dates, then inspected the form at 1200×820 and approximately 980×640. The popup remains usable at the smaller size and the form scrolls. No user database, shared DTO, Core rule or dependency was changed by this follow-up.
+
+### Earlier integration checks
 
 Validation on 2026-12-11: the combined branch passed 392 tests with 0 failures/errors/skips, including 63 real-MySQL cases. The scale update verifies exactly 10,000 bays, 1,000 concurrent Core admissions, database recovery, all-bay GUI pagination and 200 live admissions with EDT responsiveness probes. The smaller geographic layout retains manual parking/payment/exit coverage. GUI commands exercise assignment, arrival, departure, card payment, physical exit, stop/drain, faults, member operations, security decisions and recovery. The suite also checks shutdown with 1,000 bays and 2,004 devices. Automated navigation/rendering covers all 14 pages at the documented sizes with the default 10,000-bay layout; the bay visibility assertion checks that the overview's entire page of labelled bays fits its internal viewport. Representative renderings and a native Windows window were visually inspected. The 10,000-bay A/C tests do not assert 10,000 simultaneous device journeys. This is a simulated-device project, so no physical airport hardware was tested.
 

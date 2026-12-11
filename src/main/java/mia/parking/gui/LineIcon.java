@@ -20,6 +20,7 @@ final class LineIcon implements Icon {
         switch (kind) {
             case "Chevron right" -> g.drawPolyline(new int[]{7, 12, 7}, new int[]{6, 10, 14}, 3);
             case "Chevron down" -> g.drawPolyline(new int[]{6, 10, 14}, new int[]{7, 12, 7}, 3);
+            case "Calendar" -> { g.drawRoundRect(2, 4, 16, 14, 2, 2); g.drawLine(2, 8, 18, 8); g.drawLine(6, 2, 6, 5); g.drawLine(14, 2, 14, 5); for (int a : new int[]{6, 10, 14}) for (int b : new int[]{11, 15}) g.drawLine(a, b, a, b); }
             case "Dashboard" -> { for (int a : new int[]{2, 11}) for (int b : new int[]{2, 11}) g.drawRoundRect(a, b, 6, 6, 2, 2); }
             case "Active Parking" -> { g.drawRoundRect(2, 8, 16, 8, 3, 3); g.drawLine(5, 8, 7, 3); g.drawLine(7, 3, 14, 3); g.drawLine(14, 3, 16, 8); g.drawLine(5, 17, 5, 18); g.drawLine(15, 17, 15, 18); g.drawLine(5, 12, 7, 12); g.drawLine(13, 12, 15, 12); }
             case "Parking Spaces" -> { g.drawRoundRect(2, 2, 16, 16, 3, 3); g.drawLine(8, 15, 8, 6); g.drawRoundRect(8, 6, 6, 5, 2, 2); }
