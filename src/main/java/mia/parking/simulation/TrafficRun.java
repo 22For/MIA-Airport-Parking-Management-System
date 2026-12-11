@@ -120,11 +120,12 @@ final class TrafficRun implements AutoCloseable {
         }
     }
 
-    void start(Instant start, String prefix) {
-        checkClosing();
-        plan(start, prefix);
+    Instant start(String prefix) {
         startDevices();
+        Instant start = clock.instant();
+        plan(start, prefix);
         log("Traffic started at " + scenario.entranceGateId() + " / " + scenario.exitGateId());
+        return start;
     }
 
     private void startDevices() {
@@ -136,6 +137,8 @@ final class TrafficRun implements AutoCloseable {
     TrafficSchedule schedule() {
         return schedule;
     }
+
+    int waitingVehicles() { return waiting.size(); }
 
     void stopAdmissions() {
         waiting.clear();
@@ -329,13 +332,16 @@ final class TrafficRun implements AutoCloseable {
         SessionView current = session(sessionId);
         if (current.status() != expected)
             throw new ParkingException(ErrorCode.INVALID_STATE, "Parking session is now " + current.status());
-        if (expected == SessionStatus.CLOSED || expected == SessionStatus.CANCELLED)
+        if (expected == SessionStatus.CLOSED)
             throw new ParkingException(ErrorCode.INVALID_STATE, "This parking session has ended");
-        if (scenarioVisits.contains(sessionId))
+        // A pending scenario arrival will recheck the reservation after a no-show.
+        if (expected != SessionStatus.CANCELLED && scenarioVisits.contains(sessionId))
             throw new ParkingException(ErrorCode.INVALID_STATE, "This vehicle is already running in the traffic scenario");
         // The history projection carries the original country, vehicle kind and any recorded entrance passage.
         var details = core.getVisitHistory(current.entryTime(), current.entryTime().plusNanos(1)).stream()
                 .filter(visit -> visit.session().sessionId().equals(sessionId)).findFirst().orElseThrow();
+        if (expected == SessionStatus.CANCELLED && (details.entrancePassedAt() == null || details.exitGateId() != null))
+            throw new ParkingException(ErrorCode.INVALID_STATE, "A cancelled visit needs a recorded entrance and no recorded exit");
         Vehicle vehicle = details.session().vehicle();
         startDevices();
         try {
@@ -351,7 +357,7 @@ final class TrafficRun implements AutoCloseable {
                     requireOnlineBay(current.spaceId());
                     observeAssignedBay(current, vehicle, false);
                 }
-                case AWAITING_EXIT -> passExit(sessionId, vehicle);
+                case AWAITING_EXIT, CANCELLED -> passExit(sessionId, vehicle);
                 default -> throw new ParkingException(ErrorCode.INVALID_STATE, "This parking session has ended");
             }
         } catch (IllegalStateException fault) {
@@ -439,16 +445,33 @@ final class TrafficRun implements AutoCloseable {
     }
 
     void runSelfTests() {
-        int checked = 0;
-        for (var device : devices) {
+        var sweep = beginSelfTests();
+        while (!sweep.checkNextDevice()) {
+            // Standalone playback holds the simulated instant for the whole sweep.
+        }
+    }
+
+    SelfTestSweep beginSelfTests() {
+        return new SelfTestSweep();
+    }
+
+    final class SelfTestSweep {
+        private int nextDevice;
+        private int checked;
+
+        /** Checks one device so the background worker can dispatch due traffic between checks. */
+        boolean checkNextDevice() {
+            checkClosing();
+            var device = devices.get(nextDevice++);
             if (device.operationalStatus() == DeviceView.Status.ONLINE) {
-                checkClosing();
                 device.completeSelfTest();
                 verifyDevices();
                 checked++;
             }
+            if (nextDevice < devices.size()) return false;
+            log("Periodic self-test passed on " + checked + " online devices");
+            return true;
         }
-        log("Periodic self-test passed on " + checked + " online devices");
     }
 
     private boolean canPark(SessionView session) {

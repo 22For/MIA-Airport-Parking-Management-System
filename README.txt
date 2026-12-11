@@ -17,7 +17,8 @@ Keep these items together in one writable folder:
     config/  (airport, pricing, traffic, membership and binding examples)
     backups/ (created at runtime; do not import someone else's private backups)
 sources.zip contains src/main/java and src/test/java with their package paths,
-pom.xml and the packaging script. Extract it separately if rebuilding.
+pom.xml and the packaging script. If rebuilding in a separate source folder,
+also extract files.zip there so the tests can read their configuration examples.
 project-report.pdf is the separate final report, including the Youku video URL.
 Open a terminal in the folder containing project.jar and files/.
 
@@ -79,6 +80,9 @@ are stored facts: a plan may need renewal if demonstrated after its expiry.
 Dashboard: verify 10,000 spaces, A/B/C floor/group filters and compact paging.
 Start simulation: devices connect; the configured scenario exercises a small
 set of journeys and deliberate anomalies, not 10,000 concurrent vehicles.
+The initial speed is 10x. Use 1x on slower machines. 60x is available, but the
+10,000-bay startup/self-tests can advance simulated time enough to trigger
+additional arrival deadlines; use the validated 10x setting for the large demo.
 Active Parking: enter a vehicle manually or continue a recovered visit.
 Sessions & Billing: inspect parking/exit evidence, pay a remaining balance,
 request an eligible exit and inspect receipts. Paid does not mean physically
@@ -136,8 +140,8 @@ MySQL integration tests additionally use MIA_TEST_DB_URL, MIA_TEST_DB_USER and
 MIA_TEST_DB_PASSWORD pointing at a separate test database with table creation
 and deletion privileges. Do not point these at a valuable deployment.
 After package, test production classes loaded from the JAR:
-  mvn test -Ppackaged-acceptance "-Dtest=*GuiTest,Gui*Test"
-For a submission directory (PowerShell; Git available):
+  mvn test -Ppackaged-acceptance "-Dtest=mia.parking.gui.*Test"
+To repackage from a Git checkout (PowerShell; Git available):
   ./package-submission.ps1 -OutputDirectory C:/new/submission -DbSql C:/exports/db.sql
 The destination must not exist. The script builds, copies the JAR/README and
 creates sources.zip/files.zip. Supply the verified SQL export separately.

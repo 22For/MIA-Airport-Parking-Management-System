@@ -15,10 +15,10 @@ import mia.parking.service.ParkingException;
 
 /** One device observation per click. Payment remains in History & Billing. */
 final class ContinueVisitPanel extends JPanel {
-    private final JButton arrive = new JButton("模拟到位");
-    private final JButton leave = new JButton("模拟离位");
-    private final JButton exit = new JButton("模拟实际出场");
-    private final JLabel message = new JLabel("选择会话后继续；出场前请先在账单页面支付。");
+    private final JButton arrive = new JButton("Simulate arrival");
+    private final JButton leave = new JButton("Leave bay");
+    private final JButton exit = new JButton("Pass exit");
+    private final JLabel message = new JLabel("Select a visit. Settle its balance in Sessions & Billing before exit.");
     private final GuiTasks tasks;
     private final BiFunction<UUID, SessionStatus, CompletionStage<SessionView>> continuation;
     private final Runnable refresh;
@@ -30,7 +30,7 @@ final class ContinueVisitPanel extends JPanel {
         super(new BorderLayout(0, 6));
         this.tasks = tasks; this.continuation = continuation; this.refresh = refresh;
         setOpaque(false);
-        JPanel actions = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
+        JPanel actions = new JPanel(new UiTheme.WrapLayout(6, 0));
         actions.setOpaque(false); actions.add(new JLabel("Continue visit:"));
         actions.add(arrive); actions.add(leave); actions.add(exit);
         for (JButton button : new JButton[]{arrive, leave, exit}) button.setFont(new Font(Font.DIALOG, Font.PLAIN, 13));
@@ -39,7 +39,7 @@ final class ContinueVisitPanel extends JPanel {
         arrive.addActionListener(e -> continueVisit(SessionStatus.ASSIGNED));
         leave.addActionListener(e -> continueVisit(SessionStatus.PARKED));
         exit.addActionListener(e -> continueVisit(SessionStatus.AWAITING_EXIT));
-        if (continuation == null) message.setText("设备运行时未连接，无法接续车辆。");
+        if (continuation == null) message.setText("Device runtime is not connected; continuation is unavailable.");
         updateButtons();
     }
     void setSession(SessionView session) { selected = session; updateButtons(); }
@@ -54,10 +54,10 @@ final class ContinueVisitPanel extends JPanel {
         // Capture exactly the ID and displayed state at click time, before any refresh/selection change.
         SessionView clicked = selected;
         pending = true; updateButtons();
-        message.setText(clicked.plateNumber() + " · 正在执行 " + expected + " 阶段…");
+        message.setText(clicked.plateNumber() + " · Sending device observation for " + expected + "…");
         tasks.submitAsync(() -> continuation.apply(clicked.sessionId(), clicked.status()), result -> {
             pending = false; selected = null; updateButtons();
-            message.setText(result.plateNumber() + " · 已完成，当前状态：" + result.status());
+            message.setText(result.plateNumber() + " · Completed; current state: " + result.status());
             refresh.run();
         }, error -> {
             pending = false; selected = null; updateButtons();

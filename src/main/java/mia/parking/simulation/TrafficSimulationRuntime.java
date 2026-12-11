@@ -33,6 +33,7 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
 
     /** Pending actions for vehicles already admitted, including an action currently being executed. */
     public record Status(State state, int remainingVehicleTasks, @Nullable String failureMessage) {}
+    public record AdmissionQueue(String entranceGateId, int waitingVehicles) {}
 
     private record Work(State state, boolean start, boolean stop) {}
     private record Continuation(UUID sessionId, SessionStatus expected, CompletableFuture<SessionView> result) {}
@@ -43,6 +44,7 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
     private final Supplier<Optional<RuntimeException>> monitorFailure;
     private final Duration selfTestInterval;
     private final TrafficRun traffic;
+    private final String entranceGateId;
     private final Thread worker;
     private final Map<UUID, Continuation> continuations = new LinkedHashMap<>();
     private State state = State.IDLE;
@@ -50,6 +52,7 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
     private boolean stopPending;
     private volatile boolean closing;
     private int remainingVehicleTasks;
+    private int waitingVehicles;
     private RuntimeException failure;
 
     /**
@@ -67,6 +70,7 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
         this.clock = Objects.requireNonNull(clock);
         this.monitorFailure = Objects.requireNonNull(monitorFailure);
         selfTestInterval = Duration.ofSeconds(scenario.selfTestIntervalSeconds());
+        entranceGateId = scenario.entranceGateId();
         traffic = new TrafficRun(core, clock, scenario, output, () -> closing);
         worker = Thread.ofPlatform().daemon().name("mia-traffic").unstarted(this::run);
         worker.start();
@@ -97,8 +101,9 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
     /**
      * Simulate one step for an existing visit on the traffic worker. Pass the stage shown by the
      * caller so a stale or repeated click cannot advance the next stage. ASSIGNED observes arrival
-     * (including any missing entrance passage), PARKED observes departure, and AWAITING_EXIT
-     * requests Core authorization and observes the exit. Use the ordinary payment flow before exit.
+     * (including any missing entrance passage), and PARKED observes departure. AWAITING_EXIT
+     * and CANCELLED visits with an observed entrance can request Core authorization and
+     * observe the exit. Use the ordinary payment flow before exit.
      * Expected Core rejections complete the stage exceptionally with a ParkingException.
      */
     public CompletionStage<SessionView> continueSession(UUID sessionId, SessionStatus expected) {
@@ -124,6 +129,13 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
     public Status status() {
         synchronized (control) {
             return new Status(state, remainingVehicleTasks + continuations.size(), failure == null ? null : failure.getMessage());
+        }
+    }
+
+    /** Snapshot of the simulator's admission queue. The traffic worker owns the actual deque. */
+    public AdmissionQueue admissionQueue() {
+        synchronized (control) {
+            return new AdmissionQueue(entranceGateId, waitingVehicles);
         }
     }
 
@@ -168,6 +180,7 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
                 List<Continuation> unfinished;
                 synchronized (control) {
                     remainingVehicleTasks = 0;
+                    waitingVehicles = 0;
                     failure = cause;
                     state = closing ? State.CLOSED : State.FAILED;
                     unfinished = List.copyOf(continuations.values());
@@ -182,14 +195,14 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
     private void play() throws InterruptedException {
         TrafficSchedule schedule = traffic.schedule();
         Instant nextSelfTest = null;
+        TrafficRun.SelfTestSweep sweep = null;
         long runNumber = 0;
         for (Work work = awaitWork(); work != null; work = awaitWork()) {
             var monitorProblem = monitorFailure.get();
             if (monitorProblem.isPresent())
                 throw new IllegalStateException("Core monitor failed: " + monitorProblem.get().getMessage(), monitorProblem.get());
             if (work.start() && work.state() == State.RUNNING) {
-                Instant start = clock.instant();
-                traffic.start(start, "RUN-" + ++runNumber + "-");
+                Instant start = traffic.start("RUN-" + ++runNumber + "-");
                 if (!selfTestInterval.isZero()) nextSelfTest = start.plus(selfTestInterval);
             }
             if (work.stop()) traffic.stopAdmissions();
@@ -198,6 +211,7 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
             Continuation continuation;
             synchronized (control) {
                 remainingVehicleTasks = schedule.vehicleTasks();
+                waitingVehicles = traffic.waitingVehicles();
                 if (closing || state != work.state()) continue;
                 continuation = continuations.values().stream().findFirst().orElse(null);
                 boolean finished = state == State.RUNNING && nextAction == null && continuation == null;
@@ -205,6 +219,7 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
                 if (finished || drained) {
                     state = State.IDLE;
                     nextSelfTest = null;
+                    sweep = null;
                     continue;
                 }
             }
@@ -212,11 +227,13 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
                 runContinuation(continuation);
                 continue;
             }
-            // A tie samples current device health before processing scenario actions at that instant.
+            // Start a due sweep in time order, then give due scenario actions a turn between device checks.
             boolean selfTestFirst = nextSelfTest != null && (nextAction == null || !nextSelfTest.isAfter(nextAction));
             Instant next = selfTestFirst ? nextSelfTest : nextAction;
-            if (next == null) continue;
-            Duration delay = Duration.between(clock.instant(), next);
+            Instant now = clock.instant();
+            boolean sweepCanRun = sweep != null && (nextAction == null || nextAction.isAfter(now));
+            if (next == null && !sweepCanRun) continue;
+            Duration delay = sweepCanRun ? Duration.ZERO : Duration.between(now, next);
             synchronized (control) {
                 if (closing || state != work.state()) continue;
                 if (delay.isPositive()) {
@@ -227,9 +244,15 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
                 }
             }
             // Core calls run outside the lifecycle lock. A claimed task can finish while stop is requested.
-            if (selfTestFirst) {
-                traffic.runSelfTests();
-                nextSelfTest = clock.instant().plus(selfTestInterval);
+            if (selfTestFirst || sweepCanRun) {
+                if (sweep == null) {
+                    sweep = traffic.beginSelfTests();
+                    nextSelfTest = null;
+                }
+                if (sweep.checkNextDevice()) {
+                    sweep = null;
+                    nextSelfTest = clock.instant().plus(selfTestInterval);
+                }
             } else {
                 schedule.take().run();
             }

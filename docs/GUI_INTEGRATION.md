@@ -10,36 +10,40 @@ Windows 也可运行 `./run-demo.ps1`，需已配置 Maven 和 JDK。脚本由 M
 
 默认 Program arguments 留空，读取：
 
-- `files/config/airport-operations.json`：62 个车位、12 个组。
+- `files/config/airport-10000.json`：10,000 个车位，A 区 4,000、B/C 区各 3,000，共 39 个组；各区车位类型比例相同。
 - `files/config/pricing-operations.json`：运营收费规则。
 - `files/config/traffic-scenario.json`：B 的车辆与故障模拟场景。
 
 GUI 的可选参数顺序为：`[airport-json] [pricing-json] [traffic-json]`。这与独立 `TrafficSimulationDemo` 的参数顺序不同。示例：
 
 ```text
-files/config/airport-operations.json files/config/pricing-operations.json files/config/traffic-scenario.json
+files/config/airport-10000.json files/config/pricing-operations.json files/config/traffic-scenario.json
 ```
 
-程序按 JSON 的 `numberOfSpaces` 原样生成车位，不再强制每组 50 个。车位图仍以每页最多 50 格分页，分页不改变真实数量。自建配置时，交通场景的 Gate、Hall 和故障目标 spaceId 必须存在于对应机场中。改为小型或 1000 车位机场时，要同时提供匹配的交通场景。
+程序按 JSON 的 `numberOfSpaces` 原样生成车位，不再强制每组 50 个。新版 Dashboard 每页显示最多 8 个车位，Parking Spaces 每页最多 50 个，分页不改变真实数量。自建配置时，交通场景的 Gate、Hall 和故障目标 spaceId 必须存在于对应机场中。改为小型或 1000 车位机场时，要同时提供匹配的交通场景。
+
+Parking zone 是地理区域；Floor 是区域的只读楼层（A=地面、B=1 层、C=地下 1 层）；Bay group 是附近的一组车位，选中后会显示 Core 给出的用途、允许车型及无障碍/充电属性。楼层和名称都是示例配置值。原 96 车位 `airport-geographic.json`、62 车位 `airport-operations.json` 及个人 7 车位配置均保留；要运行小样例，将第一个参数换成对应文件。
+
+B 的模拟代码及 `traffic-scenario.json` 保持不变，新机场保留它引用的 IN/OUT、H1/H2、NEAR-001、ACCESS-001。原场景主要进入靠近 H1/H2 的 A 区；演示 B/C 区时，可在 New parking session 手动选择 H3/H4 或 H5/H6，再使用现有继续停车操作。不要把未配置的跨区流量当作已经完成的模拟。
 
 未设置 `MIA_DB_URL` 时运行内存演示：每次启动读取 JSON，关闭后不保留记录。价格计算始终由 Core 完成。
 
 ## 2. 课堂演示顺序
 
-1. **Settings → Airport Information / Pricing Plans**：查看真实车位数、区域、组、大厅、Gate 和收费配置。默认应为 62 个车位，不是 600 个。需要展示配置变化时，在内存模式下修改副本并重新启动。
-2. **Traffic Statistics → Start simulation**：启动 B 的后台模拟。速度选择器控制同一只模拟时钟。Active Vehicles 显示在场会话；完整的 `ASSIGNED → PARKED → AWAITING_EXIT → CLOSED` 过程可在历史页查看。
+1. **Settings → Airport Information / Pricing Plans**：查看真实车位数、区域、组、大厅、Gate 和收费配置。新的内存演示默认 10,000 个车位（4,000/3,000/3,000），分页不减少后台管理的数量；已有 MySQL 部署显示数据库原来的布局。需要展示配置变化时，在内存模式下修改副本并重新启动。大规模测试范围见 [A/C 验证说明](LARGE_AIRPORT_VALIDATION.md)。
+2. **顶部 Start simulation**：启动 B 的后台模拟。速度选择器控制同一只模拟时钟。Active Parking 显示在场会话；完整的 `ASSIGNED → PARKED → AWAITING_EXIT → CLOSED` 过程可在历史页查看。
 3. **车辆离位**：车位变为 `FREE`，车辆仍为 `AWAITING_EXIT`；释放车位与实际出场是两个不同动作。
-4. **Vehicles & Sessions → Session History & Billing**：查看历史车辆、未付余额（Balance）、刷卡已付（Card paid）、会员递延费用（Deferred）、套餐和四个时间。右侧时间列可以横向滚动；鼠标悬停可查看完整单元格。
-5. **付款和出口**：选中已离位且有余额的记录，可按 `Pay balance (simulated card)`。付清后可按 `Request exit` 申请开闸；只有 B 的真实出口传感器事件才将会话置为 `CLOSED`。付款不等于出场。B 的标准场景会自动执行付款和出场，因此正常演示可直接观察完整流程；如需手动点击，降低速度并增加自建场景的 `toExitSeconds`。
+4. **Sessions & Billing → Visits**：默认显示车牌、车位、状态、余额和出场时间；勾选 Show all columns 查看刷卡已付（Card paid）、会员递延费用（Deferred）、套餐和全部时间。Visit details 展示实际移动和费用组成。
+5. **付款和出口**：选中已离位且有余额的记录，可按 `1. Pay balance` 模拟刷卡。付清后可按 `2. Authorize exit` 申请开闸；`3. Simulate exit` 使用既有设备运行器确认过闸，只有出口传感器事件才将会话置为 `CLOSED`。付款不等于出场。B 的标准场景会自动执行付款和出场，因此正常演示可直接观察完整流程；如需手动点击，降低速度并增加自建场景的 `toExitSeconds`。
 6. **Stop and drain**：停止后续新车入场，让已入场车辆继续运行，状态为 `DRAINING`，任务完成后为 `IDLE`。发生异常而未完成出场的会话仍留在 Core，不会为清空界面而被删除。再次 Start 可以开始新一轮。
-7. **Security & Devices → Alerts & Incidents**：`Live messages` 是本次运行的即时消息；`Stored alerts & incidents` 是 Core 留存的告警与异常记录，可见 ACTIVE／RESOLVED、OPEN／CLEARED 和已确认罚款。默认交通场景含故障及修复。设备正常关闭显示 OFFLINE，不应被解释为新故障。
+7. **Alerts & Incidents**：默认查看未解决告警，All records 可查看历史记录与处理决定。Dashboard → View activity log 的 Live feed 是本次运行的即时消息；Alerts & Incidents 是 Core 留存的告警与异常记录，可见 ACTIVE／RESOLVED、OPEN／CLEARED 和已确认罚款。默认交通场景含故障及修复。设备正常关闭显示 OFFLINE，不应被解释为新故障。
 8. **关闭窗口**：后台停止新任务，等待当前 Core 操作与写库完成，释放设备和订阅，再关闭窗口。MySQL 模式可以再次启动查看恢复结果。
 
-**Add Parking** 已接入左侧导航和车辆页第三个标签。大厅和套餐来自 Core 配置，可选择车型、充电和无障碍需求，也可填写已有会员号。目的大厅／航班／航空公司至少提供一项；航班与航空公司不是普通访客的必填项。手动分配只创建停车会话，后续到位／离位／通过出口仍需要对应设备事件，不能把分配当成车辆已停车。
+**Active Parking → New parking session** 打开入场表单。大厅和套餐来自 Core 配置，可选择车型、充电和无障碍需求，也可填写已有会员号。目的大厅／航班／航空公司至少提供一项；航班与航空公司不是普通访客的必填项。手动分配只创建停车会话，后续到位／离位／通过出口仍需要对应设备事件，不能把分配当成车辆已停车。
 
 ## 3. 历史账单与会员结算
 
-- **Visits & card receipts**：上表包含活跃、关闭和取消的停车记录；下表显示所选会话的成功及失败付款尝试。按入场日期筛选，日期为 UTC；结束日期包含整天。Search 支持车牌、车位、状态等文本搜索。
+- **Visits** 包含活跃、关闭和取消的停车记录；**Selected card receipts** 显示在 Visits 中选定会话的成功及失败付款尝试。按登记日期筛选，日期为 UTC；结束日期包含整天。Search 支持车牌、车位、状态等文本搜索。Visit details 可查看实际入出口、资格快照、费用组成和延长后的出场期限。
 - **Balance** 为当前未付余额，**Card paid** 只累计成功刷卡金额，**Deferred** 为会员递延费用。界面不重新计算价格、不把失败付款当作收入。
 - **Member invoices**：显示 Core 产生的会员账单、结算状态和尝试次数。未结清账单可按 `Retry invoice settlement` 重试模拟结算；成功后更新为 PAID。
 - 会员资料和账单必须实际存在于 Core 中。默认内存启动器不预建会员；MySQL 演示可在首次初始化时导入 `members-demo.json`，或使用已有会员管理流程。这里的重试按钮并不购买月包。
@@ -59,7 +63,7 @@ MIA_DB_PASSWORD=<fill_locally>
 **仅对新的、尚未部署的专用演示库**，先运行 `mia.parking.demo.RecoveryDemo`，Program arguments：
 
 ```text
-init files/config/airport-operations.json files/config/pricing-operations.json files/config/members-demo.json
+init files/config/airport-10000.json files/config/pricing-operations.json files/config/members-demo.json
 ```
 
 之后用相同的数据库环境变量运行 GUI。已有部署直接恢复，不能用 init 覆盖。个人原有七车位演示库保持原样；若要用它启动 GUI，需要提供与它的 Gate／Hall／车位匹配的交通 JSON。
@@ -86,5 +90,7 @@ mvn test
 本轮回归类：`DashboardApplicationTest`、`GuiWorkflowTest`、`GuiMySqlRecoveryTest`、`CoreMonitorShutdownTest`，并保留 `ParkingDisplayTest`。它们覆盖 JSON 数量、后台超时检查、真实 Swing 按钮、Devices/Core 联调、模拟刷卡、实际出口事件、停止排空、故障修复、空闲时监控失败、会员账单重试、关闭等待写库与真实 MySQL 恢复。
 
 2026-12-05 本机验证：全量 **322 项通过，0 失败、0 错误、0 跳过**，其中 **57 项真实 MySQL 测试**。配置／GUI／关闭专项及已有显示回归共 24 项通过。另检查了历史账单与入场表单的实际 Swing 渲染，并验证启动脚本的 Maven 运行依赖生成成功。
+
+2026-12-10 GUI 改版验证：全量 **357 项通过，0 失败、0 错误、0 跳过**，含 **60 项真实 MySQL 测试**。全部页面在 1440×940、1100×760、980×640 渲染检查，原有流程回归继续通过；补充车位释放后复用、停错车位实际车辆显示、分区历史查询、套餐时长及实时刷新保留筛选菜单的测试。详见 [改版映射和说明](GUI_REDESIGN.md)。
 
 共享 DTO／接口签名未改变。本轮补齐的是已有 Core 能力的 GUI 接入；提交包、可执行 JAR、最终 SQL 导出、报告和视频仍按最终提交流程单独准备。

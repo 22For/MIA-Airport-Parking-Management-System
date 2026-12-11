@@ -1,5 +1,5 @@
 param(
-    [string]$AirportJson = 'files/config/airport-operations.json',
+    [string]$AirportJson = 'files/config/airport-10000.json',
     [string]$PricingJson = 'files/config/pricing-operations.json',
     [string]$TrafficJson = 'files/config/traffic-scenario.json'
 )

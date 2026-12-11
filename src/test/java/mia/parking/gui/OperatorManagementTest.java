@@ -24,12 +24,12 @@ class OperatorManagementTest {
     @Test void memberFormAndPurchaseCommandsUseCoreVersionsAndAvoidDoublePurchase() throws Exception {
         var clock = new TestClock(); var core = core(clock);
         try(var tasks = new GuiTasks()) {
-            var panel = edt(() -> new MemberManagementPanel(core,tasks)); idle(panel);
+            var panel = edt(() -> new MemberManagementPanel(core,tasks,clock)); idle(panel);
             edt(() -> {
                 ((JTextField)field(panel,"number")).setText("GUI-M");
                 ((JTextField)field(panel,"name")).setText("Operator test");
-                ((JTextField)field(panel,"from")).setText(START.minusSeconds(60).toString());
-                ((JTextField)field(panel,"until")).setText(START.plus(Duration.ofDays(730)).toString());
+                ((UtcDateTimePicker)field(panel,"from")).setInstant(START.minusSeconds(60));
+                ((UtcDateTimePicker)field(panel,"until")).setInstant(START.plus(Duration.ofDays(730)));
                 ((JComboBox<?>)field(panel,"category")).setSelectedItem(MemberCategory.PROFESSIONAL_TRANSPORT);
                 ((JButton)field(panel,"save")).doClick(); return null;
             });
