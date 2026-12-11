@@ -154,8 +154,13 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     private final ParkingGridPanel spacesGrid = new ParkingGridPanel();
     private final DefaultListModel<LiveEvent> recentFeedModel = new DefaultListModel<>();
     private JList<LiveEvent> recentFeedList;
-    private final JLabel activeAlertSummary = new JLabel("No active alerts");
-    private final JLabel deviceHealthSummary = new JLabel("Waiting for device reports");
+    private JPanel recentActivityCard;
+    private final JLabel activeAlertSummary = new JLabel("0");
+    private final JLabel openIncidentSummary = new JLabel("0");
+    private final JLabel deviceHealthSummary = new JLabel("Waiting for reports");
+    private final JLabel deviceTypeSummary = new JLabel("No simulated devices have reported yet.");
+    private final JLabel deviceStateSummary = new JLabel(" ");
+    private JButton reviewConditionsButton, viewDevicesButton, viewActivityButton;
     private final Map<ParkingGridPanel, String> pendingBayDetails = new HashMap<>();
     private final Set<ParkingGridPanel> bayDetailRunning = new HashSet<>();
     private List<AlertView> currentAlerts = List.of();
@@ -808,20 +813,92 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     }
 
     private JPanel buildRecentActivity() {
-        JPanel card = titled("Recent Activity", "Latest device observations; persisted conditions are shown separately.");
+        JPanel card = titled("Recent Activity", "Latest 3 device events · Times in UTC");
+        JPanel heading = (JPanel)((BorderLayout)card.getLayout()).getLayoutComponent(BorderLayout.NORTH);
+        JPanel headingRow = new JPanel(new BorderLayout(12, 0)); headingRow.setOpaque(false);
+        headingRow.add(heading);
+        viewActivityButton = UiTheme.button("View activity log", false);
+        viewActivityButton.addActionListener(e -> navigateTo("Activity log"));
+        headingRow.add(viewActivityButton, BorderLayout.EAST); card.add(headingRow, BorderLayout.NORTH);
         JList<LiveEvent> list = new JList<>(recentFeedModel) {
             @Override protected void paintComponent(Graphics g) {
                 super.paintComponent(g);
                 if (getModel().getSize() == 0) { g.setColor(MUTED); g.setFont(new Font("Segoe UI", Font.PLAIN, 12)); g.drawString("No device activity yet. Start simulation to receive events.", 6, 22); }
             }
+            @Override public String getToolTipText(java.awt.event.MouseEvent event) {
+                int index = locationToIndex(event.getPoint());
+                if (index < 0 || !getCellBounds(index, index).contains(event.getPoint())) return null;
+                LiveEvent value = getModel().getElementAt(index);
+                return "<html>" + escapeHtmlText(value.message()) + "<br>"
+                        + formatEventTime(value.occurredAt()) + " UTC · " + escapeHtmlText(value.source()) + "</html>";
+            }
         }; recentFeedList = list; list.setOpaque(true); list.setBackground(Color.WHITE);
-        list.setCellRenderer(new EventRenderer()); list.setVisibleRowCount(3);
-        JScrollPane scroll = new JScrollPane(list); scroll.setBorder(null); scroll.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER); card.add(scroll);
-        JPanel footer = new JPanel(new BorderLayout(12, 0)); footer.setOpaque(false);
-        JPanel summary = new JPanel(new UiTheme.WrapLayout(10, 0)); summary.setOpaque(false); activeAlertSummary.setForeground(UiTheme.RED); deviceHealthSummary.setForeground(MUTED);
-        summary.add(activeAlertSummary); summary.add(deviceHealthSummary); footer.add(summary);
-        JButton all = UiTheme.button("View activity log", false); all.addActionListener(e -> navigateTo("Activity log")); footer.add(all, BorderLayout.EAST); card.add(footer, BorderLayout.SOUTH);
-        card.setPreferredSize(new Dimension(900, 180)); card.setMinimumSize(new Dimension(0, 180)); card.setMaximumSize(new Dimension(Integer.MAX_VALUE, 180)); card.setAlignmentX(Component.LEFT_ALIGNMENT); return card;
+        list.setCellRenderer(new EventRenderer(true)); list.setFixedCellHeight(54); list.setVisibleRowCount(3);
+        list.setPreferredSize(new Dimension(0, 54)); list.setToolTipText("");
+        JPanel body = new JPanel(new BorderLayout(0, 12)); body.setOpaque(false); body.add(list, BorderLayout.NORTH);
+        JPanel summaries = new JPanel(new GridLayout(1, 3, 16, 0)); summaries.setOpaque(false);
+        summaries.setBorder(new CompoundBorder(BorderFactory.createMatteBorder(1, 0, 0, 0, UiTheme.BORDER), new EmptyBorder(12, 0, 0, 0)));
+        summaries.add(activitySummary("Active alerts", activeAlertSummary, new JLabel("Current unresolved conditions")));
+        summaries.add(activitySummary("Open incidents", openIncidentSummary, new JLabel("Awaiting review or resolution")));
+        JPanel deviceNotes = new JPanel(new BorderLayout(0, 4)); deviceNotes.setOpaque(false);
+        deviceTypeSummary.setForeground(MUTED); deviceStateSummary.setForeground(MUTED);
+        deviceTypeSummary.setFont(deviceTypeSummary.getFont().deriveFont(11f)); deviceStateSummary.setFont(deviceStateSummary.getFont().deriveFont(11f));
+        deviceNotes.add(deviceTypeSummary); deviceNotes.add(deviceStateSummary, BorderLayout.SOUTH);
+        summaries.add(activitySummary("Simulated devices online", deviceHealthSummary, deviceNotes)); body.add(summaries);
+        card.add(body);
+        JPanel footer = new JPanel(new BorderLayout(0, 8)); footer.setOpaque(false);
+        JLabel explanation = new JLabel("An alert and an incident can describe the same event.");
+        explanation.setForeground(MUTED); explanation.setFont(explanation.getFont().deriveFont(11f)); footer.add(explanation, BorderLayout.NORTH);
+        JPanel actions = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0)); actions.setOpaque(false);
+        reviewConditionsButton = UiTheme.button("Review alerts & incidents", false);
+        reviewConditionsButton.addActionListener(e -> { storedAlerts.refreshData(); navigateTo("Alerts & Incidents"); });
+        viewDevicesButton = UiTheme.button("View devices", false); viewDevicesButton.addActionListener(e -> navigateTo("Gates & Sensors"));
+        actions.add(reviewConditionsButton); actions.add(Box.createHorizontalStrut(8)); actions.add(viewDevicesButton); footer.add(actions);
+        card.add(footer, BorderLayout.SOUTH);
+        // Let the outer page scroll when necessary; never squeeze the three event rows into a tiny viewport.
+        recentActivityCard = new JPanel(new BorderLayout()) {
+            @Override public Dimension getMinimumSize() { return new Dimension(0, getPreferredSize().height); }
+            @Override public Dimension getMaximumSize() { return new Dimension(Integer.MAX_VALUE, getPreferredSize().height); }
+        };
+        recentActivityCard.setOpaque(false); recentActivityCard.add(card);
+        recentActivityCard.setAlignmentX(Component.LEFT_ALIGNMENT); return recentActivityCard;
+    }
+
+    private JPanel activitySummary(String title, JLabel value, JComponent description) {
+        JPanel panel = new JPanel(new BorderLayout(0, 5)); panel.setOpaque(false);
+        JLabel name = new JLabel(title); name.setForeground(MUTED); name.setFont(name.getFont().deriveFont(12f));
+        value.setFont(value.getFont().deriveFont(Font.BOLD, 18f)); value.setForeground(INK);
+        JPanel content = new JPanel(new BorderLayout(0, 5)); content.setOpaque(false);
+        content.add(value, BorderLayout.NORTH);
+        if (description instanceof JLabel label) { label.setForeground(MUTED); label.setFont(label.getFont().deriveFont(11f)); label.setVerticalAlignment(SwingConstants.TOP); }
+        content.add(description); panel.add(name, BorderLayout.NORTH); panel.add(content);
+        return panel;
+    }
+
+    private void updateDeviceSummary(List<DeviceView> devices, long online, long faulted) {
+        if (devices.isEmpty()) {
+            deviceHealthSummary.setText("Waiting for reports"); deviceHealthSummary.setForeground(MUTED);
+            deviceTypeSummary.setText("No simulated devices reported."); deviceStateSummary.setText(" "); return;
+        }
+        deviceHealthSummary.setText(String.format(Locale.US, "%,d / %,d", online, devices.size()));
+        deviceHealthSummary.setForeground(faulted > 0 ? UiTheme.RED : online == devices.size() ? new Color(0x146C54) : INK);
+        var types = new EnumMap<DeviceView.DeviceType, Long>(DeviceView.DeviceType.class);
+        var statuses = new EnumMap<DeviceView.Status, Long>(DeviceView.Status.class);
+        for (var device : devices) { types.merge(device.deviceType(), 1L, Long::sum); statuses.merge(device.operationalStatus(), 1L, Long::sum); }
+        List<String> counts = new ArrayList<>();
+        for (var type : DeviceView.DeviceType.values()) {
+            long count = types.getOrDefault(type, 0L); if (count == 0) continue;
+            String name = switch (type) {
+                case CAMERA -> "camera"; case SPACE_SENSOR -> "bay sensor"; case GATE -> "gate";
+                case ENTRY_TERMINAL -> "entry terminal"; case EXIT_SENSOR -> "exit sensor"; case TICKET_PRINTER -> "ticket printer";
+            };
+            counts.add(String.format(Locale.US, "%,d %s%s", count, name, count == 1 ? "" : "s"));
+        }
+        deviceTypeSummary.setText("<html>" + String.join("<br>", counts) + "</html>");
+        deviceHealthSummary.setToolTipText("Online / reported simulated devices. Each device ID is counted once; this is not the number of parking spaces.");
+        deviceStateSummary.setText("<html>" + faulted + " faulted · " + statuses.getOrDefault(DeviceView.Status.OFFLINE, 0L) + " offline"
+                + (statuses.containsKey(DeviceView.Status.UNKNOWN) ? "<br>" + statuses.get(DeviceView.Status.UNKNOWN) + " unknown" : "") + "</html>");
+        recentActivityCard.revalidate();
     }
 
     private void styleTable(JTable table, int rowHeight) { UiTheme.table(table); }
@@ -1136,7 +1213,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
                 && device.operationalStatus() == DeviceView.Status.FAULT));
         setMetric(securityMetricValues, "Devices online", online + " / " + devices.size());
         setMetric(securityMetricValues, "Device faults", Long.toString(faulted));
-        deviceHealthSummary.setText(online + "/" + devices.size() + " devices online" + (faulted == 0 ? "" : " · " + faulted + " faults"));
+        updateDeviceSummary(devices, online, faulted);
         deviceTable.revalidate(); deviceTable.repaint();
         securityDeviceTable.revalidate(); securityDeviceTable.repaint();
         updateIncidentMetrics();
@@ -1234,7 +1311,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         String channel = Objects.toString(eventChannelFilter.getSelectedItem(), "All");
         String selectedGate = gateFilter.getSelectedIndex() <= 0 ? null : Objects.toString(gateFilter.getSelectedItem(), null);
         eventFeedModel.clear(); recentFeedModel.clear();
-        recentEvents.stream().limit(6).forEach(recentFeedModel::addElement);
+        recentEvents.stream().limit(3).forEach(recentFeedModel::addElement);
         alertFeedModel.clear();
         incidentModel.setRowCount(0);
         int visible = 0;
@@ -1252,15 +1329,19 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         updateIncidentMetrics();
         if (eventFeedList != null) { eventFeedList.revalidate(); eventFeedList.repaint(); }
         // The empty-state message is custom painting, so repaint beyond the changed cell regions.
-        if (recentFeedList != null) { recentFeedList.revalidate(); recentFeedList.repaint(); }
+        if (recentFeedList != null) {
+            recentFeedList.setPreferredSize(new Dimension(0, recentFeedList.getFixedCellHeight() * Math.max(1, recentFeedModel.size())));
+            recentFeedList.revalidate(); recentFeedList.repaint();
+        }
         incidentTable.revalidate(); incidentTable.repaint();
     }
 
     private void updateIncidentMetrics() {
         long active = currentAlerts.stream().filter(AlertView::active).count(); long open = currentIncidents.stream().filter(i -> !i.cleared()).count();
         setMetric(securityMetricValues, "Active alerts", Long.toString(active)); setMetric(securityMetricValues, "Open incidents", Long.toString(open));
-        activeAlertSummary.setText(active + " active alerts · " + open + " open incidents");
-        activeAlertSummary.setForeground(active + open > 0 ? UiTheme.RED : MUTED);
+        activeAlertSummary.setText(Long.toString(active)); openIncidentSummary.setText(Long.toString(open));
+        activeAlertSummary.setForeground(active > 0 ? new Color(0x875B12) : MUTED);
+        openIncidentSummary.setForeground(open > 0 ? new Color(0x875B12) : MUTED);
     }
 
     private String formatEventTime(Instant instant) {
@@ -1402,9 +1483,12 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         private final JLabel badge = new JLabel();
         private final JLabel message = new JLabel();
         private final JLabel time = new JLabel();
+        private final boolean compact;
 
-        EventRenderer() {
+        EventRenderer() { this(false); }
+        EventRenderer(boolean compact) {
             super(new BorderLayout(9, 0));
+            this.compact = compact;
             setOpaque(true);
             badge.setOpaque(true);
             badge.setHorizontalAlignment(SwingConstants.CENTER);
@@ -1444,16 +1528,33 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
             badge.setBackground(background);
             badge.setForeground(foreground);
             int wrapWidth = Math.max(135, list.getWidth() - 96);
-            message.setText("<html><div style='width:" + wrapWidth + "px'>" + escapeHtml(value.message()) + "</div></html>");
+            if (compact) {
+                message.putClientProperty("html.disable", Boolean.TRUE);
+                message.setText(clip(value.message(), message.getFontMetrics(message.getFont()), wrapWidth));
+            }
+            else message.setText("<html><div style='width:" + wrapWidth + "px'>" + escapeHtml(value.message()) + "</div></html>");
             String source = value.source() == null || value.source().isBlank() ? "Device" : value.source();
             time.setText(DateTimeFormatter.ofPattern("HH:mm:ss").withZone(ZoneOffset.UTC).format(value.occurredAt())
                     + " · " + source);
+            if (compact) time.setText(clip(time.getText(), time.getFontMetrics(time.getFont()), wrapWidth));
             setBackground(selected ? new Color(247, 249, 253) : Color.WHITE);
             return this;
         }
 
         private static String escapeHtml(String text) {
             return Objects.toString(text, "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+        }
+
+        private static String clip(String text, FontMetrics metrics, int width) {
+            if (metrics.stringWidth(text) <= width) return text;
+            int low = 0, high = text.length();
+            while (low < high) {
+                int middle = (low + high + 1) >>> 1;
+                if (metrics.stringWidth(text.substring(0, middle) + "…") <= width) low = middle;
+                else high = middle - 1;
+            }
+            if (low > 0 && low < text.length() && Character.isHighSurrogate(text.charAt(low - 1))) low--;
+            return text.substring(0, low) + "…";
         }
     }
 

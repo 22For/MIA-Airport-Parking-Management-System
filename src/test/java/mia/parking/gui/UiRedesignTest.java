@@ -16,6 +16,7 @@ import java.util.List;
 import javax.swing.*;
 import mia.parking.domain.*;
 import mia.parking.dto.*;
+import mia.parking.device.DeviceEvent;
 import mia.parking.simulation.SimulatedSpaceSensor;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
@@ -290,6 +291,93 @@ class UiRedesignTest {
             } finally { close(frame); }
         }
     }
+    @Test void populatedRecentActivityShowsThreeWholeRowsAndKeepsTheFullFeedReachable() throws Exception {
+        try (var app = DashboardApplication.open(DashboardApplication.Files.parse(new String[0]),
+                clock(new TestClock()), null, dir.resolve("backups"))) {
+            var frame = frame(app);
+            try {
+                for (int i = 0; i < 8; i++) frame.onDeviceEvent(new DeviceEvent(UUID.randomUUID(), "sensor-NEAR-001",
+                        DeviceEventType.SPACE_LEFT, START.plusSeconds(i), null, "NEAR-001", new Vehicle("VISIT-" + i, "US"),
+                        "Vehicle left its bay; parking fees are fixed and the exit sensor is awaiting physical passage"));
+                await(() -> edt(() -> ((DefaultListModel<?>)field(frame, "eventFeedModel")).size() == 8));
+                for (int[] size : new int[][]{{1920, 1080}, {1440, 940}, {980, 640}}) {
+                    edt(() -> {
+                        frame.setSize(size[0], size[1]); frame.addNotify(); frame.navigateTo("Dashboard"); frame.validate(); return null;
+                    });
+                    edt(() -> {
+                        frame.validate();
+                        var card = (JPanel)field(frame, "recentActivityCard");
+                        card.scrollRectToVisible(new Rectangle(0, 0, card.getWidth(), card.getHeight()));
+                        var list = (JList<?>)field(frame, "recentFeedList");
+                        assertEquals(3, list.getModel().getSize());
+                        assertEquals(field(frame, "dashboardScroll"), SwingUtilities.getAncestorOfClass(JScrollPane.class, list),
+                                "The overview must not have a second tiny event scrollbar");
+                        for (int i = 0; i < 3; i++) assertTrue(new Rectangle(list.getSize()).contains(list.getCellBounds(i, i)),
+                                "Event row clipped at " + size[0]);
+                        assertTrue(list.getModel().getElementAt(0).toString().contains("VISIT-7"));
+                        assertTrue(list.getModel().getElementAt(2).toString().contains("VISIT-5"));
+                        assertTrue(card.getHeight() >= card.getPreferredSize().height);
+                        for (String name : List.of("reviewConditionsButton", "viewDevicesButton", "viewActivityButton")) {
+                            var button = (JButton)field(frame, name);
+                            Rectangle bounds = SwingUtilities.convertRectangle(button.getParent(), button.getBounds(), card);
+                            assertTrue(new Rectangle(card.getSize()).contains(bounds), name + " clipped at " + size[0]);
+                        }
+                        capture(frame, "Recent-Activity", size[0]); return null;
+                    });
+                }
+                click(frame, "viewActivityButton"); assertEquals("Activity log", edt(() -> field(frame, "activePage")));
+                assertEquals(8, edt(() -> ((DefaultListModel<?>)field(frame, "eventFeedModel")).size()));
+                click(frame, "reviewConditionsButton"); assertEquals("Alerts & Incidents", edt(() -> field(frame, "activePage")));
+                click(frame, "viewDevicesButton"); assertEquals("Gates & Sensors", edt(() -> field(frame, "activePage")));
+            } finally { close(frame); }
+        }
+    }
+
+    @Test void activitySummaryCountsReportedDeviceIdsAndSeparatesAlertsFromIncidents() throws Exception {
+        var source = new TestClock();
+        try (var app = DashboardApplication.open(new DashboardApplication.Files(AIRPORT, PRICE,
+                scenario(dir, flow(300, 5, 10, 10), "")), clock(source), null, dir.resolve("backups"))) {
+            var frame = frame(app);
+            try {
+                await(() -> text(frame, "deviceHealthSummary").equals("Waiting for reports"));
+                app.core.enter(new EntryRequest(UUID.randomUUID(), new Vehicle("NO-SHOW", "US"), null,
+                        new Hall("H1"), null, null, null, false, false));
+                source.advance(2000); app.core.checkTimeouts();
+                for (var device : List.of(
+                        new DeviceView("CAM-1", DeviceView.DeviceType.CAMERA, "ACCESS-001", DeviceView.Status.ONLINE, START, null),
+                        new DeviceView("CAM-2", DeviceView.DeviceType.CAMERA, "NEAR-001", DeviceView.Status.ONLINE, START, null),
+                        new DeviceView("SENSOR-1", DeviceView.DeviceType.SPACE_SENSOR, "ACCESS-001", DeviceView.Status.FAULT, START, "Test sensor fault"),
+                        new DeviceView("SENSOR-2", DeviceView.DeviceType.SPACE_SENSOR, "NEAR-001", DeviceView.Status.ONLINE, START, null),
+                        new DeviceView("IN-GATE", DeviceView.DeviceType.GATE, "IN", DeviceView.Status.ONLINE, START, null),
+                        new DeviceView("OUT-GATE", DeviceView.DeviceType.GATE, "OUT", DeviceView.Status.OFFLINE, START, null),
+                        new DeviceView("TERMINAL", DeviceView.DeviceType.ENTRY_TERMINAL, "IN", DeviceView.Status.ONLINE, START, null),
+                        new DeviceView("EXIT", DeviceView.DeviceType.EXIT_SENSOR, "OUT", DeviceView.Status.ONLINE, START, null),
+                        new DeviceView("PRINTER", DeviceView.DeviceType.TICKET_PRINTER, "IN", DeviceView.Status.UNKNOWN, START, null)))
+                    app.core.reportDeviceStatus(device);
+                await(() -> text(frame, "deviceHealthSummary").equals("6 / 9"));
+                assertTrue(text(frame, "deviceTypeSummary").contains("2 cameras"));
+                assertTrue(text(frame, "deviceTypeSummary").contains("2 bay sensors"));
+                assertTrue(text(frame, "deviceTypeSummary").contains("1 ticket printer"));
+                assertTrue(text(frame, "deviceStateSummary").contains("1 faulted · 1 offline"));
+                assertTrue(text(frame, "deviceStateSummary").contains("1 unknown"));
+                await(() -> text(frame, "activeAlertSummary").equals("2") && text(frame, "openIncidentSummary").equals("1"));
+                for (int[] size : new int[][]{{1440, 940}, {980, 640}}) {
+                    edt(() -> { frame.setSize(size[0], size[1]); frame.addNotify(); frame.validate(); return null; });
+                    edt(() -> {
+                        frame.validate(); var card = (JPanel)field(frame, "recentActivityCard");
+                        card.scrollRectToVisible(new Rectangle(0, 0, card.getWidth(), card.getHeight()));
+                        capture(frame, "Activity-Status", size[0]); return null;
+                    });
+                }
+                app.core.reportDeviceStatus(new DeviceView("SENSOR-1", DeviceView.DeviceType.SPACE_SENSOR, "ACCESS-001",
+                        DeviceView.Status.ONLINE, source.instant(), null));
+                await(() -> text(frame, "deviceHealthSummary").equals("7 / 9"));
+                await(() -> text(frame, "activeAlertSummary").equals("1"));
+                assertEquals("1", text(frame, "openIncidentSummary"));
+            } finally { close(frame); }
+        }
+    }
+
     private static void capture(DashboardFrame frame,String page,int width)throws Exception {
         if(!Boolean.getBoolean("mia.gui.capture"))return;
         Path output=Path.of("target","ui-redesign-captures");Files.createDirectories(output);
