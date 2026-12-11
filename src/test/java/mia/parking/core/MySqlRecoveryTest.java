@@ -398,6 +398,48 @@ class MySqlRecoveryTest {
         assertTrue(restored.getParkingSpaces("FUTURE_EXTENSION").isEmpty());
     }
 
+    @Test @Timeout(120) void tenThousandBaysAndMixedVisitStatesSurviveMySqlRecovery() throws Exception {
+        long begin = System.nanoTime();
+        var layout = AirportLayout.load(Path.of("files/config/airport-10000.json"));
+        var core = EntryParkingService.initialize(store, layout, clock,
+                PricingConfig.load(Path.of("files/config/pricing-operations.json")), Duration.ofMinutes(10), Duration.ofMinutes(15));
+        long initializedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - begin);
+        List<EntryResult> visits = new ArrayList<>();
+        for (String hall : List.of("H1", "H3", "H5")) visits.add(core.enter(new EntryRequest(UUID.randomUUID(),
+                new Vehicle("LARGE-" + hall, "US"), null, new Hall(hall), null, null, null, false, false, "H2", "IN")));
+        for (var entry : visits) register(core, entry);
+        time.set(START.plusSeconds(30));
+        for (var entry : visits.subList(0, 2)) core.onDeviceEvent(event(entry, DeviceEventType.SPACE_ARRIVED));
+        time.set(time.get().plusSeconds(3600));
+        var leaving = visits.getFirst(); core.onDeviceEvent(event(leaving, DeviceEventType.SPACE_LEFT));
+        var due = core.findSession(leaving.sessionId()).orElseThrow();
+        assertEquals(0, new BigDecimal("4.00").compareTo(due.amountDue()));
+        core.pay(new PaymentRequest(UUID.randomUUID(), leaving.sessionId(), due.amountDue(), due.currency(), PaymentMethod.CARD));
+        core.setSpaceOperation("C-MOTO-060", OperationalStatus.DISABLED);
+        begin = System.nanoTime();
+        var restored = EntryParkingService.recover(new JdbcCoreStore(MySqlRecoveryTest::connection, prefix), clock);
+        long recoveredMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - begin);
+        var before = core.dashboard(); var after = restored.dashboard();
+        assertEquals(before.generatedAt(), after.generatedAt());
+        var savedSpaces = after.spaces().stream().collect(java.util.stream.Collectors.toMap(SpaceView::spaceId, s -> s));
+        assertEquals(before.spaces().size(), savedSpaces.size());
+        for (var space : before.spaces()) assertEquals(space, savedSpaces.get(space.spaceId()));
+        // Recovery reads records by primary key, not by their original insertion order.
+        var savedVisits = after.activeSessions().stream().collect(java.util.stream.Collectors.toMap(SessionView::sessionId, s -> s));
+        assertEquals(before.activeSessions().size(), savedVisits.size());
+        for (var visit : before.activeSessions()) assertEquals(visit, savedVisits.get(visit.sessionId()));
+        assertEquals(core.getZoneCapacity(), restored.getZoneCapacity());
+        assertEquals(core.getPayments(leaving.sessionId()), restored.getPayments(leaving.sessionId()));
+        assertEquals(3, restored.dashboard().activeSessions().size());
+        assertEquals(SessionStatus.AWAITING_EXIT, restored.findSession(leaving.sessionId()).orElseThrow().status());
+        assertEquals(0, restored.findSession(leaving.sessionId()).orElseThrow().amountDue().signum());
+        try (Connection c = connection(); Statement sql = c.createStatement(); ResultSet rows = sql.executeQuery("SELECT COUNT(*) FROM " + prefix + "spaces")) {
+            assertTrue(rows.next()); assertEquals(10_000, rows.getInt(1));
+        }
+        assertEquals(10_000, restored.dashboard().spaces().size());
+        System.out.printf(Locale.ROOT, "SCALE MySQL: 10000 rows initialized=%d ms; recovered=%d ms%n", initializedMs, recoveredMs);
+    }
+
     @Test void committedParkingSurvivesAbruptChildJvmTermination() throws Exception {
         String javaExecutable = Path.of(System.getProperty("java.home"), "bin", "java.exe").toString();
         if (!Files.exists(Path.of(javaExecutable))) javaExecutable = Path.of(System.getProperty("java.home"), "bin", "java").toString();
@@ -989,17 +1031,81 @@ class MySqlRecoveryTest {
     }
 
     @Test void cancelledUnparkedVehicleCanPhysicallyExitAndRecoverWithoutParkingCharges() throws Exception {
-        var core = initializeComplete(); var entry = core.enter(completeRequest(null)); time.set(entry.arrivalDeadline().plusSeconds(1)); core.checkTimeouts();
+        var core = initializeComplete(); var request = completeRequest(null); var entry = core.enter(request);
+        var entranceGate = new SimulatedGateDevice("g-in", "IN", clock, core);
+        core.bindEntranceGate("IN", entranceGate, "camera-in"); entranceGate.start();
+        core.reportDeviceStatus(new DeviceView("camera-in", DeviceView.DeviceType.CAMERA, "IN", DeviceView.Status.ONLINE, time.get(), null));
+        Instant enteredAt = time.get().plusSeconds(10);
+        try {
+            core.requestEntrance(entry.sessionId(), "IN"); time.set(enteredAt);
+            core.onDeviceEvent(new DeviceEvent(UUID.randomUUID(), "camera-in", DeviceEventType.ENTRY_PASSED,
+                    time.get(), entry.sessionId(), null, request.vehicle(), null));
+        } finally { entranceGate.stop(); }
+        time.set(core.findSession(entry.sessionId()).orElseThrow().arrivalDeadline().plusSeconds(1)); core.checkTimeouts();
+        core = EntryParkingService.recover(store, clock);
+        assertEquals(SessionStatus.CANCELLED, core.getSessionDetails(entry.sessionId()).balance().status());
+        assertEquals(enteredAt, core.getSessionDetails(entry.sessionId()).visit().entrancePassedAt());
+        Instant extendedUntil = time.get().plusSeconds(60);
         var status = core.getIncidents().getFirst(); core.resolveIncident(new IncidentResolutionRequest(UUID.randomUUID(), status.incident().id(), status.version(),
-                CoreRecord.Action.EXTEND_EXIT, "SECURITY", "Unparked vehicle located", time.get().plusSeconds(60)));
+                CoreRecord.Action.EXTEND_EXIT, "SECURITY", "Unparked vehicle located", extendedUntil));
+        core = EntryParkingService.recover(store, clock);
+        assertEquals(extendedUntil, core.getSessionDetails(entry.sessionId()).effectiveExitDeadline());
+        assertTrue(core.getSessionDetails(entry.sessionId()).activeAlerts().stream().anyMatch(AlertView::active));
         var gate = new SimulatedGateDevice("g-out", "OUT", clock, core); var sensor = new SimulatedExitSensor("s-out", "OUT", clock, core);
+        var exit = new DeviceEvent(UUID.randomUUID(), "s-out", DeviceEventType.EXIT_DETECTED, time.get(), entry.sessionId(), null, request.vehicle(), null);
         try (var ignored = new ExitDevices(gate, sensor)) {
             core.bindExitGate("OUT", gate, sensor); gate.start(); sensor.start(); core.requestExit(entry.sessionId(), "OUT");
-            core.onDeviceEvent(new DeviceEvent(UUID.randomUUID(), "s-out", DeviceEventType.EXIT_DETECTED, time.get(), entry.sessionId(), null, null, null));
+            assertTrue(gate.isOpen()); core.onDeviceEvent(exit); core.onDeviceEvent(exit); assertFalse(gate.isOpen());
         }
-        var recovered = EntryParkingService.recover(store, clock); var closed = recovered.findSession(entry.sessionId()).orElseThrow();
+        var recovered = EntryParkingService.recover(store, clock); recovered.onDeviceEvent(exit);
+        var closed = recovered.findSession(entry.sessionId()).orElseThrow();
         assertEquals(SessionStatus.CLOSED, closed.status()); assertNull(closed.parkingStartTime()); assertEquals(0, closed.amountDue().signum());
-        assertEquals(0, recovered.statistics(CoreCompletionTest.NOW, time.get().plusNanos(1), Duration.ofMinutes(1)).exitTravelSamples());
+        var details = recovered.getSessionDetails(entry.sessionId());
+        assertEquals("IN", details.visit().entranceGateId()); assertEquals("OUT", details.visit().exitGateId());
+        assertEquals(extendedUntil, details.effectiveExitDeadline()); assertTrue(details.activeAlerts().isEmpty());
+        assertEquals(1, store.load().orElseThrow().snapshot().exits().size());
+        var stats = recovered.statistics(CoreCompletionTest.NOW, time.get().plusNanos(1), Duration.ofMinutes(1));
+        assertEquals(0, stats.exitTravelSamples()); assertEquals(0, stats.entranceTravelSamples());
+        assertEquals(1, stats.dailyHallTraffic().getFirst().entries());
+    }
+
+    @Test void bayOwnershipFrozenMembershipAndZoneHistorySurviveDatabaseRecovery() throws Exception {
+        var core = initializeComplete(); addMember(core, "VIEW", MemberCategory.SUBSCRIBER);
+        var intruder = core.enter(completeRequest("VIEW")); var owner = core.enter(completeRequest(null));
+        core.reportDeviceStatus(new DeviceView("wrong-sensor", DeviceView.DeviceType.SPACE_SENSOR, owner.spaceId(), DeviceView.Status.ONLINE, time.get(), null));
+        time.set(time.get().plusSeconds(10));
+        core.onDeviceEvent(new DeviceEvent(UUID.randomUUID(), "wrong-sensor", DeviceEventType.SPACE_ARRIVED,
+                time.get(), intruder.sessionId(), owner.spaceId(), null, null));
+        var member = core.findMember("VIEW").orElseThrow();
+        core.updateMember(new MemberUpdateRequest(UUID.randomUUID(), "VIEW", member.user(), member.category(),
+                member.validFrom(), member.validUntil(), false, member.version()));
+        var bayBefore = core.getBayDetails(owner.spaceId()); var sessionBefore = core.getSessionDetails(intruder.sessionId());
+        String zone = bayBefore.space().zone();
+        var historyBefore = core.statisticsForZone(zone, CoreCompletionTest.NOW, time.get().plusNanos(1), Duration.ofSeconds(1));
+        var recovered = EntryParkingService.recover(store, clock);
+        assertEquals(bayBefore, recovered.getBayDetails(owner.spaceId()));
+        assertEquals(sessionBefore, recovered.getSessionDetails(intruder.sessionId()));
+        assertEquals(historyBefore, recovered.statisticsForZone(zone, CoreCompletionTest.NOW, time.get().plusNanos(1), Duration.ofSeconds(1)));
+        assertEquals(owner.sessionId(), recovered.getBayDetails(owner.spaceId()).allocatedVisit().session().sessionId());
+        assertEquals(intruder.sessionId(), recovered.getBayDetails(owner.spaceId()).observedVisits().getFirst().session().sessionId());
+        assertEquals(MemberCategory.SUBSCRIBER, recovered.getSessionDetails(intruder.sessionId()).membershipAtEntry().category());
+    }
+
+    @Test void financialReadModelPreservesDeferredCreditAndDirectFinePaymentAfterRecovery() throws Exception {
+        var core = initializeComplete(); addMember(core, "EMP-VIEW", MemberCategory.AIRPORT_EMPLOYEE);
+        var entry = completeDeparted(core, "EMP-VIEW");
+        var before = core.getSessionDetails(entry.sessionId());
+        assertEquals(0, before.charge().directPayments().signum()); assertTrue(before.charge().deferredAmount().signum() > 0);
+        time.set(time.get().plusSeconds(901)); core.checkTimeouts();
+        var late = core.getIncidents().stream().filter(i -> i.incident().type() == CoreRecord.IncidentType.LATE_EXIT).findFirst().orElseThrow();
+        core.resolveIncident(new IncidentResolutionRequest(UUID.randomUUID(), late.incident().id(), late.version(), CoreRecord.Action.CONFIRM_FINE,
+                "SECURITY", "Confirmed late exit", null));
+        core.pay(payment(core, entry));
+        var detail = core.getSessionDetails(entry.sessionId()); OperationsReadModelTest.reconciles(detail.charge());
+        assertEquals(0, BigDecimal.TEN.compareTo(detail.charge().directPayments()));
+        assertEquals(before.charge().settlementCredit(), detail.charge().settlementCredit());
+        var recovered = EntryParkingService.recover(store, clock);
+        assertEquals(detail, recovered.getSessionDetails(entry.sessionId()));
     }
     @Test void lateFineAfterInitialPaymentRetainsBothReceiptsAndOriginalExitAudit() throws Exception {
         var core = initializeComplete(); var entry = completeDeparted(core, null); var first = payment(core, entry); core.pay(first);

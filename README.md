@@ -32,6 +32,14 @@ on a graphical Windows desktop; no Swing or database test was skipped in that ru
 
 ## Core operations completion
 
+The 2026-12-09 GUI audit adds Core queries for observed versus allocated bay occupants, visit
+details with entry-time membership and charge reconciliation, effective exit deadlines, and
+Zone-scoped historical statistics. See [Core data contracts and B/C handoff](docs/GUI_CORE_DATA.md).
+These are data APIs for the GUI to consume; the related GUI rendering and cancelled-visit runtime
+continuation remain integration work tracked in [issue #9](https://github.com/22For/MIA-Airport-Parking-Management-System/issues/9).
+Validation on 2026-12-09: **352 tests passed, 0 failures/errors/skips**, including **60 real-MySQL
+cases**. The new queries are rebuilt from the existing persisted data; no database migration is required.
+
 Run **`mia.parking.demo.CoreOperationsDemo`** with empty Program arguments for the new numbered
 Core acceptance demonstration. Its separate 62-bay airport includes vehicle/employee/long-stay
 categories, flights, explicit entrance observations, verified incident fines, member automatic

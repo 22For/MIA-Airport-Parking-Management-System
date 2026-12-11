@@ -259,9 +259,16 @@ public final class EntryParkingService implements ParkingService, MembershipMana
             Set<String> suspended = new HashSet<>();
             getZoneCapacity().stream().filter(z -> z.capacity() == CoreRecord.Capacity.SUSPENDED).forEach(z -> suspended.add(z.zoneId()));
             // Selection and reservation share one lock: two callers cannot claim the same free bay.
-            AirportLayout.Bay bay = layout.bays().stream().filter(b -> available(b, request)
+            List<AirportLayout.Bay> candidates = layout.bays().stream().filter(b -> available(b, request)
                             && permitted(b, request, verified, planned) && !suspended.contains(b.space().zone()))
-                    .min(allocationOrder(destination, planned, now))
+                    .toList();
+            // Choose a nearby eligible area first. Far-bay and dispersion preferences apply within it.
+            Map<String, Integer> zoneDistances = new HashMap<>();
+            candidates.forEach(b -> zoneDistances.merge(b.space().zone(),
+                    b.group().distancesToHalls().get(destination.hall().id()), Math::min));
+            AirportLayout.Bay bay = candidates.stream()
+                    .min(Comparator.<AirportLayout.Bay>comparingInt(b -> zoneDistances.get(b.space().zone()))
+                            .thenComparing(allocationOrder(destination, planned, now)))
                     .orElseThrow(() -> new ParkingException(ErrorCode.NO_SPACE_AVAILABLE, "No matching enabled free space"));
             String id = bay.space().spaceId();
             Instant deadline = now.plus(layout.operations().arrivalWindow(bay, request.entranceGateId(), arrivalWindow));
@@ -588,11 +595,14 @@ public final class EntryParkingService implements ParkingService, MembershipMana
 
     private BigDecimal remainingDue(ParkingSession visit, Instant asOf) {
         BigDecimal charge = pricing == null ? BigDecimal.ZERO : pricing.calculateCharge(visit, asOf, sessionEligibility.get(visit.sessionId()));
-        BigDecimal paid = payments.values().stream().map(ParkingSnapshot.AcceptedPayment::payment)
-                .filter(p -> p.sessionId().equals(visit.sessionId()) && p.status() == PaymentStatus.PAID)
-                .map(Payment::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
         return charge.add(journal.fines(visit.sessionId(), Long.MAX_VALUE, asOf))
-                .subtract(journal.credit(visit.sessionId(), Long.MAX_VALUE, asOf)).subtract(paid);
+                .subtract(journal.credit(visit.sessionId(), Long.MAX_VALUE, asOf)).subtract(directPayments(visit.sessionId()));
+    }
+
+    private BigDecimal directPayments(UUID sessionId) {
+        return payments.values().stream().map(ParkingSnapshot.AcceptedPayment::payment)
+                .filter(p -> p.sessionId().equals(sessionId) && p.status() == PaymentStatus.PAID)
+                .map(Payment::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
     }
 
     private void requireDevice(String deviceId, DeviceView.DeviceType type, String location, boolean online) {
@@ -895,20 +905,70 @@ public final class EntryParkingService implements ParkingService, MembershipMana
     @Override public synchronized List<CoreOperationsView.VisitDetails> getVisitHistory(Instant from, Instant to) {
         ensureUsable(); Objects.requireNonNull(from); Objects.requireNonNull(to);
         if (!to.isAfter(from)) throw new IllegalArgumentException("Invalid history range");
+        Instant now = clock.instant();
         return sessions.values().stream().filter(s -> !s.entryTime().isBefore(from) && s.entryTime().isBefore(to))
-                .sorted(Comparator.comparing(ParkingSession::entryTime).thenComparing(ParkingSession::sessionId)).map(s -> {
-                    var entry = accepted.values().stream().filter(a -> a.result().sessionId().equals(s.sessionId())).findFirst().orElseThrow();
-                    var crossing = journal.of(CoreRecord.Traffic.class).stream().filter(t -> t.passed() && s.sessionId().equals(t.sessionId())).findFirst().orElse(null);
-                    BigDecimal deferred = journal.of(CoreRecord.Accrual.class).stream().filter(a -> a.sessionId().equals(s.sessionId()) && a.category() != MemberCategory.SUBSCRIBER
-                            && journal.of(CoreRecord.Invoice.class).stream().noneMatch(i -> i.accrualIds().contains(a.id()) && journal.paid(i.id())))
-                            .map(CoreRecord.Accrual::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
-                    return new CoreOperationsView.VisitDetails(s, entry.request(), crossing == null ? null : crossing.gateId(), crossing == null ? null : crossing.occurredAt(),
-                            exits.containsKey(s.sessionId()) ? exits.get(s.sessionId()).gateId() : null, journal.fines(s.sessionId(), Long.MAX_VALUE, clock.instant()), deferred);
-                }).toList();
+                .sorted(Comparator.comparing(ParkingSession::entryTime).thenComparing(ParkingSession::sessionId))
+                .map(s -> visitDetails(s, now)).toList();
+    }
+    private CoreOperationsView.VisitDetails visitDetails(ParkingSession s, Instant asOf) {
+        var entry = accepted.values().stream().filter(a -> a.result().sessionId().equals(s.sessionId())).findFirst().orElseThrow();
+        var crossing = journal.of(CoreRecord.Traffic.class).stream().filter(t -> t.passed() && s.sessionId().equals(t.sessionId())).findFirst().orElse(null);
+        BigDecimal deferred = journal.of(CoreRecord.Accrual.class).stream().filter(a -> a.sessionId().equals(s.sessionId()) && a.category() != MemberCategory.SUBSCRIBER
+                && journal.of(CoreRecord.Invoice.class).stream().noneMatch(i -> i.accrualIds().contains(a.id()) && journal.paid(i.id())))
+                .map(CoreRecord.Accrual::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
+        return new CoreOperationsView.VisitDetails(s, entry.request(), crossing == null ? null : crossing.gateId(), crossing == null ? null : crossing.occurredAt(),
+                exits.containsKey(s.sessionId()) ? exits.get(s.sessionId()).gateId() : null, journal.fines(s.sessionId(), Long.MAX_VALUE, asOf), deferred);
+    }
+    @Override public synchronized OperationsDetailsView.SessionDetails getSessionDetails(UUID sessionId) {
+        ensureUsable();
+        var session = requireSession(sessionId); Instant now = clock.instant();
+        var visit = visitDetails(session, now); var balance = view(session, now);
+        OperationsDetailsView.ChargeDetails charge = null;
+        if (pricing != null) {
+            var parts = pricing.explain(session, now, sessionEligibility.get(sessionId));
+            charge = new OperationsDetailsView.ChargeDetails(currency, parts.parkingFee(), parts.discount(), parts.monthlyCoverage(),
+                    parts.overtimePenalty(), parts.total(), visit.confirmedFines(), directPayments(sessionId),
+                    journal.credit(sessionId, Long.MAX_VALUE, now), visit.deferredAmount(), balance.amountDue(), parts.notices());
+        }
+        Instant exitLimit = switch (session.status()) {
+            case CANCELLED, AWAITING_EXIT, CLOSED -> journal.exitLimit(session);
+            default -> null;
+        };
+        return new OperationsDetailsView.SessionDetails(now, balance, visit, sessionEligibility.get(sessionId), charge, exitLimit,
+                getAlerts().stream().filter(a -> a.active() && sessionId.equals(a.sessionId())).toList(),
+                journal.incidents().stream().filter(i -> !i.cleared() && sessionId.equals(i.incident().sessionId())).toList());
+    }
+    @Override public synchronized OperationsDetailsView.BayDetails getBayDetails(String spaceId) {
+        ensureUsable();
+        var bay = layout.bays().stream().filter(b -> b.space().spaceId().equals(spaceId)).findFirst()
+                .orElseThrow(() -> new ParkingException(ErrorCode.NOT_FOUND, "Unknown space: " + spaceId));
+        Instant now = clock.instant(); var state = states.get(spaceId); var space = bay.space();
+        var open = journal.incidents().stream().filter(i -> !i.cleared() && spaceId.equals(i.incident().spaceId())).toList();
+        Set<UUID> observedIds = new LinkedHashSet<>();
+        if (state.occupancy() == OccupancyStatus.OCCUPIED) observedIds.add(state.sessionId());
+        open.stream().filter(i -> CoreJournal.physical(i.incident().type())).map(i -> i.incident().sessionId())
+                .filter(Objects::nonNull).forEach(observedIds::add);
+        Set<UUID> relatedIds = new HashSet<>(observedIds);
+        if (state.sessionId() != null) relatedIds.add(state.sessionId());
+        var policy = layout.operations().rule(bay.group().groupId());
+        var view = new SpaceView(spaceId, space.hall(), space.zone(), space.floor(), space.chargingAvailable(), space.accessible(),
+                journal.intrusion(spaceId) ? OccupancyStatus.OCCUPIED : state.occupancy(), state.operation(), state.version(), bay.group().groupId());
+        return new OperationsDetailsView.BayDetails(now, view, new CoreOperationsView.SpacePolicy(spaceId, policy.use(), policy.vehicles()),
+                state.sessionId() == null ? null : visitDetails(requireSession(state.sessionId()), now),
+                observedIds.stream().map(id -> visitDetails(requireSession(id), now)).toList(),
+                getAlerts().stream().filter(a -> a.active() && spaceId.equals(a.spaceId())
+                        && (a.sessionId() == null || relatedIds.contains(a.sessionId()))).toList(),
+                open.stream().filter(i -> i.incident().sessionId() == null || relatedIds.contains(i.incident().sessionId())).toList());
     }
     @Override public synchronized List<CoreOperationsView.IncidentStatus> getIncidents() { ensureUsable(); return journal.incidents(); }
     @Override public synchronized CoreOperationsView.Statistics statistics(Instant from, Instant to, Duration step) {
         ensureUsable(); return CoreStatistics.calculate(from, to, step, clock.instant(), layout, sessions.values(), journal, alerts.values());
+    }
+    @Override public synchronized CoreOperationsView.Statistics statisticsForZone(String zoneId, Instant from, Instant to, Duration step) {
+        ensureUsable();
+        if (zoneId == null || layout.zones().stream().noneMatch(z -> z.zoneId().equals(zoneId)))
+            throw new ParkingException(ErrorCode.NOT_FOUND, "Unknown zone: " + zoneId);
+        return CoreStatistics.calculate(from, to, step, clock.instant(), layout, sessions.values(), journal, alerts.values(), zoneId);
     }
 
     /** Observed wrong-bay occupancy is kept separately from the legitimate reservation owner. */
