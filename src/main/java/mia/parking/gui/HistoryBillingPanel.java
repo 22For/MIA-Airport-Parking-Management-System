@@ -101,9 +101,12 @@ final class HistoryBillingPanel extends JPanel {
         JTabbedPane tabs = new JTabbedPane();
         JPanel visitsPage = new JPanel(new BorderLayout(0, 6));
         visitsPage.add(UiTheme.tableScroll(visitsTable, "No visits in this period", "Start a parking session or choose a different date range."));
-        JPanel actions = new JPanel(new UiTheme.WrapLayout(8, 4));
-        actions.add(new JLabel("Observed plate")); actions.add(plate);
-        actions.add(new JLabel("Country")); actions.add(country); actions.add(read);
+        JPanel reader = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
+        reader.add(new JLabel("Exit gate")); reader.add(exitGate);
+        exitGate.setPrototypeDisplayValue("EXIT-0000");
+        if (runtime != null) exitGate.addItem(runtime.exitGateId());
+        reader.add(new JLabel("Observed plate")); reader.add(plate);
+        reader.add(new JLabel("Country")); reader.add(country); reader.add(read);
         read.addActionListener(e -> {
             String gate = (String) exitGate.getSelectedItem(), number = plate.getText().strip(), region = country.getText().strip();
             if (gate == null || commandPending) return;
@@ -123,7 +126,8 @@ final class HistoryBillingPanel extends JPanel {
                 finish("Plate read at " + gate + ": " + bill.plateNumber() + " · Balance " + money(bill.currency(), bill.amountDue()));
             }, ex -> finish("Exit plate rejected: " + ex.getMessage()));
         });
-        actions.add(payButton); actions.add(new JLabel("Exit gate")); actions.add(exitGate); actions.add(exitButton);
+        JPanel actions = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
+        actions.add(payButton); actions.add(exitButton);
         actions.add(passExitButton);
         payButton.setToolTipText("Simulate a card payment for the selected visit's outstanding balance.");
         passExitButton.setToolTipText(continuation == null ? "Device runtime is not connected."
@@ -134,7 +138,8 @@ final class HistoryBillingPanel extends JPanel {
             if (selected == null) message.setText("Select a visit to view its recorded movement and fee breakdown.");
             else SessionDetailsDialog.open(this, service, tasks, selected.view().sessionId());
         }); actions.add(detail);
-        JPanel controls = new JPanel(new BorderLayout()); controls.add(actions, BorderLayout.NORTH);
+        JPanel controls = new JPanel(new BorderLayout());
+        controls.add(reader, BorderLayout.NORTH); controls.add(actions, BorderLayout.CENTER);
         JLabel exitNote = new JLabel("<html>Read the plate at the exit, pay any balance, then authorize departure. Authorization alone does not confirm exit.<br>Simulate exit uses the configured simulation exit gate; security restrictions still apply.</html>");
         exitNote.setForeground(UiTheme.MUTED);
         exitNote.setBorder(new EmptyBorder(0, 6, 2, 0)); controls.add(exitNote, BorderLayout.SOUTH);
@@ -228,8 +233,12 @@ final class HistoryBillingPanel extends JPanel {
                         money(invoice.currency(), invoice.amount()), bill.paid() ? "PAID" : "UNPAID", bill.attempts()});
             }
             String gate = (String) exitGate.getSelectedItem();
-            exitGate.removeAllItems(); data.exitGates().forEach(exitGate::addItem);
-            if (gate != null && data.exitGates().contains(gate)) exitGate.setSelectedItem(gate);
+            var shownGates = java.util.stream.IntStream.range(0, exitGate.getItemCount())
+                    .mapToObj(exitGate::getItemAt).toList();
+            if (!shownGates.equals(data.exitGates())) {
+                exitGate.setModel(new DefaultComboBoxModel<>(data.exitGates().toArray(String[]::new)));
+                if (gate != null && data.exitGates().contains(gate)) exitGate.setSelectedItem(gate);
+            }
             for (int i = 0; i < visits.size(); i++) if (visits.get(i).view().sessionId().equals(selection)) {
                 int row = visitsTable.convertRowIndexToView(i);
                 if (row >= 0) visitsTable.setRowSelectionInterval(row, row);

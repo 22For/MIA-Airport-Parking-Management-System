@@ -259,7 +259,8 @@ final class TrafficRun implements AutoCloseable {
             checkClosing();
             entry = core.enter(request);
         } catch (ParkingException refusal) {
-            if (refusal.code() != ErrorCode.NO_SPACE_AVAILABLE) throw refusal;
+            if (refusal.code() != ErrorCode.NO_SPACE_AVAILABLE && refusal.code() != ErrorCode.DUPLICATE_CONFLICT)
+                throw refusal;
             log(vehicle.plateNumber() + " refused: " + refusal.code());
             return;
         }
@@ -323,18 +324,17 @@ final class TrafficRun implements AutoCloseable {
     }
 
     private void exit(Visit visit) {
-        var session = readExit(visit.vehicle(), visit.entry().sessionId());
-        if (session.amountDue().signum() > 0) {
-            checkClosing();
-            var payment = core.payAtExit(new PaymentRequest(UUID.randomUUID(), session.sessionId(), session.amountDue(),
-                    session.currency(), PaymentMethod.CARD), scenario.exitGateId());
-            if (payment.status() != PaymentStatus.PAID) throw new IllegalStateException("Simulated payment failed");
-        }
         try {
+            var session = readExit(visit.vehicle(), visit.entry().sessionId());
+            if (session.amountDue().signum() > 0) {
+                checkClosing();
+                var payment = core.payAtExit(new PaymentRequest(UUID.randomUUID(), session.sessionId(), session.amountDue(),
+                        session.currency(), PaymentMethod.CARD), scenario.exitGateId());
+                if (payment.status() != PaymentStatus.PAID)
+                    throw new ParkingException(ErrorCode.PAYMENT_REQUIRED, "Simulated payment declined");
+            }
             passExit(session.sessionId(), visit.vehicle());
         } catch (ParkingException refusal) {
-            if (refusal.code() != ErrorCode.DEADLINE_EXCEEDED && refusal.code() != ErrorCode.INVALID_STATE)
-                throw refusal;
             log(visit.vehicle().plateNumber() + " exit blocked: " + refusal.getMessage());
         }
     }

@@ -90,9 +90,12 @@ self-test sweep.
 The demo traffic includes a vehicle measured at 6200 x 2280 x 2800 mm.
 See the entrance detection message in Activity log for its measurements.
 The camera classifies it as commercial and Core selects a suitable bay.
-Active Parking: enter a vehicle manually or continue a recovered visit.
-Sessions & Billing: select the exit and use Read exit plate with the observed
-registration and country. Pay the identified balance, authorize departure and
+Active Parking: enter a vehicle manually or continue a recovered visit. Pick
+Show assigned bay to open the exact bay in Parking Spaces. The bay map is
+paged; its footer shows how many occupied spaces are visible on the current page.
+The same plate and country cannot start a second unfinished visit.
+Sessions & Billing: select the exit in the bottom reader row. Use Read exit plate
+with the observed registration and country. Pay the identified balance, authorize departure and
 inspect the receipts. The scenario reads
 the vehicle at the exit before card payment. A wrong or ambiguous plate cannot
 authorize a gate. A new reading is required after a restart. Paid does not mean physically
@@ -131,7 +134,9 @@ uses a hall identifier and flight direction, with parking floors on zones.
 Live Traffic / Statistics / Activity log: inspect real observations, historical
 counts and per-zone results. Events in the live feed are for the current run;
 persisted incidents and historical bills have their own pages.
-Stop & drain: stop admitting new scenario vehicles; existing journeys continue.
+Stop & drain: stop admitting new scenario vehicles while admitted journeys
+finish. Wait for IDLE before starting again. For FAILED, System &
+Simulation shows the last runtime error.
 Close and restart with the SAME database: occupancy, sessions and payments
 recover. Devices reconnect and report new status; ONLINE is not restored from
 an old run. Automatic snapshots are written to files/backups in persistent mode.

@@ -208,7 +208,10 @@ public final class ParkingGridPanel extends JPanel {
             slots.revalidate();
         }
         for (SpaceView space : visible) describeTile(tiles.get(space.spaceId()), space);
-        contextLabel.setText(all.isEmpty() ? "0 bays" : (selectedAreaIndex * pageSize + 1) + "–" + (selectedAreaIndex * pageSize + visible.size()) + " of " + all.size() + " bays");
+        long occupiedHere = visible.stream().filter(s -> s.occupancy() == OccupancyStatus.OCCUPIED).count();
+        contextLabel.setText(all.isEmpty() ? "0 bays" : (selectedAreaIndex * pageSize + 1) + "–"
+                + (selectedAreaIndex * pageSize + visible.size()) + " of " + all.size()
+                + " bays · " + occupiedHere + " occupied on this page");
         previous.setEnabled(selectedAreaIndex > 0); next.setEnabled((selectedAreaIndex + 1) * pageSize < all.size());
         long occupied = all.stream().filter(s -> s.occupancy() == OccupancyStatus.OCCUPIED).count(), reserved = all.stream().filter(s -> s.occupancy() == OccupancyStatus.RESERVED).count();
         groupRate.setText((selectedGroup == null ? "Selected area" : "Group " + selectedGroup) + "   " + occupied + " occupied  ·  " + reserved + " pending  ·  " + (all.isEmpty() ? "0" : String.format(Locale.ROOT, "%.0f", occupied * 100.0 / all.size())) + "%");

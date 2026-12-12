@@ -43,23 +43,35 @@ class GuiWorkflowTest {
                     return null;
                 });
                 click(frame,"entrySaveButton"); await(() -> !app.core.dashboard().activeSessions().isEmpty());
-                var id = onlyVisit(app).sessionId();
+                var visit = onlyVisit(app);
+                var id = visit.sessionId();
+                await(() -> enabled(frame, "entrySaveButton"));
+                assertEquals("", edt(() -> ((JTextField) field(frame, "vehicleField")).getText()));
+                edt(() -> { ((JTextField) field(frame, "vehicleField")).setText("continue-gui"); return null; });
+                click(frame, "entrySaveButton");
+                await(() -> text(frame, "operationStatus").contains("already has an unfinished parking visit"));
+                assertEquals(1, app.core.dashboard().activeSessions().size());
                 await(() -> edt(() -> {
                     JTable table = (JTable)field(frame,"activeVehicleTable");
                     if(table.getRowCount()==0) return false;
                     table.setRowSelectionInterval(0,0); return true;
                 }));
                 var panel = (ContinueVisitPanel)field(frame,"continueVisitPanel");
+                click(frame, "openAssignedBay");
+                awaitBayLabel(frame, visit.spaceId(), "Pending");
                 click(panel,"arrive");
                 await(() -> app.core.findSession(id).orElseThrow().status()==SessionStatus.PARKED);
+                awaitBayLabel(frame, visit.spaceId(), "Occupied");
                 await(() -> enabled(panel,"leave"));
                 source.advance(60); click(panel,"leave");
                 await(() -> app.core.findSession(id).orElseThrow().status()==SessionStatus.AWAITING_EXIT);
+                awaitBayLabel(frame, visit.spaceId(), "Free");
                 await(() -> enabled(panel,"exit")); click(panel,"exit");
                 await(() -> text(panel,"message").contains("PAYMENT_REQUIRED"));
                 assertTrue(app.core.getPayments(id).isEmpty());
                 assertTrue(app.core.exitObservation(id).isEmpty());
                 var history = history(frame); selectVisit(history,"CONTINUE-GUI");
+                assertEquals("OUT", edt(() -> ((JComboBox<?>) field(history, "exitGate")).getSelectedItem()));
                 assertFalse(enabled(history,"payButton"));
                 scanPlate(history, "CONTINUE-GUI");
                 await(() -> enabled(history,"payButton")); click(history,"payButton");
@@ -79,6 +91,15 @@ class GuiWorkflowTest {
                 await(() -> !enabled(panel,"exit"));
             } finally { close(frame); }
         }
+    }
+
+    private static void awaitBayLabel(DashboardFrame frame, String bay, String state) throws Exception {
+        await(() -> edt(() -> {
+            var grid = field(frame, "spacesGrid");
+            var tiles = (Map<?, ?>) field(grid, "tiles");
+            var tile = (JButton) tiles.get(bay);
+            return tile != null && tile.getText().contains("<br>" + state);
+        }));
     }
 
     @Test void buttonsDriveStartParkingCardPaymentPhysicalExitAndStopDraining() throws Exception {

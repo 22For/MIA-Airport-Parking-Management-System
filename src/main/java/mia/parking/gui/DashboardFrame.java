@@ -70,6 +70,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     private StoredAlertsPanel storedAlerts;
     private final JLabel operationStatus = new JLabel("Ready");
     private final JButton entrySaveButton = new JButton("Assign parking");
+    private final JButton openAssignedBay = UiTheme.button("Show assigned bay", false);
     private final JComboBox<String> tariffChoice = new JComboBox<>();
     private final JComboBox<VehicleKind> vehicleKindChoice = new JComboBox<>(VehicleKind.values());
     private final JTextField membershipField = new JTextField(16);
@@ -630,7 +631,18 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
             if (selected != null) SessionDetailsDialog.open(this, service, guiTasks, selected.sessionId());
             else operationStatus.setText("Select a current visit to view movement and charges.");
         });
-        continuation.add(fullDetails, BorderLayout.EAST); details.add(continuation, BorderLayout.SOUTH);
+        openAssignedBay.setEnabled(false);
+        openAssignedBay.addActionListener(e -> {
+            var selected = selectedActiveSession();
+            if (selected == null) return;
+            navigateTo("Parking Spaces");
+            spacesGrid.selectSpace(selected.spaceId());
+        });
+        JPanel shortcuts = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 0));
+        shortcuts.setOpaque(false);
+        shortcuts.add(openAssignedBay);
+        shortcuts.add(fullDetails);
+        continuation.add(shortcuts, BorderLayout.EAST); details.add(continuation, BorderLayout.SOUTH);
 
         panel.add(toolbar, BorderLayout.NORTH);
         panel.add(tableScroll, BorderLayout.CENTER);
@@ -753,6 +765,13 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         });
         trafficRuntimeFailureLabel.setText(status.failureMessage() == null || status.failureMessage().isBlank()
                 ? " " : "Runtime failure: " + status.failureMessage());
+        trafficRuntimeStateLabel.setToolTipText(switch (status.state()) {
+            case IDLE -> "Ready. Start a run or continue a manual visit.";
+            case RUNNING -> "Processing vehicle and device events.";
+            case DRAINING -> "Finishing trips already admitted. Start becomes available when the state returns to IDLE.";
+            case FAILED -> status.failureMessage();
+            case CLOSED -> "The device runtime is closed.";
+        });
         boolean idle = status.state() == TrafficSimulationRuntime.State.IDLE;
         trafficStartButton.setEnabled(idle);
         trafficStopButton.setEnabled(status.state() == TrafficSimulationRuntime.State.RUNNING);
@@ -1250,6 +1269,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     private void updateSelectedSessionDetails() {
         SessionView session = selectedActiveSession();
         if (continueVisitPanel != null) continueVisitPanel.setSession(session);
+        openAssignedBay.setEnabled(session != null);
         int selected = activeVehicleTable.getSelectedRow();
         if (selected < 0) {
             selectedSessionLabel.setText("Select a vehicle to view session details.");
@@ -1544,6 +1564,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
             entrySaveButton.setEnabled(false);
             guiTasks.submit(() -> service.enter(request), result -> {
                 entrySaveButton.setEnabled(true);
+                if (vehicleField.getText().trim().equals(plate)) vehicleField.setText("");
                 operationStatus.setText("Parking assigned: " + result.spaceId() + " · " + result.directions());
                 refresh();
             }, ex -> {

@@ -147,6 +147,10 @@ class TrafficSimulationRuntimeTest {
             runtime.stop();
             runtime.start();
             assertEquals(State.DRAINING, runtime.status().state());
+            UUID parkedVisit = core.dashboard().activeSessions().getFirst().sessionId();
+            var draining = assertThrows(IllegalStateException.class,
+                    () -> runtime.continueSession(parkedVisit, SessionStatus.ASSIGNED));
+            assertTrue(draining.getMessage().contains("Wait for IDLE"));
             advanceUntil(clock, () -> runtime.status().state() == State.IDLE);
 
             var visits = history(core, clock);

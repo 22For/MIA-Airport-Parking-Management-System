@@ -117,8 +117,11 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
         Objects.requireNonNull(sessionId, "sessionId");
         Objects.requireNonNull(expected, "expected");
         synchronized (control) {
-            if (closing || state == State.FAILED || state == State.DRAINING)
-                throw new IllegalStateException("Traffic runtime is unavailable for new work", failure);
+            if (closing) throw new IllegalStateException("The device runtime is closing.");
+            if (state == State.FAILED)
+                throw new IllegalStateException("The device runtime failed: " + failure.getMessage(), failure);
+            if (state == State.DRAINING)
+                throw new IllegalStateException("The automatic run is draining. Wait for IDLE before continuing a visit.");
             var pending = continuations.get(sessionId);
             if (pending != null) {
                 if (pending.expected() != expected)

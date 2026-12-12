@@ -256,6 +256,18 @@ public final class EntryParkingService implements ParkingService, MembershipMana
                     throw new ParkingException(ErrorCode.DUPLICATE_CONFLICT, "Request ID reused with new data");
                 return prior.result();
             }
+            Vehicle vehicle = request.vehicle();
+            boolean unfinished = sessions.values().stream()
+                    .filter(s -> s.vehicle().plateNumber().equalsIgnoreCase(vehicle.plateNumber())
+                            && s.vehicle().countryCode().equalsIgnoreCase(vehicle.countryCode()))
+                    .anyMatch(s -> switch (s.status()) {
+                        case ASSIGNED, PARKED, AWAITING_EXIT -> true;
+                        case CANCELLED -> journal.of(CoreRecord.Traffic.class).stream()
+                                .anyMatch(t -> t.passed() && s.sessionId().equals(t.sessionId()));
+                        case CLOSED -> false;
+                    });
+            if (unfinished)
+                throw new ParkingException(ErrorCode.DUPLICATE_CONFLICT, "This plate already has an unfinished parking visit");
             Instant now = clock.instant();
             var timetable = getFlightSchedule();
             if (timetable.version() > 0 && request.flightNumber() != null

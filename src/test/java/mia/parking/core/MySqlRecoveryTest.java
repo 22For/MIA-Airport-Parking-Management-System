@@ -77,7 +77,10 @@ class MySqlRecoveryTest {
                 Duration.ofMinutes(10), Duration.ofMinutes(15));
     }
     static EntryRequest request() {
-        return new EntryRequest(UUID.randomUUID(), new Vehicle("RECOVER", "US"), "R1", new Hall("H1"),
+        return request("RECOVER");
+    }
+    static EntryRequest request(String plate) {
+        return new EntryRequest(UUID.randomUUID(), new Vehicle(plate, "US"), "R1", new Hall("H1"),
                 "Demo Air", null, null, false, false);
     }
     static void register(EntryParkingService core, EntryResult entry) {
@@ -388,6 +391,8 @@ class MySqlRecoveryTest {
         assertEquals(List.of("WEST", "EAST"), restored.getGateIds());
         assertEquals("STANDARD-DEMO-V1", restored.pricingCatalog().orElseThrow().schemeId());
         assertEquals(OccupancyStatus.RESERVED, bay(restored, entry).occupancy());
+        assertEquals(ErrorCode.DUPLICATE_CONFLICT, assertThrows(mia.parking.service.ParkingException.class,
+                () -> restored.enter(request())).code());
     }
 
     @Test void operationalDisableSurvivesRestart() throws Exception {
@@ -563,7 +568,7 @@ class MySqlRecoveryTest {
         var core = initialize(scheme); var entry = departed(core);
         core.setCardPaymentSimulator(r -> false); var declineRequest = payment(core, entry); var declined = core.pay(declineRequest);
         core.setCardPaymentSimulator(r -> true); var payment = payment(core, entry); var paid = core.pay(payment);
-        var newVehicle = core.enter(request()); assertEquals(entry.spaceId(), newVehicle.spaceId());
+        var newVehicle = core.enter(request("RECOVER-NEXT")); assertEquals(entry.spaceId(), newVehicle.spaceId());
         var resumed = EntryParkingService.recover(store, clock);
         assertTrue(resumed.getDevices().isEmpty()); assertEquals(paid, resumed.pay(payment)); assertEquals(declined, resumed.pay(declineRequest));
         assertEquals(new BigDecimal("0.00"), resumed.findSession(entry.sessionId()).orElseThrow().amountDue());
@@ -676,7 +681,7 @@ class MySqlRecoveryTest {
                 MemberDirectory.load(Path.of("files/config/members-demo.json"), clock));
     }
     static EntryRequest memberRequest(String member, String plan) {
-        return new EntryRequest(UUID.randomUUID(), new Vehicle("MEMBER-DB", "US"), "M1", new Hall("H1"),
+        return new EntryRequest(UUID.randomUUID(), new Vehicle("MEMBER-DB-" + member, "US"), "M1", new Hall("H1"),
                 "Demo Air", null, member, false, false, plan);
     }
     EntryResult memberDeparted(EntryParkingService core, String member, String plan, Duration parked) {
