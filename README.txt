@@ -94,12 +94,14 @@ Active Parking: enter a vehicle manually or continue a recovered visit. Pick
 Show assigned bay to open the exact bay in Parking Spaces. The bay map is
 paged; its footer shows how many occupied spaces are visible on the current page.
 The same plate and country cannot start a second unfinished visit.
-Sessions & Billing: select the exit in the bottom reader row. Use Read exit plate
+Sessions & Billing: the bottom reader row shows the exit. Choose a lane there
+when more than one exit is available. Use Read exit plate
 with the observed registration and country. Pay the identified balance, authorize departure and
 inspect the receipts. The scenario reads
 the vehicle at the exit before card payment. A wrong or ambiguous plate cannot
 authorize a gate. A new reading is required after a restart. Paid does not mean physically
-exited; EXIT_DETECTED closes the visit. Member invoices are distinct from
+exited; EXIT_DETECTED closes the visit. Passage still uses the effective exit
+deadline shown in Visit details. Member invoices are distinct from
 ordinary parking card receipts.
 Alerts & Incidents: inspect faults, late arrivals and wrong-bay cases; record an
 operator decision where required. REVIEW marks cases that still block exit even

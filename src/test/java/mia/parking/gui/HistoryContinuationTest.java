@@ -99,6 +99,28 @@ class HistoryContinuationTest {
         }
     }
 
+    @Test void exitGateIsShownAsTextUntilMoreThanOneLaneIsAvailable() throws Exception {
+        var legacy = new EntryParkingService(AirportLayout.load(Path.of("src/test/resources/six-bay-airport.json")), clock,
+                PricingConfig.load(PRICE), Duration.ofMinutes(10), Duration.ofMinutes(15), Optional.empty());
+        try (var tasks = new GuiTasks()) {
+            var panel = edt(() -> new HistoryBillingPanel(legacy, clock, tasks));
+            assertEquals("No exit available", text(panel, "fixedExitGate"));
+            var east = new SimulatedExitSensor("billing-east-reader", "EAST", clock, legacy);
+            var west = new SimulatedExitSensor("billing-west-reader", "WEST", clock, legacy);
+            try {
+                east.start();
+                edt(() -> { panel.refreshData(); return null; });
+                await(() -> "EAST".equals(text(panel, "fixedExitGate")));
+                assertFalse(edt(() -> ((JComboBox<?>) field(panel, "exitGate")).isVisible()));
+                west.start();
+                edt(() -> { panel.refreshData(); return null; });
+                await(() -> edt(() -> ((JComboBox<?>) field(panel, "exitGate")).isVisible()));
+                assertEquals("EAST", edt(() -> ((JComboBox<?>) field(panel, "exitGate")).getSelectedItem()));
+                assertFalse(edt(() -> ((JLabel) field(panel, "fixedExitGate")).isVisible()));
+            } finally { west.stop(); east.stop(); }
+        }
+    }
+
     @ParameterizedTest @EnumSource(value=ErrorCode.class, names={"PAYMENT_REQUIRED", "DEADLINE_EXCEEDED", "DEVICE_FAILURE", "INVALID_STATE"})
     void synchronousAndWrappedFailuresKeepCoreCodeAndDoNotFabricateExit(ErrorCode code) throws Exception {
         var entry = cancelled("REFUSED", true);

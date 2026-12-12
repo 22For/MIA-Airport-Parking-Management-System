@@ -72,6 +72,8 @@ class GuiWorkflowTest {
                 assertTrue(app.core.exitObservation(id).isEmpty());
                 var history = history(frame); selectVisit(history,"CONTINUE-GUI");
                 assertEquals("OUT", edt(() -> ((JComboBox<?>) field(history, "exitGate")).getSelectedItem()));
+                assertFalse(edt(() -> ((JComboBox<?>) field(history, "exitGate")).isVisible()));
+                assertEquals("OUT", text(history, "fixedExitGate"));
                 assertFalse(enabled(history,"payButton"));
                 scanPlate(history, "CONTINUE-GUI");
                 await(() -> enabled(history,"payButton")); click(history,"payButton");

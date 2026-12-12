@@ -49,6 +49,7 @@ final class HistoryBillingPanel extends JPanel {
     private final JButton passExitButton = UiTheme.button("3. Simulate exit", false);
     private final JButton settleButton = new JButton("Retry invoice settlement");
     private final JComboBox<String> exitGate = new JComboBox<>();
+    private final JLabel fixedExitGate = new JLabel();
     private List<VisitRow> visits = List.of();
     private List<CoreOperationsView.InvoiceStatus> invoices = List.of();
     private boolean refreshing, refreshAgain, commandPending;
@@ -102,9 +103,9 @@ final class HistoryBillingPanel extends JPanel {
         JPanel visitsPage = new JPanel(new BorderLayout(0, 6));
         visitsPage.add(UiTheme.tableScroll(visitsTable, "No visits in this period", "Start a parking session or choose a different date range."));
         JPanel reader = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
-        reader.add(new JLabel("Exit gate")); reader.add(exitGate);
+        reader.add(new JLabel("Exit gate")); reader.add(fixedExitGate); reader.add(exitGate);
         exitGate.setPrototypeDisplayValue("EXIT-0000");
-        if (runtime != null) exitGate.addItem(runtime.exitGateId());
+        updateExitGates(runtime == null ? List.of() : List.of(runtime.exitGateId()));
         reader.add(new JLabel("Observed plate")); reader.add(plate);
         reader.add(new JLabel("Country")); reader.add(country); reader.add(read);
         read.addActionListener(e -> {
@@ -130,8 +131,6 @@ final class HistoryBillingPanel extends JPanel {
         actions.add(payButton); actions.add(exitButton);
         actions.add(passExitButton);
         payButton.setToolTipText("Simulate a card payment for the selected visit's outstanding balance.");
-        passExitButton.setToolTipText(continuation == null ? "Device runtime is not connected."
-                : "Uses the simulation runtime's exit gate. Core checks payment, incidents and the exit deadline.");
         JButton detail = UiTheme.button("Visit details", false);
         detail.addActionListener(e -> {
             VisitRow selected = selectedVisit();
@@ -140,7 +139,7 @@ final class HistoryBillingPanel extends JPanel {
         }); actions.add(detail);
         JPanel controls = new JPanel(new BorderLayout());
         controls.add(reader, BorderLayout.NORTH); controls.add(actions, BorderLayout.CENTER);
-        JLabel exitNote = new JLabel("<html>Read the plate at the exit, pay any balance, then authorize departure. Authorization alone does not confirm exit.<br>Simulate exit uses the configured simulation exit gate; security restrictions still apply.</html>");
+        JLabel exitNote = new JLabel("<html>Read the plate and settle the balance. Authorize exit opens the gate.<br>Simulate exit checks permission again and records passage. See Visit details for the exit deadline.</html>");
         exitNote.setForeground(UiTheme.MUTED);
         exitNote.setBorder(new EmptyBorder(0, 6, 2, 0)); controls.add(exitNote, BorderLayout.SOUTH);
         visitsPage.add(controls, BorderLayout.SOUTH);
@@ -232,13 +231,7 @@ final class HistoryBillingPanel extends JPanel {
                 invoicesModel.addRow(new Object[]{invoice.id(), invoice.membershipNumber(), time(invoice.at()),
                         money(invoice.currency(), invoice.amount()), bill.paid() ? "PAID" : "UNPAID", bill.attempts()});
             }
-            String gate = (String) exitGate.getSelectedItem();
-            var shownGates = java.util.stream.IntStream.range(0, exitGate.getItemCount())
-                    .mapToObj(exitGate::getItemAt).toList();
-            if (!shownGates.equals(data.exitGates())) {
-                exitGate.setModel(new DefaultComboBoxModel<>(data.exitGates().toArray(String[]::new)));
-                if (gate != null && data.exitGates().contains(gate)) exitGate.setSelectedItem(gate);
-            }
+            updateExitGates(data.exitGates());
             for (int i = 0; i < visits.size(); i++) if (visits.get(i).view().sessionId().equals(selection)) {
                 int row = visitsTable.convertRowIndexToView(i);
                 if (row >= 0) visitsTable.setRowSelectionInterval(row, row);
@@ -274,6 +267,7 @@ final class HistoryBillingPanel extends JPanel {
     }
     private void updateButtons() {
         VisitRow row = selectedVisit();
+        boolean canSimulateSelectedGate = runtime == null || runtime.exitGateId().equals(exitGate.getSelectedItem());
         boolean canPay = row != null && (row.view().status() == SessionStatus.AWAITING_EXIT
                 || row.view().status() == SessionStatus.CLOSED || row.view().status() == SessionStatus.CANCELLED);
         boolean scanned = row != null && row.view().sessionId().equals(scannedSession)
@@ -285,10 +279,27 @@ final class HistoryBillingPanel extends JPanel {
         exitButton.setEnabled(!commandPending && matching && row != null
                 && (row.view().status() == SessionStatus.AWAITING_EXIT || row.view().status() == SessionStatus.CANCELLED)
                 && row.view().amountDue().signum() == 0 && exitGate.getSelectedItem() != null);
-        passExitButton.setEnabled(!commandPending && matching && continuation != null && row != null
+        passExitButton.setEnabled(!commandPending && matching && continuation != null && canSimulateSelectedGate && row != null
                 && canPassExit(row.view(), row.details()));
+        passExitButton.setToolTipText(continuation == null ? "Device runtime is not connected."
+                : !canSimulateSelectedGate ? "This lane uses its own passage sensor."
+                : "Checks approval again and records passage at the configured simulation exit.");
         var invoice = selectedInvoice();
         settleButton.setEnabled(!commandPending && invoice != null && !invoice.paid());
+    }
+
+    private void updateExitGates(List<String> gates) {
+        var selected = (String) exitGate.getSelectedItem();
+        var shownGates = java.util.stream.IntStream.range(0, exitGate.getItemCount())
+                .mapToObj(exitGate::getItemAt).toList();
+        if (!shownGates.equals(gates)) {
+            exitGate.setModel(new DefaultComboBoxModel<>(gates.toArray(String[]::new)));
+            if (selected != null && gates.contains(selected)) exitGate.setSelectedItem(selected);
+        }
+        boolean choose = gates.size() > 1;
+        exitGate.setVisible(choose);
+        fixedExitGate.setVisible(!choose);
+        fixedExitGate.setText(gates.isEmpty() ? "No exit available" : gates.getFirst());
     }
     private static boolean canPassExit(SessionView view, CoreOperationsView.VisitDetails visit) {
         if (view.exitTime() != null || visit.session().exitTime() != null) return false;
