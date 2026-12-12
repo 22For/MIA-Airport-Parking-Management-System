@@ -43,6 +43,7 @@ public final class ParkingGridPanel extends JPanel {
     private List<ZoneView> configuredZones = List.of();
     private Consumer<OperationalStatus> spaceOperationHandler = ignored -> {};
     private Consumer<String> selectionHandler = ignored -> {};
+    private Consumer<String> openDetailsHandler;
     private OperationsDetailsView.BayDetails bayDetails;
     private final javax.swing.Timer flashTimer;
     public enum VisualAlert { UNAUTHORIZED_PARKING, OVERTIME }
@@ -109,7 +110,11 @@ public final class ParkingGridPanel extends JPanel {
         JPanel details = new JPanel(new BorderLayout(0, 8)); details.setBackground(UiTheme.CANVAS); details.setBorder(new EmptyBorder(10, 10, 10, 10));
         detailFields.setOpaque(false); details.add(detailFields);
         JPanel actions = new JPanel(new UiTheme.WrapLayout(6, 0)); actions.setOpaque(false); actions.add(disableSpaceButton); actions.add(enableSpaceButton);
-        more.setEnabled(false); actions.add(more); more.addActionListener(e -> showDetails());
+        more.setEnabled(false); actions.add(more); more.addActionListener(e -> {
+            if (selectedId == null) return;
+            if (openDetailsHandler != null) openDetailsHandler.accept(selectedId);
+            else if (bayDetails != null) showDetails(bayDetails);
+        });
         disableSpaceButton.addActionListener(e -> spaceOperationHandler.accept(OperationalStatus.DISABLED)); enableSpaceButton.addActionListener(e -> spaceOperationHandler.accept(OperationalStatus.ENABLED));
         details.add(actions, BorderLayout.SOUTH); footer.add(details); add(footer, BorderLayout.SOUTH);
         zoneSelector.addActionListener(e -> { if (!refreshingFilters) { selectedZone = (String) zoneSelector.getSelectedItem(); selectedFloor = -1; selectedGroup = null; selectedAreaIndex = 0; rebuildFilters(); render(); } });
@@ -122,7 +127,7 @@ public final class ParkingGridPanel extends JPanel {
         describeGroup();
     }
     public void setSnapshot(DashboardView snapshot) {
-        views.clear(); metadata.clear(); sessions.clear(); bayDetails = null;
+        views.clear(); metadata.clear(); sessions.clear();
         snapshot.spaces().stream().sorted(Comparator.comparing(SpaceView::spaceId)).forEach(s -> {
             views.put(s.spaceId(), s); metadata.put(s.spaceId(), new ParkingSpace(s.spaceId(), s.hall(), s.zone(), s.floor(), s.chargingAvailable(), s.accessible()));
         });
@@ -142,7 +147,13 @@ public final class ParkingGridPanel extends JPanel {
         renderTiles(); renderDetails();
     }
     void setSelectionHandler(Consumer<String> handler) { selectionHandler = handler; }
-    void setDetails(OperationsDetailsView.BayDetails details) { if (Objects.equals(selectedId, details.space().spaceId())) { bayDetails = details; renderDetails(); } }
+    void setOpenDetailsHandler(Consumer<String> handler) { openDetailsHandler = handler; }
+    void setDetails(OperationsDetailsView.BayDetails details) {
+        if (details.space().equals(views.get(selectedId))) {
+            bayDetails = details;
+            renderDetails();
+        }
+    }
     private void rebuildFilters() {
         refreshingFilters = true;
         var zones = new TreeSet<String>(); configuredZones.forEach(z -> zones.add(z.zoneId())); views.values().forEach(s -> zones.add(s.zone()));
@@ -189,7 +200,8 @@ public final class ParkingGridPanel extends JPanel {
     }
     private void render() {
         var visible = visibleSpaces(); if (visible.stream().noneMatch(s -> s.spaceId().equals(selectedId))) selectedId = visible.isEmpty() ? null : visible.getFirst().spaceId();
-        bayDetails = null; renderTiles(); renderDetails(); if (selectedId != null) selectionHandler.accept(selectedId);
+        if (bayDetails != null && !bayDetails.space().equals(views.get(selectedId))) bayDetails = null;
+        renderTiles(); renderDetails(); if (selectedId != null) selectionHandler.accept(selectedId);
     }
     private void renderTiles() {
         var visible = visibleSpaces();
@@ -244,7 +256,7 @@ public final class ParkingGridPanel extends JPanel {
         b.setFont(new Font("Segoe UI", Font.PLAIN, 13));
         b.setHorizontalAlignment(SwingConstants.CENTER);
         b.setMargin(new Insets(5, 8, 5, 8));
-        b.addActionListener(e -> { selectedId = id; bayDetails = null; renderTiles(); renderDetails(); selectionHandler.accept(id); });
+        b.addActionListener(e -> { selectedId = id; render(); });
         return b;
     }
 
@@ -285,7 +297,8 @@ public final class ParkingGridPanel extends JPanel {
         disableSpaceButton.setEnabled(s != null && s.operation() != OperationalStatus.DISABLED);
         enableSpaceButton.setEnabled(s != null && s.operation() == OperationalStatus.DISABLED && !fault);
         enableSpaceButton.setToolTipText(fault ? "Resolve the device fault before enabling this space" : null);
-        more.setEnabled(bayDetails != null); more.setToolTipText(bayDetails == null ? "Waiting for a Core bay detail snapshot" : "Allocated and physically observed vehicles, policies and alerts");
+        more.setEnabled(s != null && (openDetailsHandler != null || bayDetails != null));
+        more.setToolTipText("Allocated and physically observed vehicles, policies and alerts");
         detailFields.revalidate(); detailFields.repaint();
     }
     private JPanel cell(String label, String value) {
@@ -294,8 +307,7 @@ public final class ParkingGridPanel extends JPanel {
         JLabel text = new JLabel(value); text.setFont(new Font("Segoe UI", Font.PLAIN, 12)); text.setForeground(UiTheme.INK); text.setToolTipText(value);
         cell.add(caption, BorderLayout.NORTH); cell.add(text); return cell;
     }
-    private void showDetails() {
-        var b = bayDetails; if (b == null) { if (selectedId != null) selectionHandler.accept(selectedId); return; }
+    void showDetails(OperationsDetailsView.BayDetails b) {
         StringBuilder text = new StringBuilder("<html><body style='font-family:Segoe UI;width:440px;color:#1E293B'><h2>" + UiTheme.html(b.space().spaceId()) + "</h2>");
         text.append("<p>Zone ").append(UiTheme.html(b.space().zone())).append(" · Floor ").append(b.space().floor()).append(" · ").append(UiTheme.human(b.policy().use())).append("</p>");
         text.append("<p><b>Allocated vehicle:</b> ").append(b.allocatedVisit() == null ? "None" : UiTheme.html(b.allocatedVisit().session().vehicle().plateNumber())).append("</p><b>Physically observed:</b>");
@@ -304,7 +316,8 @@ public final class ParkingGridPanel extends JPanel {
         text.append("<p>Charging: ").append(b.space().chargingAvailable() ? "Yes" : "No").append(" · Accessible: ").append(b.space().accessible() ? "Yes" : "No").append("</p>");
         b.openIncidents().forEach(i -> text.append("<p><b>").append(UiTheme.human(i.incident().type())).append(":</b> ").append(UiTheme.html(i.incident().detail())).append("</p>"));
         b.activeAlerts().forEach(a -> text.append("<p>").append(UiTheme.html(a.message())).append("</p>"));
-        JOptionPane.showMessageDialog(this, new JLabel(text.append("</body></html>").toString()), "Parking space details", JOptionPane.PLAIN_MESSAGE);
+        JOptionPane.showMessageDialog(this, new JLabel(text.append("</body></html>").toString()),
+                "Parking space details · " + b.space().spaceId(), JOptionPane.PLAIN_MESSAGE);
     }
     public ParkingSpace selectedSpace() { return metadata.get(selectedId); }
     public void setSpaceOperationHandler(Consumer<OperationalStatus> handler) { spaceOperationHandler = Objects.requireNonNull(handler); }

@@ -70,6 +70,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     private StoredAlertsPanel storedAlerts;
     private final JLabel operationStatus = new JLabel("Ready");
     private final JButton entrySaveButton = new JButton("Assign parking");
+    private boolean bayDialogOpening;
     private final JButton openAssignedBay = UiTheme.button("Show assigned bay", false);
     private final JComboBox<String> tariffChoice = new JComboBox<>();
     private final JComboBox<VehicleKind> vehicleKindChoice = new JComboBox<>(VehicleKind.values());
@@ -226,6 +227,10 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
                 error -> operationStatus.setText("Could not load bay uses: " + error.getMessage()));
         grid.setSelectionHandler(id -> requestBayDetails(grid, id));
         spacesGrid.setSelectionHandler(id -> requestBayDetails(spacesGrid, id));
+        if (service instanceof CoreOperationsService operations) {
+            grid.setOpenDetailsHandler(id -> openBayDetails(grid, operations, id));
+            spacesGrid.setOpenDetailsHandler(id -> openBayDetails(spacesGrid, operations, id));
+        }
         setDefaultCloseOperation(trafficRuntime == null && applicationRuntime == null
                 ? WindowConstants.DISPOSE_ON_CLOSE : WindowConstants.DO_NOTHING_ON_CLOSE);
         if (trafficRuntime != null || applicationRuntime != null) {
@@ -1128,6 +1133,18 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
             bayDetailRunning.remove(source); source.setDetails(data);
             if (pendingBayDetails.containsKey(source)) requestBayDetails(source, pendingBayDetails.get(source));
         }, error -> { bayDetailRunning.remove(source); pendingBayDetails.remove(source); operationStatus.setText("Bay details: " + error.getMessage()); });
+    }
+    private void openBayDetails(ParkingGridPanel source, CoreOperationsService operations, String bayId) {
+        if (bayDialogOpening || shutdownStarted.get()) return;
+        bayDialogOpening = true;
+        guiTasks.submit(() -> operations.getBayDetails(bayId), data -> {
+            try {
+                if (!shutdownStarted.get()) source.showDetails(data);
+            } finally { bayDialogOpening = false; }
+        }, error -> {
+            bayDialogOpening = false;
+            showError(ErrorCode.INVALID_STATE, "Could not open details for " + bayId + ". " + error.getMessage());
+        });
     }
 
     private static final class RoundedProgressBar extends JProgressBar {

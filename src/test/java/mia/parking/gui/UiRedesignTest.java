@@ -26,6 +26,41 @@ class UiRedesignTest {
     @BeforeAll static void nativeTheme() throws Exception { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()); UiTheme.install(); }
     @BeforeEach void display() { assumeFalse(GraphicsEnvironment.isHeadless()); }
 
+    @Test void bayDetailsStaysClickableDuringRefreshAndShowsTheChosenBay() throws Exception {
+        var source = new TestClock();
+        try (var app = DashboardApplication.open(new DashboardApplication.Files(AIRPORT, PRICE,
+                scenario(dir, flow(0, 300, 60, 15), "")), clock(source), null, dir.resolve("backups"))) {
+            var frame = frame(app);
+            try {
+                start(frame);
+                await(() -> !app.core.dashboard().activeSessions().isEmpty());
+                var assigned = app.core.dashboard().activeSessions().getFirst();
+                var grid = (ParkingGridPanel) field(frame, "grid");
+                edt(() -> {
+                    grid.setSnapshot(app.core.dashboard());
+                    grid.selectSpace(assigned.spaceId());
+                    var button = (JButton) field(grid, "more");
+                    for (int i = 0; i < 3; i++) {
+                        grid.setSnapshot(app.core.dashboard());
+                        assertTrue(button.isEnabled(), "Refreshing the selected bay must not disable its detail button");
+                    }
+                    button.doClick(0);
+                    return null;
+                });
+                await(() -> edt(() -> Arrays.stream(Window.getWindows()).anyMatch(w -> w instanceof JDialog dialog
+                        && dialog.isShowing() && dialog.getTitle().equals("Parking space details · " + assigned.spaceId()))));
+            } finally {
+                edt(() -> {
+                    for (Window window : Window.getWindows())
+                        if (window instanceof JDialog dialog && dialog.getTitle().startsWith("Parking space details · "))
+                            dialog.dispose();
+                    return null;
+                });
+                close(frame);
+            }
+        }
+    }
+
     @Test void replacementJsonNamesTheWindowAndCommonPagesOpenDirectly() throws Exception {
         String airport = "North Terminal International";
         Path config = dir.resolve("renamed-airport.json");
