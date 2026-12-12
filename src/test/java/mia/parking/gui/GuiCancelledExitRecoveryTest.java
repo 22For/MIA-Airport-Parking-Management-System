@@ -90,6 +90,7 @@ class GuiCancelledExitRecoveryTest {
                 assertEquals(SessionStatus.CANCELLED, app.core.findSession(id).orElseThrow().status());
                 var history = history(frame);
                 selectVisit(history, plate);
+                scanPlate(history, plate);
                 await(() -> enabled(history, "passExitButton"));
                 click(history, "passExitButton");
                 await(() -> app.core.findSession(id).orElseThrow().status() == SessionStatus.CLOSED);

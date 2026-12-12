@@ -1,0 +1,6 @@
+Team members: Yanli Zhang (2026248006), Zhuoyan Zhu (2026248025), Meizhu Pan (2026248067)
+
+Team attribution for the configuration and resource files in this submission.
+All JSON files in files/config and src/test/resources use strict JSON syntax.
+The accompanying project sources, documentation and archived integration patch
+were assembled by the same three-person team.

@@ -1,3 +1,5 @@
+<!-- Team members: Yanli Zhang (2026248006), Zhuoyan Zhu (2026248025), Meizhu Pan (2026248067) -->
+
 # 10,000-space airport: configuration and A/C validation
 
 The official project context describes approximately 10,000 parking spaces. `files/config/airport-10000.json` creates exactly 10,000 independent bays using the existing schema. This is a capacity configuration; it does not mean 10,000 simultaneous vehicle journeys.

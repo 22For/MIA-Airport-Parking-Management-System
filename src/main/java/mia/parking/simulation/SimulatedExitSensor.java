@@ -13,11 +13,19 @@ import mia.parking.device.ExitSensor;
 import mia.parking.domain.DeviceEventType;
 import mia.parking.domain.Vehicle;
 import mia.parking.dto.DeviceView;
+import mia.parking.dto.SessionView;
+import mia.parking.service.ParkingService;
 
 public final class SimulatedExitSensor extends SimulatedDevice implements ExitSensor {
     public SimulatedExitSensor(String deviceId, String locationId, Clock clock,
             DeviceStatusReporter statusReporter) {
         super(deviceId, locationId, DeviceView.DeviceType.EXIT_SENSOR, clock, statusReporter);
+    }
+
+    /** The gate reader identifies the approaching vehicle before payment or a barrier command. */
+    public SessionView readApproach(ParkingService core, String plate, String country) {
+        if (operationalStatus() != DeviceView.Status.ONLINE) throw new IllegalStateException("Exit reader is offline");
+        return core.readExitPlate(locationId(), plate, country);
     }
 
     @Override public void simulateExit(UUID sessionId) {

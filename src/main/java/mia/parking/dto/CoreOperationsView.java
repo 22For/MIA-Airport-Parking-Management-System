@@ -19,7 +19,11 @@ public final class CoreOperationsView {
         public SpacePolicy { vehicles = Set.copyOf(vehicles); }
     }
     public record IncidentStatus(CoreRecord.Incident incident, int version, boolean cleared,
-            boolean fineConfirmed, BigDecimal fine) {}
+            boolean fineConfirmed, BigDecimal fine, boolean fineWaived, boolean exitReviewPending, boolean departed) {
+        public IncidentStatus(CoreRecord.Incident incident, int version, boolean cleared, boolean fineConfirmed, BigDecimal fine) {
+            this(incident, version, cleared, fineConfirmed, fine, false, false, false);
+        }
+    }
     public record InvoiceStatus(CoreRecord.Invoice invoice, boolean paid, int attempts) {}
     public record GateTraffic(String gateId, long entered, long exited) {}
     public record OccupancyPoint(Instant at, int occupied, int reserved, int total) {}

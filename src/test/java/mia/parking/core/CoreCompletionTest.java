@@ -241,7 +241,9 @@ class CoreCompletionTest extends OperationsFixture {
         assertEquals(0, parking.add(BigDecimal.TEN).compareTo(visit(entry).amountDue()));
         core.pay(new PaymentRequest(UUID.randomUUID(), entry.sessionId(), visit(entry).amountDue(), Currency.getInstance("EUR"), PaymentMethod.CARD));
         var gate = new SimulatedGateDevice("g-out", "OUT", clock, core); var sensor = new SimulatedExitSensor("s-out", "OUT", clock, core);
-        core.bindExitGate("OUT", gate, sensor); gate.start(); sensor.start(); core.requestExit(entry.sessionId(), "OUT"); assertTrue(gate.isOpen()); gate.stop(); sensor.stop();
+        core.bindExitGate("OUT", gate, sensor); gate.start(); sensor.start();
+        core.readExitPlate("OUT", core.findSession(entry.sessionId()).orElseThrow().plateNumber(), "US");
+        core.requestExit(entry.sessionId(), "OUT"); assertTrue(gate.isOpen()); gate.stop(); sensor.stop();
     }
     @Test void subscriberAutoDebitDeclineAndRetryAreAuditedAndIdempotent() {
         core.updateMember(create("SUB", MemberCategory.SUBSCRIBER)); core.setMemberSettlementSimulator(invoice -> false);
@@ -301,6 +303,7 @@ class CoreCompletionTest extends OperationsFixture {
         rejects(ErrorCode.DEADLINE_EXCEEDED, () -> core.requestExit(entry.sessionId(), "OUT"));
         core.resolveIncident(new IncidentResolutionRequest(UUID.randomUUID(), status.incident().id(), status.version(), CoreRecord.Action.EXTEND_EXIT,
                 "SECURITY", "Vehicle found before bay arrival", time.get().plusSeconds(60)));
+        core.readExitPlate("OUT", core.findSession(entry.sessionId()).orElseThrow().plateNumber(), "US");
         core.requestExit(entry.sessionId(), "OUT"); assertTrue(gate.isOpen());
         core.onDeviceEvent(new DeviceEvent(UUID.randomUUID(), "s-out", DeviceEventType.EXIT_DETECTED, time.get(), entry.sessionId(), null, null, null));
         assertEquals(SessionStatus.CLOSED, visit(entry).status()); assertNull(visit(entry).parkingStartTime()); assertEquals(0, visit(entry).amountDue().signum());

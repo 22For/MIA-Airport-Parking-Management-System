@@ -1,3 +1,5 @@
+<!-- Team members: Yanli Zhang (2026248006), Zhuoyan Zhu (2026248025), Meizhu Pan (2026248067) -->
+
 # C：PR #10 / #11 接入补充（2026-12-10）
 
 > 2026-12-11 更新：以下保留 C 当时的接入与验证记录。B 的 `e8a24ae` 已作为 `908d8cd` 整合进 ui-redesign，文中的 CANCELLED 运行时依赖已解决；仓库新增 `GuiCancelledExitRecoveryTest` 验证真实 GUI、设备和 MySQL 恢复。界面按钮现为 `1. Pay balance`、`2. Authorize exit`、`3. Simulate exit`，操作含义不变。当前布局、接口范围及集成说明以 [GUI_REDESIGN.md](GUI_REDESIGN.md) 为准。

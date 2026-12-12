@@ -18,7 +18,7 @@ final class ContinueVisitPanel extends JPanel {
     private final JButton arrive = new JButton("Simulate arrival");
     private final JButton leave = new JButton("Leave bay");
     private final JButton exit = new JButton("Pass exit");
-    private final JLabel message = new JLabel("Select a visit. Settle its balance in Sessions & Billing before exit.");
+    private final JLabel message = new JLabel("Select a visit. Read its exit plate and settle the balance in Sessions & Billing before passing the gate.");
     private final GuiTasks tasks;
     private final BiFunction<UUID, SessionStatus, CompletionStage<SessionView>> continuation;
     private final Runnable refresh;

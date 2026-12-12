@@ -40,8 +40,7 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
 
     private record Work(State state, boolean start, boolean stop) {}
     private record Continuation(UUID sessionId, SessionStatus expected, CompletableFuture<SessionView> result) {}
-    private record DeviceCommand(String bay, DeviceView.DeviceType type, boolean active,
-            CompletableFuture<DeviceView.Status> result) {}
+    private record DeviceCommand<T>(Supplier<T> action, CompletableFuture<T> result) {}
 
     private static final Duration CLOCK_POLL_INTERVAL = Duration.ofMillis(25);
     private final Object control = new Object();
@@ -50,9 +49,10 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
     private final Duration selfTestInterval;
     private final TrafficRun traffic;
     private final String entranceGateId;
+    private final String exitGateId;
     private final Thread worker;
     private final Map<UUID, Continuation> continuations = new LinkedHashMap<>();
-    private final Deque<DeviceCommand> deviceCommands = new ArrayDeque<>();
+    private final Deque<DeviceCommand<?>> deviceCommands = new ArrayDeque<>();
     private State state = State.IDLE;
     private boolean startPending;
     private boolean stopPending;
@@ -77,6 +77,7 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
         this.monitorFailure = Objects.requireNonNull(monitorFailure);
         selfTestInterval = Duration.ofSeconds(scenario.selfTestIntervalSeconds());
         entranceGateId = scenario.entranceGateId();
+        exitGateId = scenario.exitGateId();
         traffic = new TrafficRun(core, clock, scenario, output, () -> closing);
         worker = Thread.ofPlatform().daemon().name("mia-traffic").unstarted(this::run);
         worker.start();
@@ -142,11 +143,21 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
     public CompletionStage<DeviceView.Status> setBayDeviceActive(String bay, DeviceView.DeviceType type, boolean active) {
         Objects.requireNonNull(bay);
         Objects.requireNonNull(type);
+        return submitDeviceCommand(() -> traffic.setBayDeviceActive(bay, type, active));
+    }
+
+    public String exitGateId() { return exitGateId; }
+
+    public CompletionStage<SessionView> scanExit(String plate, String country) {
+        return submitDeviceCommand(() -> traffic.scanExit(plate, country));
+    }
+
+    private <T> CompletionStage<T> submitDeviceCommand(Supplier<T> action) {
         synchronized (control) {
             if (closing || state == State.FAILED)
                 throw new IllegalStateException("Traffic runtime is unavailable for device commands", failure);
-            var result = new CompletableFuture<DeviceView.Status>();
-            deviceCommands.addLast(new DeviceCommand(bay, type, active, result));
+            var result = new CompletableFuture<T>();
+            deviceCommands.addLast(new DeviceCommand<>(action, result));
             control.notifyAll();
             return result.minimalCompletionStage();
         }
@@ -198,7 +209,7 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
                 else if (cause != closeFailure) cause.addSuppressed(closeFailure);
             } finally {
                 List<Continuation> unfinished;
-                List<DeviceCommand> unfinishedCommands;
+                List<DeviceCommand<?>> unfinishedCommands;
                 synchronized (control) {
                     remainingVehicleTasks = 0;
                     waitingVehicles = 0;
@@ -233,7 +244,7 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
 
             Instant nextAction = schedule.nextTime();
             Continuation continuation;
-            DeviceCommand command;
+            DeviceCommand<?> command;
             synchronized (control) {
                 remainingVehicleTasks = schedule.vehicleTasks();
                 waitingVehicles = traffic.waitingVehicles();
@@ -304,10 +315,10 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
         }
     }
 
-    private void runDeviceCommand(DeviceCommand command) {
-        DeviceView.Status status;
+    private <T> void runDeviceCommand(DeviceCommand<T> command) {
+        T status;
         try {
-            status = traffic.setBayDeviceActive(command.bay(), command.type(), command.active());
+            status = command.action().get();
         } catch (ParkingException rejection) {
             synchronized (control) { deviceCommands.removeFirst(); }
             command.result().completeExceptionally(rejection);

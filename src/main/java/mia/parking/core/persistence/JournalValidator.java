@@ -44,6 +44,9 @@ final class JournalValidator {
                 case CoreRecord.Incident i -> {
                     var visit = i.sessionId() == null ? null : sessions.get(i.sessionId());
                     require(i.sessionId() == null || visit != null, "Incident has no visit");
+                    if (i.reviewId() != null) require(CoreJournal.physical(i.type())
+                            && replay.patrolCase(i.sessionId(), i.spaceId(), i.type().name(), i.at()).filter(i.reviewId()::equals).isPresent(),
+                            "Invalid patrol/sensor case link");
                     if (CoreJournal.physical(i.type())) {
                         var event = events.get(i.eventId());
                         require(visit != null && event != null && event.type() == DeviceEventType.SPACE_ARRIVED
@@ -79,6 +82,9 @@ final class JournalValidator {
                     require(incident != null && !d.at().isBefore(incident.at()) && d.currency().equals(pricing.currency()), "Invalid incident decision");
                     var state = replay.status(incident);
                     require(state.version() == d.expectedVersion(), "Broken incident decision sequence");
+                    if (d.action() == CoreRecord.Action.WAIVE_FINE || d.action() == CoreRecord.Action.CONFIRM_FINE)
+                        require(incident.reviewId() == null && !state.fineWaived() && !state.fineConfirmed()
+                                && Set.of("WRONG_BAY", "ACCESSIBILITY_MISUSE", "LATE_EXIT").contains(replay.fineRule(incident)), "Case already adjudicated or ineligible");
                     if (d.action() == CoreRecord.Action.CONFIRM_FINE) {
                         BigDecimal configured = layout.operations().fines().get(replay.fineRule(incident));
                         require(configured != null && configured.signum() > 0 && configured.compareTo(d.fine()) == 0 && !state.fineConfirmed()
@@ -131,8 +137,13 @@ final class JournalValidator {
                         require(!visit.spaceId().equals(request.spaceId()), "Patrol wrong-bay report names the assigned bay");
                     if (request.type() == SecurityReportRequest.Type.ACCESSIBILITY_MISUSE)
                         require(layout.bays().stream().anyMatch(b -> b.space().spaceId().equals(request.spaceId()) && b.space().accessible()), "Invalid patrol accessibility report");
-                    require(snapshot.operations().journal().stream().anyMatch(i -> i instanceof CoreRecord.Incident incident
-                            && incident.type() == CoreRecord.IncidentType.SECURITY_REPORT && incident.id().equals(r.incidentId())), "Missing patrol incident");
+                    if (replay.find(r.incidentId()).isPresent()) {
+                        require(replay.reportCase(request).filter(r.incidentId()::equals).isPresent(), "Patrol evidence links to another occurrence");
+                    } else {
+                        require(snapshot.operations().journal().stream().anyMatch(i -> i instanceof CoreRecord.Incident incident
+                                && incident.type() == CoreRecord.IncidentType.SECURITY_REPORT && incident.id().equals(r.incidentId())
+                                && incident.sequence() == r.sequence() + 1), "Missing patrol incident");
+                    }
                 }
                 case CoreRecord.FlightSchedule f -> {
                     var before = replay.flightSchedule(layout.operations().flights());

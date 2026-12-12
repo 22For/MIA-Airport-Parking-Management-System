@@ -2,9 +2,9 @@ MIA AIRPORT PARKING MANAGEMENT SYSTEM - INSTALLATION AND DEMONSTRATION
 Team: Yanli Zhang (2026248006), Zhuoyan Zhu (2026248025), Meizhu Pan (2026248067)
 
 1. REQUIREMENTS
-Java 25 or newer, with a graphical desktop (Swing). Tested with OpenJDK 27 on
+Java 25 or newer, with a graphical desktop (Swing). Tested with JDK 25 on
 Windows. Check: java -version. Maven and IntelliJ are NOT required to run.
-MySQL 8.4 is used for persistent mode; tested on MySQL 8.4. Java dependencies,
+Persistent mode uses MySQL 8. Tested with MySQL 8.0.35. Java dependencies,
 including Jackson and the MySQL JDBC driver, are bundled inside project.jar.
 All cards, payments, gates, sensors and vehicle journeys are simulations.
 
@@ -91,13 +91,22 @@ The demo traffic includes a vehicle measured at 6200 x 2280 x 2800 mm.
 See the entrance detection message in Activity log for its measurements.
 The camera classifies it as commercial and Core selects a suitable bay.
 Active Parking: enter a vehicle manually or continue a recovered visit.
-Sessions & Billing: inspect parking/exit evidence, pay a remaining balance,
-request an eligible exit and inspect receipts. Paid does not mean physically
+Sessions & Billing: select the exit and use Read exit plate with the observed
+registration and country. Pay the identified balance, authorize departure and
+inspect the receipts. The scenario reads
+the vehicle at the exit before card payment. A wrong or ambiguous plate cannot
+authorize a gate. A new reading is required after a restart. Paid does not mean physically
 exited; EXIT_DETECTED closes the visit. Member invoices are distinct from
 ordinary parking card receipts.
 Alerts & Incidents: inspect faults, late arrivals and wrong-bay cases; record an
-operator decision where required. Select All records to review cleared incidents
+operator decision where required. REVIEW marks cases that still block exit even
+after the bay is clear. Select All records to review cleared incidents
 and confirm applicable fines. The charge is calculated by Core.
+An officer's report links to the matching occurrence even after the bay clears.
+Each officer's observation remains available in Patrol Reports. For a reported
+violation or suspected accessible-bay misuse, use CONFIRM_FINE or WAIVE_FINE
+with a reason before exit. A sensor clearance only releases the physical bay.
+The scripted wrong-bay visitor waits for this decision before departure.
 Patrol Reports: record an observation with the officer, UTC time and visit or bay.
 Open the linked incident to decide how to handle it. The Patrol inbox tab shows
 dispatches delivered to the simulated mobile security team after Core commits
@@ -110,6 +119,15 @@ For maintenance, first disable a free bay in the parking grid. Activate both
 devices before re-enabling the bay. The device table shows each acknowledgement.
 At 80% physical occupancy a zone warns. At 90% it redirects new allocations.
 The dashboard also reports bays reserved by vehicles still on their way.
+Within an eligible group simultaneous arrivals use the spaces farthest from
+recent assignments. For deployments with group rules, the exit allowance is
+the travel time to the farthest bound exit plus the configured buffer. With no
+available route information, Core uses the deployment grace duration. Saved
+visits retain their recorded deadline after restart.
+Vehicle categories control bay eligibility. The supplied pricing tables apply
+the same base elapsed-time rates to all vehicle types and times of day.
+Scenario flows specify counts and halls to control demand by zone. The model
+uses a hall identifier and flight direction, with parking floors on zones.
 Live Traffic / Statistics / Activity log: inspect real observations, historical
 counts and per-zone results. Events in the live feed are for the current run;
 persisted incidents and historical bills have their own pages.
@@ -140,7 +158,7 @@ Use 'show' instead of 'demo-now' to inspect it. This shifts sample flights into
 the future without changing recorded parking times or charges. For an explicit
 replacement, use the Flight Timetable page or 'apply timetable-update.json'.
 The request fields are documented in docs/A_SECURITY_FLIGHTS_HANDOFF.md.
-This Core upgrades storage to version 7 on the first successful write. Keep a
+This Core upgrades storage to version 8 on the first successful write. Keep a
 backup and use the new application version consistently; old JARs cannot read
 the upgraded deployment. No database reinitialization is needed.
 
@@ -182,6 +200,6 @@ To repackage from a Git checkout (PowerShell; Git available):
 The destination must not exist. The script builds, copies the JAR/README and
 creates sources.zip/files.zip. SampleDbSql takes a fresh SubmissionDataDemo
 export and adds the timetable initialization used on import. For a regular SQL
-export, use DbSql to copy the file verbatim.
+export, use DbSql to keep its SQL statements and add the team header.
 The team must still complete project-report.pdf and its 15-18 minute Youku
 video (each member 5-6 minutes). Packaging does not invent a final report.

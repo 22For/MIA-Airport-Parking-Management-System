@@ -101,8 +101,9 @@ public final class SubmissionDataDemo {
             bay.observe(entry.sessionId(), vehicle, false);
             router.verifyNoRejections();
             var visit = core.findSession(entry.sessionId()).orElseThrow();
+            core.readExitPlate("OUT", vehicle.plateNumber(), vehicle.countryCode());
             if (visit.amountDue().signum() > 0) {
-                var paid = core.pay(new PaymentRequest(UUID.randomUUID(), entry.sessionId(), visit.amountDue(), visit.currency(), PaymentMethod.CARD));
+                var paid = core.payAtExit(new PaymentRequest(UUID.randomUUID(), entry.sessionId(), visit.amountDue(), visit.currency(), PaymentMethod.CARD), "OUT");
                 require(paid.status() == PaymentStatus.PAID, "Parking payment was not paid");
             }
             core.requestExit(entry.sessionId(), "OUT");

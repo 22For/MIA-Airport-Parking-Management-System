@@ -1,3 +1,5 @@
+<!-- Team members: Yanli Zhang (2026248006), Zhuoyan Zhu (2026248025), Meizhu Pan (2026248067) -->
+
 # Field reference
 
 All references are non-null unless annotated `@Nullable`. Blank required strings and null list elements are rejected. Records are immutable snapshots. Conditional lifecycle rules are Core responsibilities, not automatic record validation.

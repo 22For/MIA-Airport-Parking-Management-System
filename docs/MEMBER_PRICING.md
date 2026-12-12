@@ -1,3 +1,5 @@
+<!-- Team members: Yanli Zhang (2026248006), Zhuoyan Zhu (2026248025), Meizhu Pan (2026248067) -->
+
 # Verified membership and version 2 pricing
 
 The team leader approved this extension and will notify B/C of the shared additions below.

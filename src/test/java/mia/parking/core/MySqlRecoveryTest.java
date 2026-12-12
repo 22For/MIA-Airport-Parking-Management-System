@@ -266,6 +266,7 @@ class MySqlRecoveryTest {
 
         time.updateAndGet(now -> now.plusSeconds(30));
         try (var runtime = new TrafficSimulationRuntime(paidCore, clock, scenario, Optional::empty, ignored -> {})) {
+            runtime.scanExit(parked.plateNumber(), "US").toCompletableFuture().get(10, TimeUnit.SECONDS);
             var closed = runtime.continueSession(id, SessionStatus.AWAITING_EXIT).toCompletableFuture().get(10, TimeUnit.SECONDS);
             assertEquals(SessionStatus.CLOSED, closed.status());
             assertEquals(time.get(), closed.exitTime());
@@ -319,6 +320,7 @@ class MySqlRecoveryTest {
         assertEquals(SessionStatus.CANCELLED, recovered.findSession(id).orElseThrow().status());
         assertTrue(recovered.exitObservation(id).isEmpty());
         try (var runtime = new TrafficSimulationRuntime(recovered, clock, scenario, Optional::empty, ignored -> {})) {
+            runtime.scanExit(recovered.findSession(id).orElseThrow().plateNumber(), "US").toCompletableFuture().get(10, TimeUnit.SECONDS);
             var closed = runtime.continueSession(id, SessionStatus.CANCELLED).toCompletableFuture().get(10, TimeUnit.SECONDS);
             assertEquals(SessionStatus.CLOSED, closed.status());
             assertEquals(time.get(), closed.exitTime());
@@ -568,6 +570,7 @@ class MySqlRecoveryTest {
         assertEquals(List.of(PaymentStatus.FAILED, PaymentStatus.PAID), resumed.getPayments(entry.sessionId()).stream().map(Payment::status).toList());
         var exit = exitEvent(entry); // Same Instant as payment: durable sequence preserves order.
         try (var devices = bind(resumed)) {
+            resumed.readExitPlate("EAST", resumed.findSession(entry.sessionId()).orElseThrow().plateNumber(), "US");
             resumed.requestExit(entry.sessionId(), "EAST"); assertTrue(devices.gate().isOpen());
             resumed.onDeviceEvent(exit); assertFalse(devices.gate().isOpen());
         }
@@ -708,6 +711,7 @@ class MySqlRecoveryTest {
         var core = initializeMembers("standard"); var entry = memberDeparted(core, "TRANSPORT-DEMO", "DAY_1", Duration.ofDays(1));
         var recovered = EntryParkingService.recover(store, clock);
         try (var devices = bind(recovered)) {
+            recovered.readExitPlate("EAST", recovered.findSession(entry.sessionId()).orElseThrow().plateNumber(), "US");
             recovered.requestExit(entry.sessionId(), "EAST"); assertTrue(devices.gate().isOpen()); recovered.onDeviceEvent(exitEvent(entry));
         }
         var closed = EntryParkingService.recover(store, clock);
@@ -1039,6 +1043,36 @@ class MySqlRecoveryTest {
                 .filter(s -> s.spaceId().equals("ACCESS-001")).findFirst().orElseThrow().occupancy());
         assertEquals(OccupancyStatus.RESERVED, bay(cleared, entry).occupancy());
     }
+    @Test void linkedPatrolEvidenceAndExitRouteSurviveRestart() throws Exception {
+        var core = initializeComplete();
+        var entry = core.enter(completeRequest(null));
+        String bay = "ACCESS-001", sensor = "access-reader";
+        core.reportDeviceStatus(new DeviceView(sensor, DeviceView.DeviceType.SPACE_SENSOR, bay, DeviceView.Status.ONLINE, time.get(), null));
+        var officer = new SecurityReportRequest(UUID.randomUUID(), time.get(), "Patrol A", entry.sessionId(), bay,
+                SecurityReportRequest.Type.ACCESSIBILITY_MISUSE, "Officer arrived first");
+        var report = core.reportSecurityObservation(officer);
+        var observation = new DeviceEvent(UUID.randomUUID(), sensor, DeviceEventType.SPACE_ARRIVED, time.get(), entry.sessionId(), bay, null, null);
+        core.onDeviceEvent(observation);
+        var second = new SecurityReportRequest(UUID.randomUUID(), time.get(), "Patrol B", entry.sessionId(), bay,
+                officer.type(), "Independent witness");
+        assertEquals(report.incidentId(), core.reportSecurityObservation(second).incidentId());
+        core.onDeviceEvent(new DeviceEvent(UUID.randomUUID(), sensor, DeviceEventType.SPACE_LEFT, time.get(), entry.sessionId(), bay, null, null));
+        core.resolveIncident(new IncidentResolutionRequest(UUID.randomUUID(), report.incidentId(), 0, CoreRecord.Action.WAIVE_FINE, "CONTROL", "Resolved", null));
+        var gate = new SimulatedGateDevice("route-g", "OUT", clock, core);
+        var reader = new SimulatedExitSensor("route-s", "OUT", clock, core);
+        core.bindExitGate("OUT", gate, reader); gate.start(); reader.start();
+        register(core, entry); core.onDeviceEvent(event(entry, DeviceEventType.SPACE_ARRIVED));
+        core.onDeviceEvent(event(entry, DeviceEventType.SPACE_LEFT));
+        var saved = store.load().orElseThrow().snapshot().sessions().getFirst();
+        assertEquals("OUT", saved.exitRouteGate());
+        assertNotEquals(Duration.ofMinutes(15), Duration.between(saved.leaveSpaceTime(), saved.exitDeadline()));
+        var restored = EntryParkingService.recover(store, clock);
+        assertEquals(core.getSecurityReports(), restored.getSecurityReports());
+        assertEquals(saved.exitDeadline(), restored.findSession(entry.sessionId()).orElseThrow().exitDeadline());
+        assertTrue(restored.getIncidents().stream().anyMatch(i -> i.incident().id().equals(report.incidentId()) && i.fineWaived()));
+        assertEquals(report, restored.reportSecurityObservation(officer));
+    }
+
     @Test void clearedWrongBayFineSurvivesRecoveryBackupAndPayment(@TempDir Path temp) throws Exception {
         var core = initializeComplete(); var entry = core.enter(completeRequest(null));
         core.reportDeviceStatus(new DeviceView("patrol-sensor", DeviceView.DeviceType.SPACE_SENSOR, "FAR-001", DeviceView.Status.ONLINE, time.get(), null));
@@ -1146,7 +1180,9 @@ class MySqlRecoveryTest {
         recovered.checkTimeouts(); assertEquals(1, recovered.getInvoices("AUTO").getFirst().attempts());
         var gate = new SimulatedGateDevice("g-out", "OUT", clock, recovered); var sensor = new SimulatedExitSensor("s-out", "OUT", clock, recovered);
         try (var exit = new ExitDevices(gate, sensor)) {
-            recovered.bindExitGate("OUT", gate, sensor); gate.start(); sensor.start(); recovered.requestExit(entry.sessionId(), "OUT");
+            recovered.bindExitGate("OUT", gate, sensor); gate.start(); sensor.start();
+            recovered.readExitPlate("OUT", recovered.findSession(entry.sessionId()).orElseThrow().plateNumber(), "US");
+            recovered.requestExit(entry.sessionId(), "OUT");
             recovered.onDeviceEvent(new DeviceEvent(UUID.randomUUID(), "s-out", DeviceEventType.EXIT_DETECTED, time.get(), entry.sessionId(), null, null, null));
             assertEquals(SessionStatus.CLOSED, EntryParkingService.recover(store, clock).findSession(entry.sessionId()).orElseThrow().status());
         }
@@ -1219,7 +1255,9 @@ class MySqlRecoveryTest {
         var gate = new SimulatedGateDevice("g-out", "OUT", clock, core); var sensor = new SimulatedExitSensor("s-out", "OUT", clock, core);
         var exit = new DeviceEvent(UUID.randomUUID(), "s-out", DeviceEventType.EXIT_DETECTED, time.get(), entry.sessionId(), null, request.vehicle(), null);
         try (var ignored = new ExitDevices(gate, sensor)) {
-            core.bindExitGate("OUT", gate, sensor); gate.start(); sensor.start(); core.requestExit(entry.sessionId(), "OUT");
+            core.bindExitGate("OUT", gate, sensor); gate.start(); sensor.start();
+            core.readExitPlate("OUT", core.findSession(entry.sessionId()).orElseThrow().plateNumber(), "US");
+            core.requestExit(entry.sessionId(), "OUT");
             assertTrue(gate.isOpen()); core.onDeviceEvent(exit); core.onDeviceEvent(exit); assertFalse(gate.isOpen());
         }
         var recovered = EntryParkingService.recover(store, clock); recovered.onDeviceEvent(exit);

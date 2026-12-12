@@ -86,6 +86,7 @@ public final class RecoveryDemo {
             core.bindExitGate(binding.gateId(), gate, sensor);
             try (var devices = new DeviceSimulation(router)) {
                 devices.register(gate); devices.register(sensor); devices.startAll();
+                core.readExitPlate(binding.gateId(), session.plateNumber(), "US");
                 core.requestExit(session.sessionId(), binding.gateId());
                 System.out.println("\n  Gate OPEN; visit remains AWAITING_EXIT until the sensor reports crossing.");
                 sensor.simulateExit(session.sessionId()); router.verifyNoRejections();

@@ -1,3 +1,5 @@
+<!-- Team members: Yanli Zhang (2026248006), Zhuoyan Zhu (2026248025), Meizhu Pan (2026248067) -->
+
 # Core data for the GUI audit fixes
 
 Member A: Yanli Zhang (2026248006). The team leader approved these additive interfaces on

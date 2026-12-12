@@ -142,14 +142,9 @@ final class PatrolReportsPanel extends JPanel {
                 return previous.equals(new SecurityReportRequest(previous.requestId(), request.observedAt(),
                         request.operator(), request.sessionId(), request.spaceId(), request.type(), request.note()));
             }).findFirst();
-            if (replay.isPresent()) return new Result(replay.get().incidentId(), false);
-            if (request.type() != SecurityReportRequest.Type.GENERAL) {
-                var expected = CoreRecord.IncidentType.valueOf(request.type().name());
-                var existing = core.getIncidents().stream().filter(status -> !status.cleared()
-                        && status.incident().type() == expected
-                        && Objects.equals(status.incident().sessionId(), request.sessionId())
-                        && Objects.equals(status.incident().spaceId(), request.spaceId())).findFirst();
-                if (existing.isPresent()) return new Result(existing.get().incident().id(), false);
+            if (replay.isPresent()) {
+                // Repeat the same request in case a gate failed to close after the report was saved.
+                return new Result(core.reportSecurityObservation(replay.get().request()).incidentId(), false);
             }
             return new Result(core.reportSecurityObservation(request).incidentId(), true);
         }, result -> {

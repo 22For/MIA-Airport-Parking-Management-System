@@ -109,6 +109,62 @@ class OperatorManagementTest {
         }
     }
 
+    @Test void patrolFormPreservesAnOfficerMessageOnAnExistingSensorCase() throws Exception {
+        var clock = new TestClock();
+        var core = core(clock);
+        var entry = core.enter(new EntryRequest(UUID.randomUUID(), new Vehicle("PATROL-GUI", "US"), null,
+                core.halls().getFirst(), null, null, null, false, false));
+        String bay = core.dashboard().spaces().stream().filter(s -> !s.spaceId().equals(entry.spaceId())).findFirst().orElseThrow().spaceId();
+        core.reportDeviceStatus(new DeviceView("bay-reader", DeviceView.DeviceType.SPACE_SENSOR, bay, DeviceView.Status.ONLINE, clock.instant(), null));
+        core.onDeviceEvent(new mia.parking.device.DeviceEvent(UUID.randomUUID(), "bay-reader", DeviceEventType.SPACE_ARRIVED,
+                clock.instant(), entry.sessionId(), bay, null, null));
+        var original = core.getIncidents().stream().filter(i -> i.incident().type() == CoreRecord.IncidentType.WRONG_BAY)
+                .findFirst().orElseThrow().incident().id();
+        var opened = new AtomicReference<UUID>();
+        try (var tasks = new GuiTasks()) {
+            var panel = edt(() -> { var form = new PatrolReportsPanel(core, tasks, clock, opened::set); form.refreshData(); return form; });
+            await(() -> enabled(panel, "submit"));
+            edt(() -> {
+                ((JComboBox<?>) field(panel, "visit")).setSelectedIndex(1);
+                ((JComboBox<?>) field(panel, "type")).setSelectedItem(SecurityReportRequest.Type.WRONG_BAY);
+                ((JTextField) field(panel, "officer")).setText("Officer B");
+                ((JTextField) field(panel, "bay")).setText(bay);
+                ((JTextField) field(panel, "note")).setText("Vehicle observed by patrol");
+                return null;
+            });
+            click(panel, "submit");
+            await(() -> opened.get() != null);
+            assertEquals(original, opened.get());
+            assertEquals("Vehicle observed by patrol", core.getSecurityReports().getFirst().request().note());
+        }
+    }
+
+    @Test void clearedBayStillShowsInActiveReviewsUntilSecurityDecides() throws Exception {
+        var clock = new TestClock();
+        var core = core(clock);
+        var entry = core.enter(new EntryRequest(UUID.randomUUID(), new Vehicle("REVIEW-GUI", "US"), null,
+                core.halls().getFirst(), null, null, null, false, false));
+        var report = core.reportSecurityObservation(new SecurityReportRequest(UUID.randomUUID(), clock.instant(),
+                "Officer B", entry.sessionId(), "ACCESS-001", SecurityReportRequest.Type.ACCESSIBILITY_MISUSE, "Check permit"));
+        core.resolveIncident(new IncidentResolutionRequest(UUID.randomUUID(), report.incidentId(), 0,
+                CoreRecord.Action.CLEAR, "Control", "Bay is free", null));
+        try (var tasks = new GuiTasks()) {
+            var panel = edt(() -> new StoredAlertsPanel(core, tasks));
+            edt(() -> { panel.refreshData(); return null; });
+            await(() -> edt(() -> {
+                var table = (JTable) field(panel, "table");
+                return table.getRowCount() == 1 && table.getValueAt(0, 3).equals("REVIEW · CLEARED");
+            }));
+            edt(() -> {
+                panel.submitResolution(new IncidentResolutionRequest(UUID.randomUUID(), report.incidentId(), 1,
+                        CoreRecord.Action.WAIVE_FINE, "Control", "Valid permit verified", null));
+                return null;
+            });
+            await(() -> edt(() -> ((JTable) field(panel, "table")).getRowCount() == 0));
+            assertTrue(core.getIncidents().getFirst().fineWaived());
+        }
+    }
+
     @Test void timetablePublishesTheCompleteDraftAndKeepsItOnVersionConflict() throws Exception {
         var clock = new TestClock();
         var core = core(clock);

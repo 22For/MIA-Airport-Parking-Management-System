@@ -1,3 +1,5 @@
+<!-- Team members: Yanli Zhang (2026248006), Zhuoyan Zhu (2026248025), Meizhu Pan (2026248067) -->
+
 # A/C 安装交付验收 — 2026-12-11
 
 运行环境为 Windows、OpenJDK 27（编译目标 Java 25）、MySQL 8.4.13。最终运行只需 Java 和可选的 MySQL，不依赖 IntelliJ 或 Maven。
@@ -59,3 +61,5 @@ SQL 导入两个新空库后，逐表按主键比对全部行内容；14 张表�
 先合并 PR #10 的 Core/配置/打包，再将 PR #11 改为 main 并合入 GUI；没有把旧批准声称为队友对新提交的审查。
 
 构建和复现命令在 README.txt。打包脚本使用 clean package，避免重复对已包含依赖的 JAR 再次合并资源。生成的交付目录和真实 SQL 留在本机交付目录，不把运行备份/密码提交 Git。
+
+本页记录 2026 年 12 月 11 日的历史运行及当时包的摘要。当前交付的操作与验收以随包 README.txt 和本版实际测试为准。

@@ -149,7 +149,7 @@ public final class JdbcCoreStore implements CoreStore {
             c.setAutoCommit(false);
             try {
                 try (PreparedStatement s = c.prepareStatement("UPDATE " + prefix
-                        + "deployment SET revision=revision+1,format_version=? WHERE id=1 AND revision=? AND format_version IN (1,2,3,4,5,6,?)")) {
+                        + "deployment SET revision=revision+1,format_version=? WHERE id=1 AND revision=? AND format_version IN (1,2,3,4,5,6,7,?)")) {
                     s.setInt(1, ParkingSnapshot.CURRENT_VERSION); s.setLong(2, expectedRevision);
                     s.setInt(3, ParkingSnapshot.CURRENT_VERSION);
                     if (s.executeUpdate() != 1) throw new PersistenceException("Stored revision changed; recover a fresh Core before continuing");

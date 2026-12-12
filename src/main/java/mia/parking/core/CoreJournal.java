@@ -30,10 +30,17 @@ public final class CoreJournal {
     public <T extends CoreRecord> List<T> of(Class<T> type) { return byType.getOrDefault(type, List.of()).stream().map(type::cast).toList(); }
     public long sequence() { return records.values().stream().mapToLong(CoreRecord::sequence).max().orElse(0); }
     public CoreOperationsView.IncidentStatus status(CoreRecord.Incident incident) {
+        return status(incident, null);
+    }
+    CoreOperationsView.IncidentStatus status(CoreRecord.Incident incident, ParkingSession visit) {
         var decisions = of(CoreRecord.Decision.class).stream().filter(d -> d.incidentId().equals(incident.id())).toList();
+        boolean confirmed = decisions.stream().anyMatch(d -> d.action() == CoreRecord.Action.CONFIRM_FINE);
+        boolean waived = decisions.stream().anyMatch(d -> d.action() == CoreRecord.Action.WAIVE_FINE);
+        boolean departed = visit != null && visit.exitTime() != null;
+        boolean pending = visit != null && !departed && !confirmed && !waived && requiresExitReview(incident, visit);
         return new CoreOperationsView.IncidentStatus(incident, decisions.size(), decisions.stream().anyMatch(d -> d.action() == CoreRecord.Action.CLEAR),
-                decisions.stream().anyMatch(d -> d.action() == CoreRecord.Action.CONFIRM_FINE),
-                decisions.stream().map(CoreRecord.Decision::fine).reduce(BigDecimal.ZERO, BigDecimal::add));
+                confirmed, decisions.stream().map(CoreRecord.Decision::fine).reduce(BigDecimal.ZERO, BigDecimal::add),
+                waived, pending, departed);
     }
     public List<CoreOperationsView.IncidentStatus> incidents() { return of(CoreRecord.Incident.class).stream().map(this::status).toList(); }
     public FlightScheduleView flightSchedule(List<FlightView> initial) {
@@ -48,6 +55,53 @@ public final class CoreJournal {
         if (incident.type() != CoreRecord.IncidentType.SECURITY_REPORT) return incident.type().name();
         return securityReport(incident.id()).map(r -> r.request().type().name()).orElse("GENERAL");
     }
+    /** Match the officer's observation time, including reports filed after a sensor clears the bay. */
+    public Optional<UUID> reportCase(SecurityReportRequest request) {
+        if (request.type() == SecurityReportRequest.Type.GENERAL) return Optional.empty();
+        var incidents = of(CoreRecord.Incident.class).reversed();
+        for (var i : incidents) {
+            if (!matches(i, request.sessionId(), request.spaceId(), request.type().name())) continue;
+            Instant start = i.reviewId() == null ? i.at() : securityReport(i.reviewId()).orElseThrow().request().observedAt();
+            if (physical(i.type()) && covers(i, start, request.observedAt()))
+                return Optional.of(i.reviewId() == null ? i.id() : i.reviewId());
+        }
+        return patrolCase(request.sessionId(), request.spaceId(), request.type().name(), request.observedAt());
+    }
+
+    private boolean matches(CoreRecord.Incident i, UUID visit, String bay, String rule) {
+        return Objects.equals(i.sessionId(), visit) && Objects.equals(i.spaceId(), bay) && rule.equals(fineRule(i));
+    }
+
+    private boolean covers(CoreRecord.Incident i, Instant start, Instant observation) {
+        if (observation.isBefore(start)) return false;
+        return of(CoreRecord.Decision.class).stream().noneMatch(d -> d.incidentId().equals(i.id())
+                && d.action() == CoreRecord.Action.CLEAR && observation.isAfter(d.at()));
+    }
+
+    /** A patrol can arrive first. Link the next physical occurrence to that pending case only once. */
+    public Optional<UUID> patrolCase(UUID visit, String bay, String rule, Instant observed) {
+        var incidents = of(CoreRecord.Incident.class);
+        for (var i : incidents.reversed()) {
+            if (i.type() != CoreRecord.IncidentType.SECURITY_REPORT || !matches(i, visit, bay, rule)) continue;
+            var report = securityReport(i.id()).orElseThrow();
+            if (incidents.stream().noneMatch(other -> i.id().equals(other.reviewId()))
+                    && covers(i, report.request().observedAt(), observed)) return Optional.of(i.id());
+        }
+        return Optional.empty();
+    }
+
+    public boolean pendingExitReview(ParkingSession visit) {
+        return of(CoreRecord.Incident.class).stream().filter(i -> visit.sessionId().equals(i.sessionId()))
+                .anyMatch(i -> status(i, visit).exitReviewPending());
+    }
+
+    private boolean requiresExitReview(CoreRecord.Incident incident, ParkingSession visit) {
+        if (incident.reviewId() != null) return false;
+        return (incident.type() == CoreRecord.IncidentType.WRONG_BAY && visit.parkingStartTime() == null)
+                || incident.type() == CoreRecord.IncidentType.ACCESSIBILITY_MISUSE
+                || securityReport(incident.id()).filter(r -> r.request().type() != SecurityReportRequest.Type.GENERAL).isPresent();
+    }
+
     public boolean intrusion(String spaceId) {
         return !intrusions.getOrDefault(spaceId, Set.of()).isEmpty();
     }

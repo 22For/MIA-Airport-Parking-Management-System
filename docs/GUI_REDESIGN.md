@@ -1,3 +1,5 @@
+<!-- Team members: Yanli Zhang (2026248006), Zhuoyan Zhu (2026248025), Meizhu Pan (2026248067) -->
+
 # Swing operations control center
 
 This redesign is based on `feature/core` commit `8dfacf7` (PR #10). It consumes the approved read-only detail/statistics queries. The branch also includes C's optional airport name and gate-traffic queries and B's device-confirmed exit fix (`e8a24ae`, integrated as `908d8cd`). The presentation changes described below do not alter charging rules or the database schema, and add no dependencies.

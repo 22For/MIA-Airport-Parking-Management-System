@@ -337,6 +337,8 @@ class TrafficSimulationRuntimeTest {
             core.pay(new PaymentRequest(UUID.randomUUID(), id, departed.amountDue(), departed.currency(), PaymentMethod.CARD));
 
             clock.advance(Duration.ofMinutes(1));
+            assertEquals(ErrorCode.INVALID_STATE, rejection(runtime.continueSession(id, SessionStatus.AWAITING_EXIT)).code());
+            awaitResult(runtime.scanExit("MANUAL-1", "GB"));
             var closed = awaitResult(runtime.continueSession(id, SessionStatus.AWAITING_EXIT));
             assertEquals(SessionStatus.CLOSED, closed.status());
             assertEquals(clock.instant(), closed.exitTime());
@@ -369,6 +371,7 @@ class TrafficSimulationRuntimeTest {
             extendNoShow(core, id, clock.instant().plusSeconds(60));
             var next = core.enter(manualEntry("NEXT"));
             assertEquals(admitted.session().spaceId(), next.spaceId());
+            awaitResult(runtime.scanExit(admitted.session().vehicle().plateNumber(), "US"));
             var closed = awaitResult(runtime.continueSession(id, SessionStatus.CANCELLED));
             assertEquals(SessionStatus.CLOSED, closed.status());
             assertEquals(clock.instant(), closed.exitTime());

@@ -1,3 +1,5 @@
+<!-- Team members: Yanli Zhang (2026248006), Zhuoyan Zhu (2026248025), Meizhu Pan (2026248067) -->
+
 # GUI 车辆接续
 
 基于已合入 feature/gui 的 Devices 提交 5575e57（合并提交 bbd776d）。
@@ -8,8 +10,8 @@ Vehicles & Sessions → Active Vehicles：选中会话，详情下方显示 Cont
 
 - ASSIGNED：模拟到位。
 - PARKED：模拟离位，由 Core 计算费用。
-- AWAITING_EXIT：模拟实际出场，先由 Core 授权目标闸机，再由设备上报实际通过。
-- CLOSED / CANCELLED：没有可用的接续动作。
+- AWAITING_EXIT：在 Sessions & Billing 选出口、输入实际车牌和国家，点击 Read exit plate。支付余额、完成安保裁定后可以模拟出场，设备上报实际通过时间。
+- CLOSED：可查看离场记录。已实际入场的 CANCELLED 车辆经安保延期后，可在 Sessions & Billing 读牌并模拟出场。
 
 仍使用应用现有的 TrafficSimulationRuntime、Core、Clock 和场景闸机。按钮提交的是点击时选中会话的 sessionId 和界面显示的状态。自动场景车辆是否可接管由 runtime 校验。
 
@@ -17,7 +19,7 @@ Vehicles & Sessions → Active Vehicles：选中会话，详情下方显示 Cont
 
 同步异常和 CompletionStage 异常统一处理，解包 CompletionException / ExecutionException，显示 ParkingException 的错误码和消息。完成回 EDT 刷新会话、车位、账单及告警；不调用 get()/join()，也不占用 GuiTasks 工作线程等待 future。Stop/Close 沿用 Devices 的排空及取消约定。
 
-## 本机验证
+## 初版接续功能的历史验证
 
 24 项专项测试通过，0 failures / errors / skipped：
 

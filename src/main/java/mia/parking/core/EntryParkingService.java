@@ -47,6 +47,11 @@ public final class EntryParkingService implements ParkingService, MembershipMana
                 if (!resolved.isEmpty()) { saveAlerts(resolved); notify = true; }
             }
             devices.put(device.deviceId(), device);
+            if (device.operationalStatus() != DeviceView.Status.ONLINE)
+                exitBindings.forEach((gate, binding) -> {
+                    if (binding.sensor().deviceId().equals(device.deviceId()) || binding.gate().deviceId().equals(device.deviceId()))
+                        exitApproaches.remove(gate);
+                });
             if (device.operationalStatus() == DeviceView.Status.OFFLINE || device.operationalStatus() == DeviceView.Status.FAULT)
                 entranceBindings.forEach((id, binding) -> { if (binding.gate().deviceId().equals(device.deviceId())) entrancePassages.remove(id); });
             notify = true; // C refreshes live status from the same shared Core snapshot notification.
@@ -92,6 +97,7 @@ public final class EntryParkingService implements ParkingService, MembershipMana
     private java.util.function.Predicate<CoreRecord.Invoice> settlementSimulator = invoice -> true;
     private record ExitBinding(GateDevice gate, ExitSensor sensor) {}
     private final Map<String, ExitBinding> exitBindings = new LinkedHashMap<>();
+    private final Map<String, UUID> exitApproaches = new HashMap<>();
     private final Map<String, UUID> openPassages = new HashMap<>();
     private CardPaymentSimulator paymentSimulator = CardPaymentSimulator.approving();
     private final List<ParkingViewListener> listeners = new CopyOnWriteArrayList<>();
@@ -390,12 +396,19 @@ public final class EntryParkingService implements ParkingService, MembershipMana
             throw new ParkingException(ErrorCode.INVALID_STATE, "Another physical vehicle is recorded in this bay");
 
         // Commit both snapshots together; a replay must not restart the parking clock.
+        var routeBay = leaving && !layout.operations().groups().isEmpty() && !exitBindings.isEmpty() ? layout.bays().stream()
+                .filter(b -> b.space().spaceId().equals(visit.spaceId())).findFirst().orElseThrow() : null;
+        // Before a driver selects an exit, allow enough time for the farthest bound exit.
+        String routeGate = routeBay == null ? null : exitBindings.keySet().stream()
+                .max(Comparator.<String>comparingInt(g -> routeBay.group().distancesToGates().get(g))
+                        .thenComparing(Comparator.naturalOrder())).orElseThrow();
         ParkingSession updatedVisit = new ParkingSession(visit.sessionId(), visit.vehicle(), visit.registeredUserId(),
                 visit.membershipNumber(), visit.flightNumber(), visit.hall(), visit.airline(), visit.plannedDuration(),
                 visit.chargingRequired(), visit.accessibilityRequired(), visit.spaceId(),
                 leaving ? SessionStatus.AWAITING_EXIT : SessionStatus.PARKED, visit.entryTime(), visit.arrivalDeadline(),
                 leaving ? visit.parkingStartTime() : observed, leaving ? observed : null,
-                leaving ? observed.plus(exitGrace) : null, null, visit.pricingSchemeId(), visit.selectedTariffOptionId());
+                leaving ? observed.plus(layout.operations().arrivalWindow(routeBay, routeGate, exitGrace)) : null,
+                null, visit.pricingSchemeId(), visit.selectedTariffOptionId(), routeGate);
         ParkingSpaceState updatedBay = new ParkingSpaceState(bay.spaceId(),
                 leaving ? OccupancyStatus.FREE : OccupancyStatus.OCCUPIED, bay.operation(),
                 leaving ? null : visit.sessionId(), bay.version() + 1, now);
@@ -496,7 +509,13 @@ public final class EntryParkingService implements ParkingService, MembershipMana
         }
     }
 
-    @Override public PaymentResult pay(PaymentRequest request) {
+    @Override public PaymentResult pay(PaymentRequest request) { return pay(request, null); }
+
+    @Override public PaymentResult payAtExit(PaymentRequest request, String gateId) {
+        return pay(request, Objects.requireNonNull(gateId));
+    }
+
+    private PaymentResult pay(PaymentRequest request, String gateId) {
         Objects.requireNonNull(request);
         PaymentResult result;
         synchronized (this) {
@@ -508,6 +527,8 @@ public final class EntryParkingService implements ParkingService, MembershipMana
                 return prior.result();
             }
             ParkingSession visit = requireSession(request.sessionId());
+            if (gateId != null && !visit.sessionId().equals(exitApproaches.get(gateId)))
+                throw new ParkingException(ErrorCode.INVALID_STATE, "Read the matching plate at this exit before payment");
             if (journal.of(CoreRecord.Accrual.class).stream().anyMatch(a -> a.sessionId().equals(visit.sessionId())
                     && a.category() == MemberCategory.SUBSCRIBER && journal.credit(visit.sessionId(), Long.MAX_VALUE, clock.instant()).compareTo(a.amount()) < 0))
                 throw new ParkingException(ErrorCode.PAYMENT_REQUIRED, "Retry the subscriber invoice before paying any separate fines");
@@ -568,6 +589,45 @@ public final class EntryParkingService implements ParkingService, MembershipMana
         exitBindings.put(gateId, new ExitBinding(gate, sensor));
     }
 
+    /** The approach reader supplies a plate and country. A session chosen in the GUI is never identity evidence. */
+    @Override public synchronized SessionView readExitPlate(String gateId, String plate, String country) {
+        ensureUsable();
+        var binding = exitBindings.get(gateId);
+        if (binding == null) throw new ParkingException(ErrorCode.INVALID_REQUEST, "Unknown exit lane");
+        exitApproaches.remove(gateId);
+        requireDevice(binding.sensor().deviceId(), DeviceView.DeviceType.EXIT_SENSOR, gateId, true);
+        var matches = sessions.values().stream().filter(s -> s.status() == SessionStatus.AWAITING_EXIT
+                || s.status() == SessionStatus.CANCELLED && (journal.exitLimit(s).isAfter(s.arrivalDeadline())
+                        || journal.of(CoreRecord.Traffic.class).stream().anyMatch(t -> t.passed() && s.sessionId().equals(t.sessionId()))))
+                .filter(s -> s.vehicle().plateNumber().equalsIgnoreCase(plate) && s.vehicle().countryCode().equalsIgnoreCase(country))
+                .toList();
+        UUID identified = matches.size() == 1 ? matches.getFirst().sessionId() : null;
+        var open = openPassages.get(gateId);
+        if (open != null && clock.instant().isAfter(journal.exitLimit(requireSession(open)))) {
+            retireExpiredPassage(gateId, open);
+        } else if (open != null && !open.equals(identified)) {
+            closeExit(gateId, open);
+            throw new ParkingException(ErrorCode.INVALID_STATE, "Another vehicle is awaiting passage at this exit");
+        }
+        if (identified == null) throw new ParkingException(ErrorCode.INVALID_REQUEST, "Plate does not identify one departing visit");
+        exitApproaches.put(gateId, identified);
+        return findSession(identified).orElseThrow();
+    }
+
+    private void closeExit(String gate, UUID sessionId) {
+        try { exitBindings.get(gate).gate().command(GateCommand.CLOSE); }
+        catch (RuntimeException failure) {
+            recordGateFailure(sessionId, exitBindings.get(gate).gate().deviceId(), "Could not close revoked exit authorization");
+            throw new ParkingException(ErrorCode.DEVICE_FAILURE, "Exit gate did not acknowledge CLOSE");
+        }
+    }
+
+    private void retireExpiredPassage(String gateId, UUID sessionId) {
+        closeExit(gateId, sessionId);
+        openPassages.remove(gateId, sessionId);
+        saveAlerts(resolveAlerts(AlertView.Type.GATE_FAILURE, sessionId, exitBindings.get(gateId).gate().deviceId(), clock.instant()));
+    }
+
     @Override public void requestExit(UUID sessionId, String gateId) {
         try { synchronized (this) { requestExitLocked(sessionId, gateId); } }
         finally { if (!persistenceFailed) publish(); }
@@ -591,6 +651,8 @@ public final class EntryParkingService implements ParkingService, MembershipMana
         if (journal.incidents().stream().anyMatch(i -> visit.sessionId().equals(i.incident().sessionId())
                 && CoreJournal.physical(i.incident().type()) && !i.cleared()))
             throw new ParkingException(ErrorCode.INVALID_STATE, "Security must resolve the physical parking incident");
+        if (journal.pendingExitReview(visit))
+            throw new ParkingException(ErrorCode.INVALID_STATE, "Security must confirm or waive the reported violation before exit");
         if (now.isAfter(journal.exitLimit(visit)))
             throw new ParkingException(ErrorCode.DEADLINE_EXCEEDED, "Exit deadline exceeded; automatic opening is blocked");
         ExitBinding binding = exitBindings.get(gateId);
@@ -600,20 +662,15 @@ public final class EntryParkingService implements ParkingService, MembershipMana
         UUID inProgress = openPassages.get(gateId);
         if (inProgress != null && now.isAfter(journal.exitLimit(requireSession(inProgress)))) {
             // Reconnection is not an exit observation. Retire expired permission only after CLOSE succeeds.
-            try { binding.gate().command(GateCommand.CLOSE); }
-            catch (RuntimeException ex) {
-                recordGateFailure(inProgress, binding.gate().deviceId(), "Cannot CLOSE expired exit authorization");
-                throw new ParkingException(ErrorCode.DEVICE_FAILURE,
-                        "Cannot release expired authorization: exit gate rejected CLOSE: " + binding.gate().deviceId());
-            }
-            openPassages.remove(gateId, inProgress);
-            saveAlerts(resolveAlerts(AlertView.Type.GATE_FAILURE, inProgress, binding.gate().deviceId(), now));
+            retireExpiredPassage(gateId, inProgress);
             inProgress = null;
         }
         if (inProgress != null && !inProgress.equals(sessionId))
             throw new ParkingException(ErrorCode.INVALID_STATE, "Another passage is already awaiting confirmation at this gate");
         if (openPassages.entrySet().stream().anyMatch(e -> !e.getKey().equals(gateId) && e.getValue().equals(sessionId)))
             throw new ParkingException(ErrorCode.INVALID_STATE, "This visit already has an open passage at another gate");
+        if (!sessionId.equals(exitApproaches.get(gateId)))
+            throw new ParkingException(ErrorCode.INVALID_STATE, "Read the vehicle plate at this exit before requesting authorization");
         try { binding.gate().command(GateCommand.OPEN); }
         catch (RuntimeException ex) {
             recordGateFailure(sessionId, binding.gate().deviceId(), "Exit gate rejected OPEN");
@@ -675,7 +732,7 @@ public final class EntryParkingService implements ParkingService, MembershipMana
                 visit.membershipNumber(), visit.flightNumber(), visit.hall(), visit.airline(), visit.plannedDuration(),
                 visit.chargingRequired(), visit.accessibilityRequired(), visit.spaceId(), SessionStatus.CLOSED,
                 visit.entryTime(), visit.arrivalDeadline(), visit.parkingStartTime(), visit.leaveSpaceTime(),
-                visit.exitDeadline() == null ? visit.arrivalDeadline() : visit.exitDeadline(), observed, visit.pricingSchemeId(), visit.selectedTariffOptionId());
+                visit.exitDeadline() == null ? visit.arrivalDeadline() : visit.exitDeadline(), observed, visit.pricingSchemeId(), visit.selectedTariffOptionId(), visit.exitRouteGate());
         BigDecimal paidAtObservation = payments.values().stream().map(ParkingSnapshot.AcceptedPayment::payment)
                 .filter(p -> p.sessionId().equals(visit.sessionId()) && p.status() == PaymentStatus.PAID
                         && !p.paidAt().isAfter(observed))
@@ -693,6 +750,8 @@ public final class EntryParkingService implements ParkingService, MembershipMana
         processedEvents.put(event.eventId(), event);
         exits.put(visit.sessionId(), evidence);
         financialSequence = evidence.sequence();
+        exitApproaches.remove(gateId);
+        exitApproaches.values().removeIf(visit.sessionId()::equals);
         Set<String> closeGates = new LinkedHashSet<>();
         closeGates.add(gateId);
         openPassages.forEach((id, pendingVisit) -> { if (pendingVisit.equals(visit.sessionId())) closeGates.add(id); });
@@ -900,16 +959,28 @@ public final class EntryParkingService implements ParkingService, MembershipMana
         return policy.use() == needed;
     }
     private Comparator<AirportLayout.Bay> allocationOrder(OperationsRules.Destination destination, Duration planned, Instant now) {
-        Map<String, String> groups = new HashMap<>(); layout.bays().forEach(b -> groups.put(b.space().spaceId(), b.group().groupId()));
-        Map<String, Long> recent = new HashMap<>();
+        Map<String, AirportLayout.Bay> byId = new HashMap<>();
+        layout.bays().forEach(b -> byId.put(b.space().spaceId(), b));
+        Map<String, NavigableSet<Integer>> recent = new HashMap<>();
         if (!layout.operations().groups().isEmpty()) sessions.values().stream().filter(s -> s.status() == SessionStatus.ASSIGNED
                 && !s.entryTime().isBefore(now.minus(layout.operations().dispersionWindow())))
-                .forEach(s -> recent.merge(groups.get(s.spaceId()), 1L, Long::sum));
+                .map(s -> byId.get(s.spaceId()))
+                .forEach(b -> recent.computeIfAbsent(b.group().groupId(), key -> new TreeSet<>()).add(b.position()));
         boolean far = destination.preferFar() || (!layout.operations().groups().isEmpty() && planned.compareTo(layout.operations().longStayThreshold()) > 0);
         Comparator<AirportLayout.Bay> distance = Comparator.comparingInt(b -> b.group().distancesToHalls().get(destination.hall().id()) * (far ? -1 : 1));
-        Comparator<AirportLayout.Bay> dispersion = Comparator.comparingLong(b -> recent.getOrDefault(b.group().groupId(), 0L));
+        Comparator<AirportLayout.Bay> dispersion = Comparator.comparingInt(b -> {
+            var positions = recent.get(b.group().groupId());
+            return positions == null ? 0 : positions.size();
+        });
         return (destination.urgent() ? distance.thenComparing(dispersion) : dispersion.thenComparing(distance))
-                .thenComparing(b -> b.space().spaceId());
+                .thenComparing(Comparator.<AirportLayout.Bay>comparingInt(b -> {
+                    var positions = recent.get(b.group().groupId());
+                    if (positions == null) return Integer.MAX_VALUE;
+                    var left = positions.floor(b.position());
+                    var right = positions.ceiling(b.position());
+                    return Math.min(left == null ? Integer.MAX_VALUE : b.position() - left,
+                            right == null ? Integer.MAX_VALUE : right - b.position());
+                }).reversed()).thenComparing(b -> b.space().spaceId());
     }
     private CoreOperationsView.ZoneCapacity zoneCapacity(String zone, ParkingSpaceState replacement) {
         int total = 0, occupied = 0, reserved = 0, disabled = 0;
@@ -969,7 +1040,11 @@ public final class EntryParkingService implements ParkingService, MembershipMana
             ensureUsable(); Objects.requireNonNull(request);
             var prior = journal.find(request.requestId());
             if (prior.isPresent()) {
-                if (prior.get() instanceof CoreRecord.SecurityReport r && r.request().equals(request)) return r;
+                if (prior.get() instanceof CoreRecord.SecurityReport r && r.request().equals(request)) {
+                    if (request.sessionId() != null && journal.pendingExitReview(requireSession(request.sessionId())))
+                        withdrawExit(request.sessionId());
+                    return r;
+                }
                 throw new ParkingException(ErrorCode.DUPLICATE_CONFLICT, "Operational request ID reused");
             }
             Instant now = clock.instant();
@@ -987,14 +1062,30 @@ public final class EntryParkingService implements ParkingService, MembershipMana
             if (request.type() == SecurityReportRequest.Type.ACCESSIBILITY_MISUSE && layout.bays().stream()
                     .noneMatch(b -> b.space().spaceId().equals(request.spaceId()) && b.space().accessible()))
                 throw new ParkingException(ErrorCode.INVALID_REQUEST, "The reported space is not accessible");
-            var incident = new CoreRecord.Incident(UUID.randomUUID(), now, financialSequence + 2,
-                    CoreRecord.IncidentType.SECURITY_REPORT, null, request.sessionId(), request.spaceId(), null,
-                    visit == null ? null : visit.vehicle(), request.type() + " reported by " + request.operator() + ": " + request.note());
-            result = new CoreRecord.SecurityReport(request.requestId(), now, financialSequence + 1, request, incident.id());
-            persist(new CoreStore.Change(null, null, null, null).withJournal(List.of(result, incident)));
+            var linked = journal.reportCase(request);
+            UUID caseId = linked.orElseGet(UUID::randomUUID);
+            result = new CoreRecord.SecurityReport(request.requestId(), now, financialSequence + 1, request, caseId);
+            if (linked.isPresent()) {
+                persist(new CoreStore.Change(null, null, null, null).withJournal(List.of(result)));
+            } else {
+                var incident = new CoreRecord.Incident(caseId, now, financialSequence + 2,
+                        CoreRecord.IncidentType.SECURITY_REPORT, null, request.sessionId(), request.spaceId(), null,
+                        visit == null ? null : visit.vehicle(), request.type() + " reported by " + request.operator() + ": " + request.note());
+                persist(new CoreStore.Change(null, null, null, null).withJournal(List.of(result, incident)));
+            }
+            if (visit != null && journal.pendingExitReview(visit)) withdrawExit(visit.sessionId());
         }
         publish(); return result;
     }
+
+    private void withdrawExit(UUID sessionId) {
+        for (var gate : List.copyOf(openPassages.keySet())) if (sessionId.equals(openPassages.get(gate))) {
+            closeExit(gate, sessionId);
+            openPassages.remove(gate, sessionId);
+            exitApproaches.remove(gate);
+        }
+    }
+
     @Override public synchronized List<CoreOperationsView.SpacePolicy> getSpacePolicies() {
         ensureUsable(); return layout.bays().stream().map(b -> {
             var p = layout.operations().rule(b.group().groupId()); return new CoreOperationsView.SpacePolicy(b.space().spaceId(), p.use(), p.vehicles());
@@ -1048,7 +1139,8 @@ public final class EntryParkingService implements ParkingService, MembershipMana
         };
         return new OperationsDetailsView.SessionDetails(now, balance, visit, sessionEligibility.get(sessionId), charge, exitLimit,
                 getAlerts().stream().filter(a -> a.active() && sessionId.equals(a.sessionId())).toList(),
-                journal.incidents().stream().filter(i -> !i.cleared() && sessionId.equals(i.incident().sessionId())).toList());
+                journal.of(CoreRecord.Incident.class).stream().filter(i -> sessionId.equals(i.sessionId()))
+                        .map(i -> journal.status(i, session)).filter(i -> !i.cleared() || i.exitReviewPending()).toList());
     }
     @Override public synchronized OperationsDetailsView.BayDetails getBayDetails(String spaceId) {
         ensureUsable();
@@ -1072,7 +1164,11 @@ public final class EntryParkingService implements ParkingService, MembershipMana
                         && (a.sessionId() == null || relatedIds.contains(a.sessionId()))).toList(),
                 open.stream().filter(i -> i.incident().sessionId() == null || relatedIds.contains(i.incident().sessionId())).toList());
     }
-    @Override public synchronized List<CoreOperationsView.IncidentStatus> getIncidents() { ensureUsable(); return journal.incidents(); }
+    @Override public synchronized List<CoreOperationsView.IncidentStatus> getIncidents() {
+        ensureUsable();
+        return journal.of(CoreRecord.Incident.class).stream()
+                .map(i -> journal.status(i, i.sessionId() == null ? null : sessions.get(i.sessionId()))).toList();
+    }
     @Override public synchronized CoreOperationsView.Statistics statistics(Instant from, Instant to, Duration step) {
         ensureUsable(); return CoreStatistics.calculate(from, to, step, clock.instant(), layout, sessions.values(), journal, alerts.values());
     }
@@ -1108,11 +1204,13 @@ public final class EntryParkingService implements ParkingService, MembershipMana
         List<CoreRecord> records = new ArrayList<>(); long seq = financialSequence;
         if (existing.isEmpty()) {
             records.add(new CoreRecord.Incident(UUID.randomUUID(), event.occurredAt(), ++seq, CoreRecord.IncidentType.WRONG_BAY,
-                    event.eventId(), visit.sessionId(), event.spaceId(), event.deviceId(), visit.vehicle(), "Vehicle observed outside its assigned bay; security review required"));
+                    event.eventId(), visit.sessionId(), event.spaceId(), event.deviceId(), visit.vehicle(), "Vehicle observed outside its assigned bay; security review required",
+                    journal.patrolCase(visit.sessionId(), event.spaceId(), "WRONG_BAY", event.occurredAt()).orElse(null)));
             boolean accessible = layout.bays().stream().anyMatch(b -> b.space().spaceId().equals(event.spaceId()) && b.space().accessible());
             if (accessible && !visit.accessibilityRequired()) records.add(new CoreRecord.Incident(UUID.randomUUID(), event.occurredAt(), ++seq,
                     CoreRecord.IncidentType.ACCESSIBILITY_MISUSE, event.eventId(), visit.sessionId(), event.spaceId(), event.deviceId(), visit.vehicle(),
-                    "Accessible-bay use requires security verification before a fine can be confirmed"));
+                    "Accessible-bay use requires security verification before a fine can be confirmed",
+                    journal.patrolCase(visit.sessionId(), event.spaceId(), "ACCESSIBILITY_MISUSE", event.occurredAt()).orElse(null)));
         }
         persist(new CoreStore.Change(null, null, null, event).withJournal(records)); processedEvents.put(event.eventId(), event);
         var zones = zoneChanges(null, financialSequence);
@@ -1142,7 +1240,14 @@ public final class EntryParkingService implements ParkingService, MembershipMana
             if (prior.isPresent()) {
                 if (prior.get() instanceof CoreRecord.Decision d && d.incidentId().equals(request.incidentId()) && d.expectedVersion() == request.expectedVersion()
                         && d.action() == request.action() && d.operator().equals(request.operator()) && d.note().equals(request.note())
-                        && Objects.equals(d.exitPermitUntil(), request.exitPermitUntil())) return d;
+                        && Objects.equals(d.exitPermitUntil(), request.exitPermitUntil())) {
+                    if (d.fine().signum() > 0) {
+                        var incident = (CoreRecord.Incident) journal.find(d.incidentId()).orElseThrow();
+                        var visit = requireSession(incident.sessionId());
+                        if (remainingDue(visit, clock.instant()).signum() > 0) withdrawExit(visit.sessionId());
+                    }
+                    return d;
+                }
                 throw new ParkingException(ErrorCode.DUPLICATE_CONFLICT, "Operational request ID reused");
             }
             var incident = journal.find(request.incidentId()).filter(CoreRecord.Incident.class::isInstance).map(CoreRecord.Incident.class::cast)
@@ -1150,11 +1255,17 @@ public final class EntryParkingService implements ParkingService, MembershipMana
             var status = journal.status(incident); Instant now = clock.instant(); BigDecimal fine = BigDecimal.ZERO;
             if (status.version() != request.expectedVersion()) throw new ParkingException(ErrorCode.INVALID_STATE, "Incident version changed; refresh before acting");
             if (request.action() == CoreRecord.Action.CLEAR && status.cleared()) throw new ParkingException(ErrorCode.INVALID_STATE, "Incident is already cleared");
+            if (request.action() == CoreRecord.Action.CONFIRM_FINE || request.action() == CoreRecord.Action.WAIVE_FINE) {
+                if (incident.reviewId() != null)
+                    throw new ParkingException(ErrorCode.INVALID_STATE, "Review the linked patrol case " + incident.reviewId());
+                if (incident.sessionId() == null || status.fineConfirmed() || status.fineWaived())
+                    throw new ParkingException(ErrorCode.INVALID_STATE, "This case has no outstanding penalty decision");
+                if (request.action() == CoreRecord.Action.WAIVE_FINE && !Set.of("WRONG_BAY","ACCESSIBILITY_MISUSE","LATE_EXIT").contains(journal.fineRule(incident)))
+                    throw new ParkingException(ErrorCode.INVALID_REQUEST, "This incident has no fine to waive");
+                if (request.action() == CoreRecord.Action.CONFIRM_FINE && requireSession(incident.sessionId()).status() == SessionStatus.CLOSED)
+                    throw new ParkingException(ErrorCode.INVALID_STATE, "A new exit fine cannot be assessed after physical departure");
+            }
             if (request.action() == CoreRecord.Action.CONFIRM_FINE) {
-                // CLEAR records that the physical obstruction ended. It does not waive a later
-                // verified violation; the control centre may confirm it before or after departure.
-                if (status.fineConfirmed() || incident.sessionId() == null)
-                    throw new ParkingException(ErrorCode.INVALID_STATE, "No new fine can be confirmed for this incident");
                 fine = layout.operations().fines().get(journal.fineRule(incident));
                 if (fine == null || fine.signum() <= 0) throw new ParkingException(ErrorCode.INVALID_REQUEST, "No positive fine is configured for this incident type");
                 if (fine.stripTrailingZeros().scale() > currency.getDefaultFractionDigits())
@@ -1172,6 +1283,7 @@ public final class EntryParkingService implements ParkingService, MembershipMana
             persist(new CoreStore.Change(null, null, null, null).withJournal(List.of(result)));
             var zones = zoneChanges(null, financialSequence);
             if (!zones.isEmpty()) persist(new CoreStore.Change(null, null, null, null).withJournal(zones));
+            if (fine.signum() > 0) withdrawExit(incident.sessionId());
         }
         publish(); return result;
     }

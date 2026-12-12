@@ -41,7 +41,9 @@ class TrafficSimulationDemoTest {
                 scenario, log::add);
         var visits = visits(core);
         assertEquals(8, visits.size());
-        assertEquals(6, visits.stream().filter(v -> v.session().status() == SessionStatus.CLOSED).count());
+        assertEquals(5, visits.stream().filter(v -> v.session().status() == SessionStatus.CLOSED).count());
+        assertEquals(SessionStatus.AWAITING_EXIT, byPlate(visits, "FLOW-3-1").session().status(),
+                "The accessible-bay incident requires a security decision before exit");
         var first = byPlate(visits, "FLOW-1-1");
         var commercial = byPlate(visits, "FLOW-2-1");
         assertTrue(first.session().parkingStartTime().isBefore(commercial.session().parkingStartTime()));

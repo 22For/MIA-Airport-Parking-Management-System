@@ -263,6 +263,7 @@ final class TrafficRun implements AutoCloseable {
             log(vehicle.plateNumber() + " refused: " + refusal.code());
             return;
         }
+        log(vehicle.plateNumber() + " driver directions: " + entry.directions());
         passEntrance(entry.sessionId(), vehicle);
         scenarioVisits.add(entry.sessionId());
         log(vehicle.plateNumber() + " entered for " + hall + ", assigned " + entry.spaceId());
@@ -322,11 +323,11 @@ final class TrafficRun implements AutoCloseable {
     }
 
     private void exit(Visit visit) {
-        var session = session(visit);
+        var session = readExit(visit.vehicle(), visit.entry().sessionId());
         if (session.amountDue().signum() > 0) {
             checkClosing();
-            var payment = core.pay(new PaymentRequest(UUID.randomUUID(), session.sessionId(), session.amountDue(),
-                    session.currency(), PaymentMethod.CARD));
+            var payment = core.payAtExit(new PaymentRequest(UUID.randomUUID(), session.sessionId(), session.amountDue(),
+                    session.currency(), PaymentMethod.CARD), scenario.exitGateId());
             if (payment.status() != PaymentStatus.PAID) throw new IllegalStateException("Simulated payment failed");
         }
         try {
@@ -346,6 +347,20 @@ final class TrafficRun implements AutoCloseable {
         entryTerminal.simulateEntrancePassage(sessionId, vehicle);
         verifyDevices();
         if (entranceGate.isOpen()) throw new IllegalStateException("Entrance stayed open after crossing");
+    }
+
+    SessionView scanExit(String plate, String country) {
+        checkClosing();
+        startDevices();
+        return exitSensor.readApproach(core, plate, country);
+    }
+
+    private SessionView readExit(Vehicle vehicle, UUID expectedSession) {
+        checkClosing();
+        var bill = exitSensor.readApproach(core, vehicle.plateNumber(), vehicle.countryCode());
+        if (!bill.sessionId().equals(expectedSession))
+            throw new ParkingException(ErrorCode.INVALID_REQUEST, "Exit reader identified a different visit");
+        return bill;
     }
 
     private void passExit(UUID sessionId, Vehicle vehicle) {

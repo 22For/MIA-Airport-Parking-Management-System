@@ -1,3 +1,5 @@
+<!-- Team members: Yanli Zhang (2026248006), Zhuoyan Zhu (2026248025), Meizhu Pan (2026248067) -->
+
 # 会员与异常处置 GUI
 
 对应 PR #8 的补充要求（2026-12-05）。运行入口仍为 `mia.parking.gui.ParkingDashboardApp`。

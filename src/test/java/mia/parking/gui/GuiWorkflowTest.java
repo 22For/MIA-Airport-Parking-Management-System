@@ -60,9 +60,18 @@ class GuiWorkflowTest {
                 assertTrue(app.core.getPayments(id).isEmpty());
                 assertTrue(app.core.exitObservation(id).isEmpty());
                 var history = history(frame); selectVisit(history,"CONTINUE-GUI");
+                assertFalse(enabled(history,"payButton"));
+                scanPlate(history, "CONTINUE-GUI");
                 await(() -> enabled(history,"payButton")); click(history,"payButton");
                 await(() -> app.core.findSession(id).orElseThrow().amountDue().signum()==0);
-                await(() -> enabled(history,"passExitButton")); click(history,"passExitButton");
+                await(() -> enabled(history,"passExitButton"));
+                edt(() -> {
+                    history.refreshData();
+                    var pass = (JButton) field(history, "passExitButton");
+                    assertTrue(pass.isEnabled(), "Background polling must not interrupt a valid exit");
+                    pass.doClick();
+                    return null;
+                });
                 await(() -> app.core.findSession(id).orElseThrow().status()==SessionStatus.CLOSED);
                 await(() -> rowStatus(history,"CONTINUE-GUI").equals("CLOSED"));
                 assertEquals(1,app.core.getPayments(id).size());
@@ -92,6 +101,7 @@ class GuiWorkflowTest {
                 await(() -> app.core.findSession(visit.sessionId()).orElseThrow().status() == SessionStatus.AWAITING_EXIT);
                 await(() -> rowStatus(history, visit.plateNumber()).equals("AWAITING_EXIT"));
                 selectVisit(history, visit.plateNumber());
+                scanPlate(history, visit.plateNumber());
                 await(() -> enabled(history, "payButton"));
                 click(history, "payButton");
                 await(() -> app.core.findSession(visit.sessionId()).orElseThrow().amountDue().signum() == 0);

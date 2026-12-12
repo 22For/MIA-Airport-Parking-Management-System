@@ -80,6 +80,7 @@ class GuiMySqlRecoveryTest {
                 await(() -> app.core.findSession(sessionId).orElseThrow().status() == SessionStatus.AWAITING_EXIT);
                 var history = history(frame);
                 selectVisit(history, plate);
+                scanPlate(history, plate);
                 await(() -> enabled(history, "payButton"));
                 click(history, "payButton");
                 await(() -> app.core.findSession(sessionId).orElseThrow().amountDue().signum() == 0);

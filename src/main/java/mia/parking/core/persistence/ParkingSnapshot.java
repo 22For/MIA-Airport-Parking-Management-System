@@ -15,6 +15,7 @@ import mia.parking.device.DeviceEvent;
 import mia.parking.domain.ParkingSession;
 import mia.parking.domain.ParkingSpaceState;
 import mia.parking.domain.Payment;
+import mia.parking.dto.CoreRecord;
 import mia.parking.dto.EntryRequest;
 import mia.parking.dto.EntryResult;
 import mia.parking.dto.PaymentRequest;
@@ -28,7 +29,7 @@ public record ParkingSnapshot(int formatVersion, String airportJson, String pric
         List<ParkingSession> sessions, List<AcceptedEntry> entries, List<DeviceEvent> events,
         List<AcceptedPayment> payments, List<ObservedExit> exits,
         List<MemberDirectory.Profile> members, List<SessionEligibility> sessionEligibility, OperationsSnapshot operations) {
-    public static final int CURRENT_VERSION = 7;
+    public static final int CURRENT_VERSION = 8;
     /** Recovery must not move simulated time backwards after an accelerated run. Scheduled flights are not observations. */
     public Instant latestObservation(Instant now) {
         var times = new java.util.ArrayList<Instant>(); times.add(Objects.requireNonNull(now));
@@ -99,6 +100,10 @@ public record ParkingSnapshot(int formatVersion, String airportJson, String pric
         sessionEligibility = List.copyOf(sessionEligibility == null && formatVersion < 3 ? List.of() : sessionEligibility);
         if (operations == null && formatVersion < 4) operations = OperationsSnapshot.empty();
         Objects.requireNonNull(operations);
+        if (formatVersion < 8 && (sessions.stream().anyMatch(s -> s.exitRouteGate() != null)
+                || operations.journal().stream().anyMatch(r -> r instanceof CoreRecord.Incident i && i.reviewId() != null
+                    || r instanceof CoreRecord.Decision d && d.action() == CoreRecord.Action.WAIVE_FINE)))
+            throw new IllegalArgumentException("Exit routes and linked reviews require format 8");
         if (formatVersion < 7 && operations.journal().stream().anyMatch(r ->
                 r instanceof mia.parking.dto.CoreRecord.ZoneChange z && z.occupiedBasis()))
             throw new IllegalArgumentException("Older snapshots cannot contain occupancy-based zone records");

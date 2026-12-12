@@ -1,8 +1,12 @@
-# MIA Airport Parking Management System — shared starter
+# MIA Airport Parking Management System
 
 - Team member 1 / Core: Yanli Zhang (2026248006)
 - Team member 2 / Devices: Zhuoyan Zhu (2026248025)
 - Team member 3 / GUI: Meizhu Pan (2026248067)
+
+The same team authored the strict JSON fixtures in `src/test/resources` and the
+configuration files listed under `files/config`. The resource archive includes
+the team details in `files/TEAM.txt`.
 
 ## Run the integrated Swing GUI
 
@@ -154,7 +158,8 @@ Each call performs one step on the traffic worker using the existing devices and
 | `AWAITING_EXIT` | Request authorization at the configured exit and report actual passage after Core opens the gate. |
 | `CANCELLED` | For a visit with a recorded entrance and no recorded exit, request the same authorization and report actual passage. |
 
-Use the existing billing controls to settle the balance before continuing an exit.
+First call `traffic.scanExit(observedPlate, countryCode)` or use **Read exit plate**
+in Sessions & Billing. Settle the identified balance before continuing an exit.
 Core applies the effective exit deadline, including any extension granted by security.
 The returned `CompletionStage<SessionView>` carries the updated visit or a rejection from Core.
 From Swing, disable the action while it is pending and dispatch the result back to the EDT
@@ -184,6 +189,23 @@ Earlier milestone validation: **238 tests passed, 0 failures/errors/skips**, inc
 when the dedicated test database environment is enabled. New coverage includes month-end renewal,
 declined/replayed/concurrent purchases, timeout boundaries, device faults, atomic rollback,
 unknown commit outcomes, storage upgrades and old/new backup restoration.
+
+## Exit and patrol operations
+
+The simulator sends driver directions at admission. Simultaneous requests for the same hall
+spread across suitable groups and within each group by distance along the row.
+For an operating layout with bound exits the departure deadline uses the farthest eligible
+bound exit distance, configured driving speed and buffer. Legacy layouts and deployments
+without an exit binding keep their grace duration. Restart preserves the original deadline.
+
+An approaching vehicle supplies its plate and country at the exit before the simulation pays.
+The reader identifies a single departing visit. In Sessions & Billing, enter the observed
+plate and country, select the lane and use **Read exit plate**, then pay and authorize.
+Physical passage is a subsequent sensor event. In Alerts & Incidents, record **CONFIRM_FINE**
+or **WAIVE_FINE** for reported violations before departure. A sensor releasing a bay does
+not settle the fine. Patrol Reports retains multiple officers' observations of one occurrence.
+The default traffic scenario now leaves the accessible-bay visitor pending review alongside
+the deliberate arrival and exit timeouts.
 
 ## Member pricing and backup recovery
 

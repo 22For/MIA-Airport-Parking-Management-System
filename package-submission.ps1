@@ -1,3 +1,4 @@
+# Team members: Yanli Zhang (2026248006), Zhuoyan Zhu (2026248025), Meizhu Pan (2026248067)
 param(
     [Parameter(Mandatory=$true)][string]$OutputDirectory,
     [string]$DbSql,
@@ -38,9 +39,10 @@ try {
             }
         } finally { $zip.Dispose(); $stream.Dispose() }
     }
-    $miaSources = @($miaTracked | Where-Object { $_ -match '^src/(main|test)/java/.+\.java$|^src/(main|test)/resources/|^docs/.+\.(md|patch)$|^(pom.xml|README.md|README.txt|package-submission.ps1)$' })
-    $miaResources = @($miaTracked | Where-Object { $_ -match '^files/(config|resources)/' })
+    $miaSources = @($miaTracked | Where-Object { $_ -match '^src/(main|test)/java/.+\.java$|^src/(main|test)/resources/|^docs/.+\.(md|patch)$|^(pom.xml|README.md|README.txt|FIELD_REFERENCE.md|package-submission.ps1)$' })
+    $miaResources = @($miaTracked | Where-Object { $_ -match '^files/((config|resources)/|TEAM\.txt$)' })
     if (!$miaSources -or !$miaResources) { throw 'No tracked source/configuration files found.' }
+    if ($miaSources | Where-Object { $_ -in $miaResources }) { throw 'Archive paths must be disjoint for extraction into one folder.' }
     Write-MiaZip 'sources.zip' $miaSources
     Write-MiaZip 'files.zip' $miaResources
     if ($DbSql) { Copy-Item -LiteralPath $DbSql -Destination (Join-Path $miaOutput 'db.sql') }
@@ -49,6 +51,14 @@ try {
         Copy-Item -LiteralPath $SampleDbSql -Destination $miaSampleOutput
         $miaFlightSetup = [IO.File]::ReadAllText((Join-Path $miaRoot 'files/resources/sample-timetable-on-import.sql'))
         [IO.File]::AppendAllText($miaSampleOutput, [Environment]::NewLine + $miaFlightSetup, [Text.UTF8Encoding]::new($false))
+    }
+    if ($DbSql -or $SampleDbSql) {
+        $sqlFile = Join-Path $miaOutput 'db.sql'
+        $text = [IO.File]::ReadAllText($sqlFile)
+        $header = '-- Team members: Yanli Zhang (2026248006), Zhuoyan Zhu (2026248025), Meizhu Pan (2026248067)'
+        if (!$text.StartsWith($header)) {
+            [IO.File]::WriteAllText($sqlFile, $header + [Environment]::NewLine + $text, [Text.UTF8Encoding]::new($false))
+        }
     }
     Write-Output "Prepared: $miaOutput"
     Write-Output 'Still required: final project-report.pdf with the Youku video URL.'

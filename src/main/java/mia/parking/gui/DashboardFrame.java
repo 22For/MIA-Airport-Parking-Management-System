@@ -644,7 +644,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
                     if (shutdownStarted.get()) return;
                     refresh();
                     storedAlerts.refreshData();
-                });
+                }, trafficRuntime);
         return historyBilling;
     }
 

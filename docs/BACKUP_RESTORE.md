@@ -1,3 +1,5 @@
+<!-- Team members: Yanli Zhang (2026248006), Zhuoyan Zhu (2026248025), Meizhu Pan (2026248067) -->
+
 # Application backup and restore
 
 Normal restart reads the existing database using `RecoveryDemo resume`. Backup recovery is a

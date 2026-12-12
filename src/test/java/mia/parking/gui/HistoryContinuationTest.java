@@ -132,6 +132,7 @@ class HistoryContinuationTest {
             var sensor = new SimulatedExitSensor("history-exit", "OUT", clock, core);
             try {
                 core.bindExitGate("OUT", gate, sensor); gate.start(); sensor.start();
+                core.readExitPlate("OUT", core.findSession(entry.sessionId()).orElseThrow().plateNumber(), "US");
                 core.requestExit(entry.sessionId(), "OUT");
                 core.onDeviceEvent(new DeviceEvent(UUID.randomUUID(), "history-exit", DeviceEventType.EXIT_DETECTED,
                         clock.instant(), entry.sessionId(), null,

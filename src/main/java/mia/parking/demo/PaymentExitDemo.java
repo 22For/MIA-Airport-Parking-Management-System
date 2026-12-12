@@ -93,6 +93,7 @@ public final class PaymentExitDemo {
             require(view(core, entry).amountDue().compareTo(fee) == 0, "Travel must not extend parking billing");
 
             out.accept("\n  [3] Reach exit after 5 min; try opening before payment");
+            core.readExitPlate(binding.gateId(), "PAYMENT-DEMO", "US");
             try { core.requestExit(entry.sessionId(), binding.gateId()); throw new IllegalStateException("Unpaid gate opened"); }
             catch (ParkingException ex) { require(ex.code() == ErrorCode.PAYMENT_REQUIRED, "Expected payment check"); }
             require(!gate.isOpen(), "Unpaid gate must remain closed");
@@ -100,13 +101,13 @@ public final class PaymentExitDemo {
 
             out.accept("\n  [4] Simulate a declined card, then retry with a new request ID");
             core.setCardPaymentSimulator(request -> false);
-            var failed = core.pay(payment(core, entry));
+            var failed = core.payAtExit(payment(core, entry), binding.gateId());
             require(failed.status() == PaymentStatus.FAILED && failed.receipt() == null, "Decline must not produce a receipt");
             out.accept("  First attempt: FAILED | Balance: " + failed.remainingDue());
             core.setCardPaymentSimulator(request -> true);
-            var request = payment(core, entry); var paid = core.pay(request);
+            var request = payment(core, entry); var paid = core.payAtExit(request, binding.gateId());
             require(paid.status() == PaymentStatus.PAID && view(core, entry).amountDue().signum() == 0, "Payment must settle balance");
-            require(core.pay(request).equals(paid) && core.getPayments(entry.sessionId()).size() == 2, "Replay must not charge twice");
+            require(core.payAtExit(request, binding.gateId()).equals(paid) && core.getPayments(entry.sessionId()).size() == 2, "Replay must not charge twice");
             out.accept("  New attempt  : PAID (simulated) | Balance: " + paid.remainingDue());
             out.accept("  Replay same request: same receipt, no extra payment");
 

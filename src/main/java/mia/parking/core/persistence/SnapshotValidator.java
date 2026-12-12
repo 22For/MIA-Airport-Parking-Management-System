@@ -49,6 +49,8 @@ public final class SnapshotValidator {
             var expectedDeadline = crossing == null ? session.entryTime().plus(layout.operations().arrivalWindow(bay, request.entranceGateId(), snapshot.arrivalWindow()))
                     : crossing.occurredAt().plus(layout.operations().arrivalWindow(bay, crossing.gateId(), snapshot.arrivalWindow()));
             require(session.arrivalDeadline().equals(expectedDeadline), "Invalid arrival deadline");
+            if (session.exitRouteGate() != null)
+                require(session.leaveSpaceTime() != null && layout.gates().contains(session.exitRouteGate()), "Invalid saved exit route");
             switch (session.status()) {
                 case ASSIGNED, CANCELLED -> require(session.parkingStartTime() == null && session.leaveSpaceTime() == null
                         && session.exitDeadline() == null && session.exitTime() == null, "Assigned session has parking timestamps");
@@ -67,7 +69,7 @@ public final class SnapshotValidator {
                     if (session.status() == SessionStatus.PARKED)
                         require(session.leaveSpaceTime() == null && session.exitDeadline() == null, "Parked session has departure timestamps");
                     else require(session.leaveSpaceTime() != null && !session.leaveSpaceTime().isBefore(session.parkingStartTime())
-                            && session.leaveSpaceTime().plus(snapshot.exitGrace()).equals(session.exitDeadline()), "Invalid departure timestamps");
+                            && session.leaveSpaceTime().plus(layout.operations().arrivalWindow(bay, session.exitRouteGate(), snapshot.exitGrace())).equals(session.exitDeadline()), "Invalid departure timestamps");
                 }
                 default -> throw new PersistenceException("Unsupported saved session state: " + session.status());
             }
