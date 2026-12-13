@@ -15,7 +15,7 @@ import mia.parking.domain.*;
 import mia.parking.dto.*;
 import mia.parking.service.*;
 
-/** Uses the application's Core; prices and entitlement dates are never calculated by the GUI. */
+/** Uses the application's Core; subscriber terms propose dates and Core validates eligibility. */
 final class MemberManagementPanel extends JPanel {
     private final MembershipManagementService core;
     private final GuiTasks tasks;
@@ -26,6 +26,15 @@ final class MemberManagementPanel extends JPanel {
     private final JTextField number = new JTextField(), name = new JTextField();
     private final UtcDateTimePicker from, until;
     private final JComboBox<MemberCategory> category = new JComboBox<>(MemberCategory.values());
+    private enum Term {
+        CUSTOM("Custom dates", 0), MONTH("Monthly", 1), QUARTER("Quarterly", 3), YEAR("Annual", 12);
+        final String label;
+        final int months;
+        Term(String label, int months) { this.label = label; this.months = months; }
+        @Override public String toString() { return label; }
+        Instant end(Instant start) { return start.atOffset(ZoneOffset.UTC).plusMonths(months).toInstant(); }
+    }
+    private final JComboBox<Term> term = new JComboBox<>(Term.values());
     private final JCheckBox enabled = new JCheckBox("Enabled", true);
     private final JComboBox<MonthlyPlanView> plans = new JComboBox<>();
     private final JButton save = new JButton("Save member"), buy = new JButton("Purchase / renew (simulated card)");
@@ -53,12 +62,20 @@ final class MemberManagementPanel extends JPanel {
         addRow(form, 0, new JLabel("Member number"), number);
         addRow(form, 1, new JLabel("Display name"), name);
         addRow(form, 2, new JLabel("Category"), category);
-        addRow(form, 3, new JLabel("Valid from (UTC)"), from);
-        addRow(form, 4, new JLabel("Valid until (UTC)"), until);
+        addRow(form, 3, new JLabel("Subscriber plan"), term);
+        term.setSelectedItem(Term.YEAR);
+        term.addActionListener(e -> updateTerm());
+        category.addActionListener(e -> {
+            term.setSelectedItem(Term.CUSTOM);
+            controls();
+        });
+        from.onEdit(this::updateTerm);
+        addRow(form, 4, new JLabel("Valid from (UTC)"), from);
+        addRow(form, 5, new JLabel("Valid until (UTC)"), until);
         until.setToolTipText("Membership expires at the selected time; that instant is not included.");
-        addRow(form, 5, enabled, save);
-        addRow(form, 6, new JLabel("Monthly plan"), plans);
-        addRow(form, 7, create, buy);
+        addRow(form, 6, enabled, save);
+        addRow(form, 7, new JLabel("Monthly plan"), plans);
+        addRow(form, 8, create, buy);
         UiTheme.button(save, true); UiTheme.button(create, false); UiTheme.button(buy, false);
         plans.setRenderer(new DefaultListCellRenderer() {
             @Override public Component getListCellRendererComponent(JList<?> l, Object v, int i, boolean s, boolean f) {
@@ -103,27 +120,43 @@ final class MemberManagementPanel extends JPanel {
         c.anchor = GridBagConstraints.WEST; c.insets = new Insets(5, 0, 5, 16); form.add(label, c);
         c.gridx = 1; c.weightx = 1; c.fill = GridBagConstraints.HORIZONTAL; c.insets = new Insets(5, 0, 5, 0); form.add(field, c);
     }
+    private void updateTerm() {
+        Term plan = (Term) term.getSelectedItem();
+        if (plan != Term.CUSTOM) until.setInstant(plan.end(from.getInstant()));
+        controls();
+    }
+
     private void newMember() {
         selected = null; table.clearSelection(); number.setEditable(true); number.setText(""); name.setText("");
         category.setSelectedItem(MemberCategory.SUBSCRIBER); enabled.setSelected(true);
         Instant start = clock.instant().truncatedTo(ChronoUnit.SECONDS);
         from.setInstant(start); until.setInstant(start.atOffset(ZoneOffset.UTC).plusYears(1).toInstant());
+        term.setSelectedItem(Term.YEAR);
         purchases.setRowCount(0); message.setForeground(UiTheme.MUTED); message.setText("New member - complete the details, then Save member.");
         controls(); number.requestFocusInWindow();
     }
     private void controls() {
         boolean available = core != null && !busy;
         save.setEnabled(available && pendingPurchase == null);
-        buy.setEnabled(available && pendingUpdate == null && selected != null && plans.getSelectedItem() != null);
+        buy.setEnabled(available && pendingUpdate == null && selected != null
+                && selected.category() == MemberCategory.PROFESSIONAL_TRANSPORT
+                && category.getSelectedItem() == MemberCategory.PROFESSIONAL_TRANSPORT && plans.getSelectedItem() != null);
         reload.setEnabled(available); create.setEnabled(available && pendingPurchase == null && pendingUpdate == null);
         table.setEnabled(available && pendingPurchase == null && pendingUpdate == null);
         for (Component c : new Component[]{number,name,from,until,category,enabled,plans})
             c.setEnabled(available && pendingPurchase == null && pendingUpdate == null);
+        plans.setEnabled(category.isEnabled() && category.getSelectedItem() == MemberCategory.PROFESSIONAL_TRANSPORT);
+        term.setEnabled(category.isEnabled() && category.getSelectedItem() == MemberCategory.SUBSCRIBER);
+        until.setEnabled(category.isEnabled() && term.getSelectedItem() == Term.CUSTOM);
     }
     private void showMember(MemberAccountView m) {
         selected = m; number.setText(m.membershipNumber()); number.setEditable(false);
         name.setText(m.user() == null ? "" : m.user().displayName()); category.setSelectedItem(m.category());
-        from.setInstant(m.validFrom()); until.setInstant(m.validUntil()); enabled.setSelected(m.enabled()); controls();
+        from.setInstant(m.validFrom()); until.setInstant(m.validUntil()); enabled.setSelected(m.enabled());
+        if (m.category() == MemberCategory.SUBSCRIBER)
+            for (Term plan : Term.values())
+                if (plan != Term.CUSTOM && plan.end(m.validFrom()).equals(m.validUntil())) term.setSelectedItem(plan);
+        controls();
     }
     void refreshData() {
         if (core == null || busy) return;

@@ -4,6 +4,12 @@
 - Team member 2 / Devices: Zhuoyan Zhu (2026248025)
 - Team member 3 / GUI: Meizhu Pan (2026248067)
 
+## Following a vehicle
+
+Open **Active Parking → New Parking Session** to assign a vehicle. Follow the same plate in **Simulation Center** to inspect entrance, bay and exit events. Use **Show Bay** to check the physical space. After leaving the bay, read the plate at the exit, settle any balance, authorize exit and simulate the crossing. Reading another plate at the same exit replaces the previous match across both Simulation Center and Sessions & Billing.
+
+The default desktop scenario `files/config/traffic-showcase.json` schedules 24 visits across all six halls with at most 20 concurrent journeys. The compact command-line example uses `traffic-scenario.json`. The mixed and member scenarios are optional. Review membership warnings before running and inspect the results for refusals or outstanding cases. See [README.txt](README.txt) for setup and controls.
+
 The same team authored the strict JSON fixtures in `src/test/resources` and the
 configuration files listed under `files/config`. The resource archive includes
 the team details in `files/TEAM.txt`.
@@ -12,7 +18,7 @@ the team details in `files/TEAM.txt`.
 
 Run **`mia.parking.gui.ParkingDashboardApp`** in IntelliJ with JDK 25 or newer and the repository
 root as the working directory. Empty Program arguments load `airport-10000.json`,
-`pricing-operations.json` and `traffic-scenario.json` from `files/config`.
+`pricing-operations.json` and `traffic-showcase.json` from `files/config`.
 The default airport contains **10,000 bays across 3 geographical zones and 39 groups**, with the
 same parking-category proportions in each zone. Each group's `numberOfSpaces`
 is used unchanged. The Dashboard pages 8 bays; Parking Spaces pages 50. These are display

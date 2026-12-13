@@ -17,8 +17,9 @@ public final class PeriodicBackup implements AutoCloseable {
     private final Duration interval;
     private final ScheduledExecutorService worker;
     private Instant next;
-    private Path lastArchive;
-    private Exception failure;
+    // The Swing status view must not wait for a database export to finish.
+    private volatile Path lastArchive;
+    private volatile Exception failure;
     private boolean closed;
 
     public PeriodicBackup(CoreStore store, Path directory, Clock clock, Duration interval, Duration polling) {
@@ -38,7 +39,7 @@ public final class PeriodicBackup implements AutoCloseable {
             lastArchive = file; failure = null; next = clock.instant().plus(interval);
         } catch (Exception ex) { failure = ex; }
     }
-    public synchronized Optional<Path> lastArchive() { return Optional.ofNullable(lastArchive); }
-    public synchronized Optional<Exception> failure() { return Optional.ofNullable(failure); }
+    public Optional<Path> lastArchive() { return Optional.ofNullable(lastArchive); }
+    public Optional<Exception> failure() { return Optional.ofNullable(failure); }
     @Override public synchronized void close() { closed = true; worker.shutdown(); }
 }

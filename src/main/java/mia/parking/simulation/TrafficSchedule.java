@@ -35,6 +35,10 @@ final class TrafficSchedule {
         return action.task();
     }
 
+    void cancelVehicle(Runnable task) {
+        if (actions.removeIf(a -> a.type() == Type.VEHICLE && a.task() == task)) vehicleTasks--;
+    }
+
     void stopAdmissions() {
         actions.removeIf(action -> action.type() == Type.ADMISSION || action.type() == Type.FAULT);
     }

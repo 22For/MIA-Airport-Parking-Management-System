@@ -1,0 +1,30 @@
+{
+  "speed": 0,
+  "entranceGateId": "IN",
+  "exitGateId": "OUT",
+  "maxConcurrentVehicles": 5,
+  "guidedToBaySeconds": 12,
+  "guidedToExitSeconds": 8,
+  "flows": [
+    {
+      "count": 1, "hallId": "H1", "vehicleKind": "CAR",
+      "startSeconds": 0, "toBaySeconds": 12, "parkingSeconds": 100, "toExitSeconds": 18
+    },
+    {
+      "count": 1, "hallId": "H2", "vehicleKind": "MOTORCYCLE",
+      "startSeconds": 8, "toBaySeconds": 15, "parkingSeconds": 70, "toExitSeconds": 12
+    },
+    {
+      "count": 1, "hallId": "H1", "vehicleKind": "COMMERCIAL",
+      "startSeconds": 16, "toBaySeconds": 20, "parkingSeconds": 95, "toExitSeconds": 20
+    },
+    {
+      "count": 1, "hallId": "H2", "vehicleKind": "CAR", "chargingRequired": true,
+      "startSeconds": 24, "toBaySeconds": 14, "parkingSeconds": 120, "toExitSeconds": 16
+    },
+    {
+      "count": 1, "hallId": "H1", "vehicleKind": "CAR", "accessibilityRequired": true,
+      "startSeconds": 32, "toBaySeconds": 10, "parkingSeconds": 90, "toExitSeconds": 15
+    }
+  ]
+}

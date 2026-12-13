@@ -62,6 +62,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     private final GuiTasks guiTasks = new GuiTasks();
     private final AtomicReference<DashboardView> pendingSnapshot = new AtomicReference<>();
     private final AtomicBoolean snapshotQueued = new AtomicBoolean();
+    private final AtomicBoolean pollRequested = new AtomicBoolean();
     private List<Hall> configuredHalls;
     private List<ZoneView> configuredZones;
     private List<String> configuredGates;
@@ -69,6 +70,8 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     private HistoryBillingPanel historyBilling;
     private StoredAlertsPanel storedAlerts;
     private final JLabel operationStatus = new JLabel("Ready");
+    private final JLabel entryFeedback = new JLabel();
+    private final JButton newParkingButton = primaryButton("New parking session");
     private final JButton entrySaveButton = new JButton("Assign parking");
     private boolean bayDialogOpening;
     private final JButton openAssignedBay = UiTheme.button("Show assigned bay", false);
@@ -111,10 +114,20 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
             new String[]{"Device", "Location", "Status"}, 0) {
         @Override public boolean isCellEditable(int row, int column) { return false; }
     };
-    private final DefaultTableModel securityDeviceModel = new DefaultTableModel(
-            new String[]{"Device ID / type", "Location", "Status", "Last self-test", "Last result"}, 0) {
+    private static final class DeviceRows extends DefaultTableModel {
+        DeviceRows() {
+            super(new String[]{"Device ID / type", "Location", "Status", "Last self-test", "Last result"}, 0);
+        }
         @Override public boolean isCellEditable(int row, int column) { return false; }
-    };
+
+        // Reapply the operator's filter once per snapshot, not once per sensor.
+        void replace(List<Object[]> rows) {
+            dataVector.clear();
+            for (var row : rows) dataVector.add(convertToVector(row));
+            fireTableDataChanged();
+        }
+    }
+    private final DeviceRows securityDeviceModel = new DeviceRows();
     private final DefaultTableModel incidentModel = new DefaultTableModel(
             new String[]{"Time", "Severity", "Source", "Message"}, 0) {
         @Override public boolean isCellEditable(int row, int column) { return false; }
@@ -128,6 +141,8 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     private final JButton activateDevice = UiTheme.button("Activate device", false);
     private final JButton deactivateDevice = UiTheme.button("Deactivate device", false);
     private final JLabel deviceCommandStatus = new JLabel(" ");
+    private final JTextField deviceSearch = new JTextField(16);
+    private final JButton locateDeviceBay = UiTheme.button("Show bay", false);
     private List<DeviceView> securityDevices = List.of();
     private boolean deviceCommandPending;
     private final SimulatedPatrolRadio patrolRadio = new SimulatedPatrolRadio();
@@ -160,11 +175,12 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     private DashboardView latestSnapshot;
     private Map<UUID, String> sessionDestinations = Map.of();
     private Map<String, CoreRecord.Capacity> zoneCapacityStates = Map.of();
-    private record DisplaySnapshot(DashboardView dashboard, Map<UUID, String> destinations,
+    private record DisplaySnapshot(DashboardView dashboard, Map<UUID, VehicleKind> kinds, Map<UUID, String> destinations,
             Map<String, CoreRecord.Capacity> capacities, List<AlertView> alerts,
             List<CoreOperationsView.IncidentStatus> incidents) {}
     private final java.util.concurrent.ConcurrentMap<String, DeviceView> pendingDevices = new java.util.concurrent.ConcurrentHashMap<>();
     private final AtomicBoolean devicesQueued = new AtomicBoolean();
+    private final JButton returnFromBay = UiTheme.button("Return to Simulation Center", false);
     private final ParkingGridPanel spacesGrid = new ParkingGridPanel();
     private final DefaultListModel<LiveEvent> recentFeedModel = new DefaultListModel<>();
     private JList<LiveEvent> recentFeedList;
@@ -181,6 +197,11 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     private List<CoreOperationsView.IncidentStatus> currentIncidents = List.of();
     private StatisticsPanel statisticsPanel;
     private TrafficPanel trafficPanel;
+    private SimulationCenter center;
+    private DriveOptionsPanel driveOptions;
+    private final JButton trafficConfig = UiTheme.button("Traffic configuration…", false);
+    private final JCheckBox guided = new JCheckBox("Guided arrival");
+    private boolean rebuildingVehicles;
     private AuditTrailPanel auditPanel;
     private PatrolReportsPanel patrolReports;
     private FlightTimetablePanel flightTimetable;
@@ -221,6 +242,8 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         durationField.setToolTipText("Optional duration matching the selected package, e.g. 30m, 1.5h or 3d; leave blank to use the package.");
         grid.setSpaceOperationHandler(this::setSelectedSpaceOperation);
         spacesGrid.setSpaceOperationHandler(status -> setSpaceOperation(spacesGrid, status));
+        grid.syncWith(spacesGrid);
+        spacesGrid.syncWith(grid);
         grid.setConfiguredZones(configuredZones); spacesGrid.setConfiguredZones(configuredZones);
         if (service instanceof CoreOperationsService operations) guiTasks.submit(operations::getSpacePolicies,
                 policies -> { grid.setSpacePolicies(policies); spacesGrid.setSpacePolicies(policies); },
@@ -241,6 +264,11 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         setMinimumSize(new Dimension(980, 640)); setSize(1440, 940); setLocationRelativeTo(null);
         buildUi(); refresh(); subscription = service.subscribe(this);
         patrolSubscription = service.subscribe(patrolRadio);
+        if (service instanceof CoreOperationsService operations)
+            guiTasks.submit(operations::patrolHistory, history -> {
+                patrolRadio.restore(history);
+                refreshPatrolInbox();
+            }, failure -> System.err.println("Could not load patrol history: " + failure.getMessage()));
         updateClockLabel();
         demoClockTimer = new javax.swing.Timer(1000, e -> {
             updateClockLabel();
@@ -279,6 +307,23 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         dashboardContent.add(buildRecentActivity());
         dashboardScroll.setBorder(null); dashboardScroll.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
         dashboardScroll.getVerticalScrollBar().setUnitIncrement(24); pageDeck.add(dashboardScroll, "Dashboard");
+        if (trafficRuntime != null && service instanceof CoreOperationsService) {
+            center = new SimulationCenter(service, trafficRuntime, guiTasks, simulationClock, () -> {
+                guided.setSelected(true);
+                navigateTo("New parking session");
+            }, id -> {
+                navigateTo("Parking Spaces");
+                spacesGrid.selectSpace(id);
+                returnFromBay.setVisible(true);
+            }, incident -> {
+                navigateTo("Alerts & Incidents");
+                if (incident != null) storedAlerts.showIncident(incident);
+                else storedAlerts.refreshData();
+            });
+            pageDeck.add(page("Simulation Center",
+                    "Select a vehicle to follow its journey. Start simulation runs the traffic configured in Settings → System & Simulation.", center),
+                    "Simulation Center");
+        }
         JPanel active = new JPanel(new BorderLayout(0, 12)); active.setOpaque(false);
         active.add(buildMetricStrip(new String[]{"Parked now", "Reserved / pending", "Awaiting exit", "Sessions in current view"}, vehicleMetricValues), BorderLayout.NORTH);
         active.add(buildActiveVehiclesTab());
@@ -288,7 +333,13 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         var spacesScroll = new JScrollPane(spaceContent, ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED,
                 ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
         spacesScroll.setBorder(null);
-        pageDeck.add(page("Parking Spaces", "Live bay occupancy, observed vehicles and space availability.", spacesScroll), "Parking Spaces");
+        var bayPage = new JPanel(new BorderLayout(0, 6));
+        bayPage.setOpaque(false);
+        bayPage.add(spacesScroll);
+        returnFromBay.setVisible(false);
+        returnFromBay.addActionListener(e -> navigateTo("Simulation Center"));
+        bayPage.add(returnFromBay, BorderLayout.SOUTH);
+        pageDeck.add(page("Parking Spaces", "Live bay occupancy, observed vehicles and space availability.", bayPage), "Parking Spaces");
         pageDeck.add(page("Sessions & Billing", "Registration, physical movement, parking charges and member invoices.", buildSessionHistoryTab()), "Sessions & Billing");
         pageDeck.add(page("Members & Plans", "Manage member eligibility and transport operator monthly plans.", new MemberManagementPanel(service, guiTasks, simulationClock)), "Members & Plans");
         storedAlerts = new StoredAlertsPanel(service, guiTasks, () -> {
@@ -298,6 +349,12 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         });
         JPanel safety = new JPanel(new BorderLayout(0, 12)); safety.setOpaque(false);
         safety.add(buildMetricStrip(new String[]{"Active alerts", "Open incidents", "Devices online", "Device faults"}, securityMetricValues), BorderLayout.NORTH);
+        storedAlerts.setClock(simulationClock);
+        if (center != null) {
+            var back = UiTheme.button("Return to Simulation Center", false);
+            back.addActionListener(e -> navigateTo("Simulation Center"));
+            safety.add(back, BorderLayout.SOUTH);
+        }
         safety.add(storedAlerts); pageDeck.add(page("Alerts & Incidents", "Persisted conditions and security decisions. Acknowledging an incident does not clear it.", safety), "Alerts & Incidents");
         patrolReports = new PatrolReportsPanel(service, guiTasks, simulationClock, id -> {
             navigateTo("Alerts & Incidents");
@@ -324,7 +381,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         pageDeck.add(buildSettingsPage("System & Simulation", buildSimulationTab()), "System & Simulation");
         flightTimetable = new FlightTimetablePanel(service, configuredHalls, guiTasks, simulationClock, () -> auditPanel.refreshData());
         pageDeck.add(page("Flight Timetable", "Edit a draft and publish the complete airport timetable.", flightTimetable), "Flight Timetable");
-        pageDeck.add(page("New parking session", "Simulate arrival information. Core selects the bay; this does not confirm physical parking.", buildAddParkingPage()), "New parking session");
+        pageDeck.add(page("New parking session", center == null ? "Assign a bay and confirm arrival separately." : "Guided arrival scans the plate, opens the entrance and drives to the assigned bay. Leave unchecked to reserve only.", buildAddParkingPage()), "New parking session");
         JTabbedPane activityTabs = new JTabbedPane(); activityTabs.addTab("Live feed", buildEventPanel());
         auditPanel = new AuditTrailPanel(service, guiTasks); activityTabs.addTab("Recorded operations", auditPanel);
         pageDeck.add(page("Activity log", "Live feed retains the latest 300 messages; recorded operations come from Core history.", activityTabs), "Activity log");
@@ -345,7 +402,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         });
         hallChoice.setRenderer(new DefaultListCellRenderer() {
             @Override public Component getListCellRendererComponent(JList<?> l, Object value, int i, boolean selected, boolean focus) {
-                return super.getListCellRendererComponent(l, value == null ? "Resolve from flight / airline" : "Hall " + value, i, selected, focus);
+                return super.getListCellRendererComponent(l, value == null ? "Choose a hall or enter a flight / airline below" : "Hall " + value, i, selected, focus);
             }
         });
     }
@@ -364,6 +421,8 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         JPanel side = new JPanel(); side.setBackground(Color.WHITE); side.setBorder(new EmptyBorder(8, 10, 12, 10)); side.setLayout(new BoxLayout(side, BoxLayout.Y_AXIS));
         addNavigationSection(side, "OVERVIEW");
         addNavigationLink(side, "Dashboard", "Dashboard");
+        if (trafficRuntime != null && service instanceof CoreOperationsService)
+            addNavigationLink(side, "Simulation Center", "Simulation Center");
         addNavigationSection(side, "OPERATIONS");
         addNavigationLink(side, "Active Parking", "Active Parking");
         addNavigationLink(side, "Parking Spaces", "Parking Spaces");
@@ -462,6 +521,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     }
 
     void navigateTo(String page) {
+        returnFromBay.setVisible(false);
         activePage = switch (page) {
             case "Vehicles & Sessions", "Active Vehicles" -> "Active Parking";
             case "Session History & Billing" -> "Sessions & Billing";
@@ -473,7 +533,13 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
             case "Airport Information" -> "Settings";
             default -> page;
         };
+        if (activePage.equals("New parking session") && entrySaveButton.isEnabled()) {
+            entryFeedback.setVisible(false);
+            if (center != null) guided.setSelected(true);
+        }
         pageLayout.show(pageDeck, activePage);
+        if (center != null && activePage.equals("Simulation Center") && latestSnapshot != null)
+            center.update(latestSnapshot, currentAlerts, currentIncidents);
         if (pageGroups.containsKey(activePage)) expandedGroup = pageGroups.get(activePage);
         if (activePage.equals("Traffic")) trafficPanel.refresh();
         if (activePage.equals("Statistics")) statisticsPanel.refreshData();
@@ -483,7 +549,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
             refreshPatrolInbox();
         }
         if (activePage.equals("Flight Timetable")) flightTimetable.refreshData();
-        if (activePage.equals("Settings")) refreshSettings();
+        if (activePage.equals("Settings") || activePage.equals("System & Simulation")) refreshSettings();
         refreshSidebar();
     }
 
@@ -603,14 +669,26 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         filter.addActionListener(e -> applyFilter.run());
         toolbar.add(filter, BorderLayout.CENTER);
         JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0)); actions.setOpaque(false); actions.add(search);
-        JButton add = primaryButton("New parking session"); add.addActionListener(e -> navigateTo("New parking session")); actions.add(add); toolbar.add(actions, BorderLayout.EAST);
+        JButton journey = UiTheme.button("Vehicle journey", false);
+        journey.addActionListener(e -> {
+            var selected = selectedActiveSession();
+            if (selected == null) selectedSessionLabel.setText("Select a vehicle to follow its journey.");
+            else JourneyMonitor.open(this, service, trafficRuntime, guiTasks, simulationClock, selected.sessionId());
+        });
+        if (service instanceof CoreOperationsService) actions.add(journey);
+        newParkingButton.addActionListener(e -> navigateTo("New parking session"));
+        actions.add(newParkingButton); toolbar.add(actions, BorderLayout.EAST);
 
         styleTable(activeVehicleTable, 36);
         activeVehicleTable.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
         int[] columnWidths = {155, 155, 70, 125, 145, 175};
         for (int i=0;i<columnWidths.length;i++) activeVehicleTable.getColumnModel().getColumn(i).setPreferredWidth(columnWidths[i]);
         activeVehicleTable.getSelectionModel().addListSelectionListener(e -> {
-            if (!e.getValueIsAdjusting()) updateSelectedSessionDetails();
+            if (!e.getValueIsAdjusting()) {
+                updateSelectedSessionDetails();
+                var target = selectedActiveSession();
+                if (!rebuildingVehicles && target != null) grid.selectSpace(target.spaceId());
+            }
         });
         JScrollPane tableScroll = UiTheme.tableScroll(activeVehicleTable, "No current parking visits", "Start simulation or create a new parking session.");
         tableScroll.setBorder(BorderFactory.createLineBorder(new Color(224, 231, 240)));
@@ -622,7 +700,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         selectedSessionLabel.setFont(selectedSessionLabel.getFont().deriveFont(12f));
         details.add(selectedSessionLabel, BorderLayout.CENTER);
         continueVisitPanel = new ContinueVisitPanel(guiTasks,
-                trafficRuntime == null ? null : trafficRuntime::continueSession, () -> {
+                trafficRuntime == null ? null : trafficRuntime::advanceVisit, () -> {
                     if (shutdownStarted.get()) return;
                     refresh();
                     historyBilling.refreshData();
@@ -679,7 +757,37 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         JScrollPane tableScroll = UiTheme.tableScroll(securityDeviceTable, "No device reports yet", "Start simulation to connect the configured gates and sensors.");
         tableScroll.setBorder(BorderFactory.createLineBorder(new Color(224, 231, 240)));
         tableScroll.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_AS_NEEDED);
-        panel.add(note, BorderLayout.NORTH);
+        var filters = new JPanel(new UiTheme.WrapLayout(6, 0));
+        filters.setOpaque(false);
+        filters.add(new JLabel("ID, type, bay or status"));
+        filters.add(deviceSearch);
+        var search = UiTheme.button("Search", false);
+        var reset = UiTheme.button("Clear", false);
+        filters.add(search);
+        filters.add(reset);
+        filters.add(locateDeviceBay);
+        var sorter = new TableRowSorter<>(securityDeviceModel);
+        securityDeviceTable.setRowSorter(sorter);
+        search.addActionListener(e -> {
+            String query = deviceSearch.getText().strip();
+            sorter.setRowFilter(query.isEmpty() ? null
+                    : RowFilter.regexFilter("(?i)" + java.util.regex.Pattern.quote(query), 0, 1, 2));
+            updateBayDeviceControls();
+        });
+        deviceSearch.addActionListener(e -> search.doClick(0));
+        reset.addActionListener(e -> {
+            deviceSearch.setText("");
+            search.doClick(0);
+        });
+        locateDeviceBay.addActionListener(e -> selectedSecurityDevice().ifPresent(device -> {
+            navigateTo("Parking Spaces");
+            spacesGrid.selectSpace(device.locationId());
+        }));
+        var header = new JPanel(new BorderLayout(0, 6));
+        header.setOpaque(false);
+        header.add(note, BorderLayout.NORTH);
+        header.add(filters);
+        panel.add(header, BorderLayout.NORTH);
         panel.add(tableScroll, BorderLayout.CENTER);
         var commands = new JPanel(new UiTheme.WrapLayout(6, 0));
         commands.setOpaque(false);
@@ -711,6 +819,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     private void updateBayDeviceControls() {
         var selected = selectedSecurityDevice().filter(device -> device.deviceType() == DeviceView.DeviceType.CAMERA
                 || device.deviceType() == DeviceView.DeviceType.SPACE_SENSOR);
+        locateDeviceBay.setEnabled(selected.isPresent());
         boolean available = trafficRuntime != null && !deviceCommandPending && !shutdownStarted.get();
         activateDevice.setEnabled(available && selected.filter(d -> d.operationalStatus() == DeviceView.Status.OFFLINE).isPresent());
         deactivateDevice.setEnabled(available && selected.filter(d -> d.operationalStatus() == DeviceView.Status.ONLINE).isPresent());
@@ -731,8 +840,45 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         });
     }
 
+    private boolean checkingTraffic;
     private void startTrafficSimulation() {
-        if (trafficRuntime == null) return;
+        if (trafficRuntime == null || checkingTraffic) return;
+        if (trafficRuntime.hasPendingScenario() && JOptionPane.showConfirmDialog(this,
+                "Starting replaces the previous pending arrivals. To review or load them first, open "
+                        + "Settings > System & Simulation > Traffic configuration. Start the selected plan?",
+                "Pending arrivals", JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return;
+        if (!trafficRuntime.includesMembers()) {
+            startCheckedTraffic();
+            return;
+        }
+        checkingTraffic = true;
+        refreshTrafficRuntimeStatus();
+        guiTasks.submit(trafficRuntime::membershipWarnings, warnings -> {
+            try {
+                if (!warnings.isEmpty()) {
+                    var list = new JTextArea(String.join("\n", warnings), Math.min(9, warnings.size() + 1), 50);
+                    list.setEditable(false);
+                    list.setLineWrap(true);
+                    list.setWrapStyleWord(true);
+                    list.setCaretPosition(0);
+                    Object[] content = {"Some scheduled vehicles may be refused at entry.", new JScrollPane(list),
+                            "Check Members & Plans or use the supplied sample database.",
+                            "Continuing leaves all eligibility and payment checks in place."};
+                    if (JOptionPane.showOptionDialog(this, content, "Check traffic memberships",
+                            JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE, null,
+                            new String[]{"Cancel", "Run anyway"}, "Cancel") != 1) return;
+                }
+                startCheckedTraffic();
+            } finally { checkingTraffic = false; refreshTrafficRuntimeStatus(); }
+        }, failure -> {
+            checkingTraffic = false;
+            refreshTrafficRuntimeStatus();
+            JOptionPane.showMessageDialog(this, failure.getMessage(), "Cannot check memberships", JOptionPane.ERROR_MESSAGE);
+        });
+    }
+
+    private void startCheckedTraffic() {
+        if (trafficRuntime.status().state() != TrafficSimulationRuntime.State.IDLE) return;
         try {
             String selectedSpeed = Objects.toString(trafficSpeedChoice.getSelectedItem(), "60×").replace("×", "");
             simulationClock.setSpeedFactor(Double.parseDouble(selectedSpeed));
@@ -759,7 +905,10 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     private void refreshTrafficRuntimeStatus() {
         if (trafficRuntime == null || trafficRuntimeStateLabel == null) return;
         TrafficSimulationRuntime.Status status = trafficRuntime.status();
-        trafficRuntimeStateLabel.setText(status.state().name());
+        if (center != null) center.refreshRun();
+        if (activePage.equals("Active Parking")) updateSelectedSessionDetails();
+        trafficConfig.setEnabled(!checkingTraffic && status.state() == TrafficSimulationRuntime.State.IDLE);
+        trafficRuntimeStateLabel.setText(trafficRuntime.paused() ? "PAUSED" : status.state().name());
         trafficRuntimeTasksLabel.setText("Remaining vehicle tasks: " + status.remainingVehicleTasks());
         trafficRuntimeStateLabel.setForeground(switch (status.state()) {
             case RUNNING -> GREEN;
@@ -771,14 +920,14 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         trafficRuntimeFailureLabel.setText(status.failureMessage() == null || status.failureMessage().isBlank()
                 ? " " : "Runtime failure: " + status.failureMessage());
         trafficRuntimeStateLabel.setToolTipText(switch (status.state()) {
-            case IDLE -> "Ready. Start a run or continue a manual visit.";
+            case IDLE -> "No scheduled movement. Parked vehicles and open incidents may remain.";
             case RUNNING -> "Processing vehicle and device events.";
             case DRAINING -> "Finishing trips already admitted. Start becomes available when the state returns to IDLE.";
             case FAILED -> status.failureMessage();
             case CLOSED -> "The device runtime is closed.";
         });
         boolean idle = status.state() == TrafficSimulationRuntime.State.IDLE;
-        trafficStartButton.setEnabled(idle);
+        trafficStartButton.setEnabled(idle && !checkingTraffic);
         trafficStopButton.setEnabled(status.state() == TrafficSimulationRuntime.State.RUNNING);
         trafficSpeedChoice.setEnabled(idle);
     }
@@ -812,6 +961,10 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     }
 
     private JPanel buildSimulationTab() {
+        trafficConfig.addActionListener(e -> ScenarioEditor.open(this, guiTasks, trafficRuntime, () -> {
+            center.refreshRun();
+            refreshSettings();
+        }));
         simulationPanel.setBackground(Color.WHITE);
         simulationPanel.setBorder(new EmptyBorder(14, 16, 16, 16));
         simulationPanel.setLayout(new BoxLayout(simulationPanel, BoxLayout.Y_AXIS));
@@ -1020,42 +1173,137 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
 
     private JPanel buildAddParkingPage() {
         JPanel page = new JPanel(new BorderLayout()); page.setBackground(CANVAS);
-        JPanel content = new UiTheme.VerticalPanel(); content.setBackground(CANVAS); content.add(buildParkingEntryForm());
-        JScrollPane scroll = new JScrollPane(content); scroll.setBorder(null); scroll.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
-        page.add(scroll); return page;
+        page.add(buildParkingEntryForm()); return page;
+    }
+
+    private record Choice(String key, String description) {
+        @Override public String toString() { return key + "   " + description; }
+    }
+
+    private JComponent lookupField(JTextField field, boolean flight) {
+        if (flight ? !(service instanceof CoreOperationsService) : !(service instanceof MembershipManagementService))
+            return field;
+        var row = new JPanel(new BorderLayout(6, 0));
+        row.setOpaque(false);
+        row.add(field);
+        var pick = new JButton("Find");
+        pick.setToolTipText(flight ? "Search current flight timetable" : "Search registered members");
+        row.add(pick, BorderLayout.EAST);
+        pick.addActionListener(event -> {
+            pick.setEnabled(false);
+            guiTasks.submit(() -> flight
+                    ? ((CoreOperationsService) service).getFlights().stream().map(f -> new Choice(f.flightNumber(),
+                            f.airline() + " · " + f.hall().id() + " · " + f.scheduledAt())).toList()
+                    : ((MembershipManagementService) service).getMembers().stream().map(m -> new Choice(m.membershipNumber(),
+                            (m.user() == null ? "" : m.user().displayName()) + " · " + m.category()
+                            + (m.enabled() ? "" : " · disabled") + " · until " + m.validUntil())).toList(),
+                    choices -> {
+                        pick.setEnabled(true);
+                        if (choices.isEmpty()) {
+                            JOptionPane.showMessageDialog(this, flight ? "No flights in the timetable." : "Register an account in Members & Plans first.");
+                            return;
+                        }
+                        var search = new JTextField();
+                        var matches = new DefaultListModel<Choice>();
+                        var list = new JList<>(matches);
+                        list.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+                        Runnable filter = () -> {
+                            String term = search.getText().strip().toLowerCase(java.util.Locale.ROOT);
+                            matches.clear();
+                            for (var choice : choices)
+                                if (choice.toString().toLowerCase(java.util.Locale.ROOT).contains(term)) matches.addElement(choice);
+                            if (!matches.isEmpty()) list.setSelectedIndex(0);
+                        };
+                        search.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
+                            public void insertUpdate(javax.swing.event.DocumentEvent e) { filter.run(); }
+                            public void removeUpdate(javax.swing.event.DocumentEvent e) { filter.run(); }
+                            public void changedUpdate(javax.swing.event.DocumentEvent e) { filter.run(); }
+                        });
+                        filter.run();
+                        var scroll = new JScrollPane(list);
+                        scroll.setPreferredSize(new Dimension(530, 190));
+                        if (JOptionPane.showConfirmDialog(this, new Object[]{"Search", search, scroll},
+                                flight ? "Choose a flight · replaces hall and airline" : "Choose a member",
+                                JOptionPane.OK_CANCEL_OPTION) == JOptionPane.OK_OPTION && list.getSelectedValue() != null) {
+                            field.setText(list.getSelectedValue().key());
+                            if (flight) { hallChoice.setSelectedIndex(0); airlineField.setText(""); }
+                        }
+                    }, error -> { pick.setEnabled(true); JOptionPane.showMessageDialog(this, error.getMessage()); });
+        });
+        return row;
     }
 
     private JPanel buildParkingEntryForm() {
-        JPanel panel = titled("Arrival information", "Provide at least a hall, flight or airline. Member details are optional.");
-        panel.setMaximumSize(new Dimension(Integer.MAX_VALUE, 590));
-        JPanel body = new JPanel(new BorderLayout()); body.setBorder(new EmptyBorder(14, 14, 12, 14));
+        JPanel panel = titled("Arrival information", "Destination required. Choose a hall or enter a flight number or airline. Member details are optional.");
+        JPanel body = new JPanel(new BorderLayout()); body.setBorder(new EmptyBorder(8, 14, 6, 14));
         JPanel form = new JPanel(new GridBagLayout()); form.setOpaque(false);
-        GridBagConstraints c = new GridBagConstraints(); c.insets = new Insets(5, 4, 5, 8); c.anchor = GridBagConstraints.WEST;
+        GridBagConstraints c = new GridBagConstraints(); c.insets = new Insets(3, 4, 3, 8); c.anchor = GridBagConstraints.WEST;
         int row = 0;
         addField(form, c, row++, "* License plate", vehicleField);
         addField(form, c, row++, "* Country", countryField);
-        addField(form, c, row++, "Vehicle type", vehicleKindChoice);
+        JPanel kindAndNeeds = new JPanel(new BorderLayout(6, 0));
+        kindAndNeeds.setOpaque(false);
+        kindAndNeeds.add(vehicleKindChoice);
+        JPanel checks = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
+        checks.setOpaque(false);
+        checks.add(chargingChoice); checks.add(accessibleChoice);
+        kindAndNeeds.add(checks, BorderLayout.EAST);
+        addField(form, c, row++, "Vehicle type", kindAndNeeds);
         addField(form, c, row++, "Destination hall", hallChoice);
-        addField(form, c, row++, "Flight (optional)", flightField);
+        addField(form, c, row++, "Flight (optional)", lookupField(flightField, true));
         addField(form, c, row++, "Airline (optional)", airlineField);
         addField(form, c, row++, "Tariff package", tariffChoice);
-        addField(form, c, row++, "Planned stay (optional)", durationField);
-        addField(form, c, row++, "Member number (optional)", membershipField);
-        c.gridx = 1; c.gridy = row++;
-        JPanel checks = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
-        checks.add(chargingChoice); checks.add(accessibleChoice); form.add(checks, c);
-        c.gridx = 1; c.gridy = row;
+        var durationInput = new JPanel(new BorderLayout(8, 0));
+        durationInput.setOpaque(false);
+        durationInput.add(durationField);
+        durationInput.add(new JLabel("e.g. 1h or 2d · match package"), BorderLayout.EAST);
+        addField(form, c, row++, "Planned stay (optional)", durationInput);
+        addField(form, c, row++, "Member number (optional)", lookupField(membershipField, false));
+        if (center != null) {
+            driveOptions = new DriveOptionsPanel(trafficRuntime);
+            addField(form, c, row++, "Vehicle journey", driveOptions);
+            guided.addItemListener(e -> {
+                for (var child : driveOptions.getComponents()) child.setEnabled(guided.isSelected());
+            });
+            for (var child : driveOptions.getComponents()) child.setEnabled(guided.isSelected());
+        }
         JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT));
         UiTheme.button(entrySaveButton, true);
         entrySaveButton.addActionListener(e -> addParking());
         JButton clear = new JButton("Clear");
         clear.addActionListener(e -> {
+            entryFeedback.setVisible(false);
             vehicleField.setText(""); flightField.setText(""); airlineField.setText(""); hallChoice.setSelectedIndex(0);
             durationField.setText(""); membershipField.setText(""); tariffChoice.setSelectedIndex(0);
+            chargingChoice.setSelected(false); accessibleChoice.setSelected(false);
+            if (driveOptions != null) driveOptions.reset();
         });
         buttons.add(entrySaveButton); buttons.add(clear);
-        JButton back = UiTheme.button("Back to active parking", false); back.addActionListener(e -> navigateTo("Active Parking")); buttons.add(back); form.add(buttons, c);
-        body.add(form, BorderLayout.CENTER); panel.add(body, BorderLayout.CENTER); return panel;
+        JButton back = UiTheme.button("Back to active parking", false); back.addActionListener(e -> navigateTo("Active Parking")); buttons.add(back);
+        buttons.setOpaque(false);
+        var fields = new UiTheme.VerticalPanel();
+        fields.setBackground(Color.WHITE);
+        fields.add(form);
+        fields.add(Box.createVerticalGlue());
+        var scroll = new JScrollPane(fields);
+        scroll.setBorder(null);
+        scroll.getVerticalScrollBar().setUnitIncrement(24);
+        body.add(scroll, BorderLayout.CENTER);
+        var footer = new JPanel(new BorderLayout(8, 0));
+        footer.setOpaque(false);
+        if (center != null) {
+            guided.setOpaque(false);
+            guided.setToolTipText("Scan the plate, open the entrance and follow the vehicle to its bay");
+            footer.add(guided, BorderLayout.WEST);
+        }
+        entryFeedback.setVisible(false);
+        entryFeedback.setBorder(new EmptyBorder(6, 6, 4, 6));
+        entryFeedback.setFont(entryFeedback.getFont().deriveFont(Font.BOLD, 13f));
+        footer.add(entryFeedback, BorderLayout.NORTH);
+        footer.add(buttons, BorderLayout.EAST);
+        body.add(footer, BorderLayout.SOUTH);
+        panel.add(body, BorderLayout.CENTER);
+        return panel;
     }
 
     private void addField(JPanel form, GridBagConstraints c, int row, String label, Component input) {
@@ -1164,8 +1412,9 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
 
     private void refresh() {
         if (shutdownStarted.get()) return;
-        guiTasks.submit(service::dashboard, this::onDashboardChanged,
-                ex -> showError(ErrorCode.INVALID_STATE, ex.getMessage()));
+        // Queue the read itself. Reposting a completed poll via the EDT can overwrite a newer Core push.
+        pollRequested.set(true);
+        scheduleSnapshot();
     }
 
     @Override public void onDashboardChanged(DashboardView snapshot) {
@@ -1178,7 +1427,10 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         if (shutdownStarted.get()) return;
         if (!snapshotQueued.compareAndSet(false, true)) return;
         guiTasks.submit(() -> {
-            DashboardView current = pendingSnapshot.getAndSet(null);
+            boolean poll = pollRequested.getAndSet(false);
+            DashboardView pushed = pendingSnapshot.getAndSet(null);
+            DashboardView current = poll ? service.dashboard() : pushed;
+            Map<UUID, VehicleKind> kinds = new HashMap<>();
             Map<UUID, String> destinations = new HashMap<>();
             Map<String, CoreRecord.Capacity> capacities = new HashMap<>();
             if (current != null && service instanceof CoreOperationsService core) {
@@ -1189,37 +1441,40 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
                     Instant from = current.activeSessions().stream().map(SessionView::entryTime).min(Instant::compareTo).orElse(Instant.MIN);
                     for (var visit : core.getVisitHistory(from, Instant.MAX)) {
                         var session = visit.session();
+                        if (ids.contains(session.sessionId())) kinds.put(session.sessionId(), session.vehicle().kind());
                         if (ids.contains(session.sessionId()) && session.hall() != null)
                             destinations.put(session.sessionId(), "Hall " + session.hall());
                     }
                 }
             }
-            return new DisplaySnapshot(current, Map.copyOf(destinations), Map.copyOf(capacities), service.getAlerts(),
+            return new DisplaySnapshot(current, Map.copyOf(kinds), Map.copyOf(destinations), Map.copyOf(capacities), service.getAlerts(),
                     service instanceof CoreOperationsService operations ? operations.getIncidents() : List.of());
         }, display -> {
             snapshotQueued.set(false);
             if (shutdownStarted.get()) return;
+            if (center != null) center.vehicleTypes(display.kinds());
             sessionDestinations = display.destinations();
             zoneCapacityStates = display.capacities(); currentAlerts = display.alerts(); currentIncidents = display.incidents();
             if (display.dashboard() != null) applySnapshot(display.dashboard());
-            if (pendingSnapshot.get() != null) scheduleSnapshot();
+            if (pendingSnapshot.get() != null || pollRequested.get()) scheduleSnapshot();
         }, error -> {
             snapshotQueued.set(false);
             if (shutdownStarted.get()) return;
             operationStatus.setText("Could not refresh Core details: " + error.getMessage());
-            if (pendingSnapshot.get() != null) scheduleSnapshot();
+            if (pendingSnapshot.get() != null || pollRequested.get()) scheduleSnapshot();
         });
     }
 
     private void applySnapshot(DashboardView snapshot) {
             latestSnapshot = snapshot;
-            grid.setSnapshot(snapshot); spacesGrid.setSnapshot(snapshot);
-            grid.setConditions(currentAlerts, currentIncidents); spacesGrid.setConditions(currentAlerts, currentIncidents);
+            grid.setSnapshot(snapshot, currentAlerts, currentIncidents);
+            spacesGrid.setSnapshot(snapshot, currentAlerts, currentIncidents);
+            if (center != null && activePage.equals("Simulation Center")) center.update(snapshot, currentAlerts, currentIncidents);
             updateOccupancy(snapshot);
-            long reserved = snapshot.spaces().stream().filter(s -> s.occupancy() == OccupancyStatus.RESERVED).count();
-            long occupied = snapshot.spaces().stream().filter(s -> s.occupancy() == OccupancyStatus.OCCUPIED).count();
+            long reserved = snapshot.spaces().stream().filter(s -> s.occupancy() == OccupancyStatus.RESERVED && !grid.occupied(s)).count();
+            long occupied = snapshot.spaces().stream().filter(grid::occupied).count();
             // Disabled bays may also be occupied or reserved, so count availability directly.
-            long available = snapshot.spaces().stream().filter(s -> s.occupancy() == OccupancyStatus.FREE
+            long available = snapshot.spaces().stream().filter(s -> s.occupancy() == OccupancyStatus.FREE && !grid.occupied(s)
                     && s.operation() == OperationalStatus.ENABLED).count();
             totalValue.setText(Integer.toString(snapshot.spaces().size())); reservedValue.setText(Long.toString(reserved));
             occupiedValue.setText(Long.toString(occupied)); availableValue.setText(Long.toString(available));
@@ -1244,6 +1499,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
 
     private void refreshActiveVehicles(DashboardView snapshot) {
         SessionView selected = selectedActiveSession();
+        rebuildingVehicles = true;
         activeVehicleModel.setRowCount(0);
         activeVehicleRows = List.copyOf(snapshot.activeSessions());
         Map<String, SpaceView> spaces = new HashMap<>();
@@ -1273,6 +1529,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
                 break;
             }
         }
+        rebuildingVehicles = false;
         updateSelectedSessionDetails();
     }
 
@@ -1285,7 +1542,8 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
 
     private void updateSelectedSessionDetails() {
         SessionView session = selectedActiveSession();
-        if (continueVisitPanel != null) continueVisitPanel.setSession(session);
+        if (continueVisitPanel != null) continueVisitPanel.setSession(session, trafficRuntime != null
+                && (trafficRuntime.paused() || session != null && trafficRuntime.ownsJourney(session.sessionId())));
         openAssignedBay.setEnabled(session != null);
         int selected = activeVehicleTable.getSelectedRow();
         if (selected < 0) {
@@ -1295,7 +1553,6 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         int modelRow = activeVehicleTable.convertRowIndexToModel(selected);
         String plate = Objects.toString(activeVehicleModel.getValueAt(modelRow, 0), "—");
         String spaceId = Objects.toString(activeVehicleModel.getValueAt(modelRow, 1), "—").split(" / ", 2)[0];
-        grid.selectSpace(spaceId);
         if (session == null) {
             selectedSessionLabel.setText(plate + " · " + spaceId);
             return;
@@ -1315,7 +1572,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         String selected = selectedSecurityDevice().map(DeviceView::deviceId).orElse(null);
         securityDevices = devices;
         deviceModel.setRowCount(0);
-        securityDeviceModel.setRowCount(0);
+        var deviceRows = new ArrayList<Object[]>(devices.size());
         DateTimeFormatter time = DateTimeFormatter.ofPattern("HH:mm:ss").withZone(ZoneOffset.UTC);
         long online = 0;
         long faulted = 0;
@@ -1326,7 +1583,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
             if (device.operationalStatus() == DeviceView.Status.FAULT) faulted++;
             String deviceName = device.deviceId() + " · " + device.deviceType().name().replace('_', ' ');
             deviceModel.addRow(new Object[]{shortDeviceName(device), device.locationId(), status});
-            securityDeviceModel.addRow(new Object[]{deviceName, device.locationId(), status,
+            deviceRows.add(new Object[]{deviceName, device.locationId(), status,
                     device.lastSelfTestTime() == null ? "—" : time.format(device.lastSelfTestTime()),
                     device.lastErrorMessage() == null || device.lastErrorMessage().isBlank() ? "—" : device.lastErrorMessage()});
             boolean failed = device.operationalStatus() == DeviceView.Status.FAULT;
@@ -1339,6 +1596,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
                         device.deviceId(), isGateDevice(device) ? device.locationId() : null, "Errors", "DEVICE", message));
             }
         }
+        securityDeviceModel.replace(deviceRows);
         activeDeviceAlerts.removeIf(key -> devices.stream().noneMatch(device -> key.startsWith(device.deviceId() + ":")
                 && device.operationalStatus() == DeviceView.Status.FAULT));
         setMetric(securityMetricValues, "Devices online", online + " / " + devices.size());
@@ -1397,6 +1655,12 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
             PricingCatalogView value = catalog.get();
             pricingPanel.add(infoLine("Active scheme", value.schemeId()));
             pricingPanel.add(infoLine("Currency", value.currency().getCurrencyCode()));
+            if (!value.rateWindows().isEmpty()) {
+                pricingPanel.add(infoLine("Base prices", "Vehicle factor at bay arrival, then member discount"));
+                for (var band : value.rateWindows())
+                    pricingPanel.add(infoLine(UiTheme.human(band.vehicle()), String.format(java.util.Locale.ROOT,
+                            "%02d:00–%02d:00 UTC · ×%s", band.from(), band.until(), band.factor().toPlainString())));
+            }
             for (TariffOptionView option : value.options()) {
                 String duration = UiTheme.duration(option.duration());
                 String defaultMark = option.id().equals(value.defaultOptionId()) ? " · default" : "";
@@ -1413,12 +1677,26 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
                 .format(simulationClock.speedFactor()) + "×"));
         simulationPanel.add(infoLine("Snapshot", DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
                 .withZone(ZoneOffset.UTC).format(snapshot.generatedAt())));
+        if (trafficRuntime != null) {
+            simulationPanel.add(infoLine("Automatic traffic", trafficRuntime.plannedVehicles() + " vehicles · loaded at startup or applied here"));
+            trafficConfig.setEnabled(!checkingTraffic && trafficRuntime.status().state() == TrafficSimulationRuntime.State.IDLE);
+            trafficConfig.setToolTipText("Edit, import or export a traffic scenario while idle");
+            simulationPanel.add(trafficConfig);
+        }
         simulationPanel.add(infoLine("Vehicle tasks", trafficRuntimeTasksLabel.getText()));
         simulationPanel.add(infoLine("Runtime", trafficRuntimeStateLabel.getText()));
         simulationPanel.add(infoLine("Last runtime error", trafficRuntimeFailureLabel.getText().isBlank() ? "None" : trafficRuntimeFailureLabel.getText()));
         simulationPanel.add(infoLine("Device status records", Integer.toString(knownDevices.size())));
         simulationPanel.add(infoLine("Data source", applicationRuntime instanceof DashboardApplication app
                 ? app.storageDescription : service instanceof MockParkingService ? "Demo service" : "Core"));
+        if (applicationRuntime instanceof DashboardApplication app
+                && app.monitor instanceof mia.parking.core.PersistentCoreRuntime persistent) {
+            var backup = persistent.backups();
+            String status = backup.failure().map(ex -> "Retry pending · " + ex.getMessage())
+                    .orElseGet(() -> backup.lastArchive().map(path -> path.getFileName().toString())
+                            .orElse("Waiting for first snapshot"));
+            simulationPanel.add(infoLine("Automatic backup", status));
+        }
         simulationPanel.revalidate(); simulationPanel.repaint();
     }
 
@@ -1542,8 +1820,8 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
 
     private JPanel occupancyRow(String title, List<SpaceView> spaces) {
         long disabled = spaces.stream().filter(s -> s.operation() == OperationalStatus.DISABLED).count();
-        long occupied = spaces.stream().filter(s -> s.occupancy() == OccupancyStatus.OCCUPIED).count();
-        long reserved = spaces.stream().filter(s -> s.occupancy() == OccupancyStatus.RESERVED).count();
+        long occupied = spaces.stream().filter(grid::occupied).count();
+        long reserved = spaces.stream().filter(s -> s.occupancy() == OccupancyStatus.RESERVED && !grid.occupied(s)).count();
         int pct = spaces.isEmpty() ? 0 : (int) Math.round(occupied * 100.0 / spaces.size());
         Set<String> zones = new HashSet<>(); spaces.forEach(s -> zones.add(s.zone()));
         CoreRecord.Capacity capacity = zones.stream().map(zoneCapacityStates::get).filter(Objects::nonNull)
@@ -1568,27 +1846,63 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         row.setMaximumSize(new Dimension(Integer.MAX_VALUE, 70)); return row;
     }
 
+    private void entryMessage(String text, Color color) {
+        entryFeedback.setText(text);
+        entryFeedback.setToolTipText(text);
+        entryFeedback.setForeground(color);
+        entryFeedback.setVisible(true);
+    }
+
+    private void entryFailed(Exception error) {
+        entrySaveButton.setEnabled(true);
+        entrySaveButton.setText("Assign parking");
+        var code = error instanceof ParkingException p ? p.code() : ErrorCode.INVALID_REQUEST;
+        String detail = Objects.toString(error.getMessage(), "Please check the vehicle and destination.");
+        entryMessage("Not assigned · " + detail, UiTheme.RED);
+        showError(code, detail);
+    }
+
+    private void requireEntryField(JComponent field, String message) {
+        field.scrollRectToVisible(new Rectangle(0, 0, field.getWidth(), field.getHeight()));
+        field.requestFocusInWindow();
+        throw new IllegalArgumentException(message);
+    }
+
     private void addParking() {
+        if (!entrySaveButton.isEnabled()) return;
         try {
             String plate = vehicleField.getText().trim(), country = countryField.getText().trim();
-            if (plate.isEmpty() || country.isEmpty()) throw new IllegalArgumentException("Vehicle and country are required.");
+            if (plate.isEmpty()) requireEntryField(vehicleField, "Enter the license plate.");
+            if (country.isEmpty()) requireEntryField(countryField, "Enter the country code.");
             String flight = blankToNull(flightField.getText()), airline = blankToNull(airlineField.getText());
+            if (hallChoice.getSelectedItem() == null && flight == null && airline == null)
+                requireEntryField(hallChoice, "Choose a destination hall or enter a flight number or airline.");
             String tariff = tariffChoice.getSelectedIndex() <= 0 ? null : (String) tariffChoice.getSelectedItem();
             EntryRequest request = new EntryRequest(UUID.randomUUID(),
                     new Vehicle(plate, country, (VehicleKind) vehicleKindChoice.getSelectedItem()),
                     flight, (Hall) hallChoice.getSelectedItem(), airline, parseDuration(durationField.getText().trim()),
                     blankToNull(membershipField.getText()), chargingChoice.isSelected(), accessibleChoice.isSelected(), tariff);
             entrySaveButton.setEnabled(false);
-            guiTasks.submit(() -> service.enter(request), result -> {
+            entrySaveButton.setText("Assigning…");
+            entryMessage("Checking availability for " + plate + "…", UiTheme.NAVY);
+            boolean follow = guided.isSelected() && center != null;
+            var options = follow ? driveOptions.options() : null;
+            guiTasks.submitAsync(() -> follow ? trafficRuntime.guide(request, options)
+                    : java.util.concurrent.CompletableFuture.completedFuture(service.enter(request)), result -> {
                 entrySaveButton.setEnabled(true);
+                entrySaveButton.setText("Assign parking");
+                entryMessage(plate + " · Assigned bay " + result.spaceId(), UiTheme.NAVY);
                 if (vehicleField.getText().trim().equals(plate)) vehicleField.setText("");
                 operationStatus.setText("Parking assigned: " + result.spaceId() + " · " + result.directions());
+                if (follow) {
+                    driveOptions.reset();
+                    guided.setSelected(false);
+                    center.track(result.sessionId());
+                    navigateTo("Simulation Center");
+                }
                 refresh();
-            }, ex -> {
-                entrySaveButton.setEnabled(true);
-                showError(ex instanceof ParkingException parking ? parking.code() : ErrorCode.INVALID_REQUEST, ex.getMessage());
-            });
-        } catch (RuntimeException ex) { showError(ErrorCode.INVALID_REQUEST, ex.getMessage()); }
+            }, this::entryFailed);
+        } catch (RuntimeException ex) { entryFailed(ex); }
     }
 
     private static String blankToNull(String text) { return text.isBlank() ? null : text.trim(); }
@@ -1727,6 +2041,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
             SwingUtilities.invokeLater(() -> {
                 closeSubscription();
                 grid.stopAnimation(); spacesGrid.stopAnimation();
+                if (center != null) center.stop();
                 DashboardFrame.super.dispose();
                 shutdownFinished.set(true);
             });

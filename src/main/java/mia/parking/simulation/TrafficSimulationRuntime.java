@@ -46,8 +46,66 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
     private final Object control = new Object();
     private final Clock clock;
     private final Supplier<Optional<RuntimeException>> monitorFailure;
-    private final Duration selfTestInterval;
+    private Duration selfTestInterval;
+    private volatile boolean paused;
+    public record Results(int planned, int admitted, int refused, int closed, int unresolved, String lastRefusal) {}
+    public Results results() { return traffic.results(); }
+    public String scenarioJson() { return traffic.scenario().json(); }
+    public boolean hasExitPlateMatch(String gate, UUID id) { return traffic.matched(gate, id); }
+    public java.util.List<String> runIssues() { return traffic.issues(); }
+    public boolean includesMembers() {
+        return traffic.scenario().flows().stream().anyMatch(flow -> flow.membershipNumber() != null);
+    }
+    public java.util.List<String> membershipWarnings() { return traffic.membershipWarnings(); }
+    public int plannedVehicles() { return traffic.scenario().planned(); }
+
+    public String validateScenario(String json) throws java.io.IOException {
+        var candidate = TrafficScenario.parse(json);
+        traffic.checkScenario(candidate);
+        return candidate.json();
+    }
+
+    public void configure(String json) throws java.io.IOException {
+        var candidate = TrafficScenario.parse(json);
+        traffic.checkScenario(candidate);
+        synchronized (control) {
+            if (closing || state != State.IDLE || !continuations.isEmpty() || !deviceCommands.isEmpty())
+                throw new IllegalStateException("Wait until traffic and device commands are idle.");
+            traffic.configure(candidate);
+            selfTestInterval = Duration.ofSeconds(candidate.selfTestIntervalSeconds());
+        }
+    }
+
+    public boolean paused() { return paused; }
+    public boolean canPause() { return clock instanceof mia.parking.core.SimulationClock; }
+
+    public void setPaused(boolean freeze) {
+        synchronized (control) {
+            if (!(clock instanceof mia.parking.core.SimulationClock time) || paused == freeze) return;
+            if (freeze) {
+                if (closing || state != State.RUNNING || !deviceCommands.isEmpty() || !continuations.isEmpty()) return;
+                time.pause();
+            } else time.resume();
+            paused = freeze;
+            control.notifyAll();
+        }
+    }
+
+    private void requireLive() {
+        if (paused) throw new IllegalStateException("Resume in Simulation Center before sending device commands.");
+    }
     private final TrafficRun traffic;
+    private long runNumber;
+
+    public boolean hasPendingScenario() {
+        return traffic.recovered() != null;
+    }
+
+    public String pendingScenario() throws IOException {
+        var pending = traffic.recovered();
+        if (pending == null) throw new IOException("No pending arrivals for this deployment.");
+        return validateScenario(pending.json());
+    }
     private final String entranceGateId;
     private final String exitGateId;
     private final Thread worker;
@@ -73,12 +131,34 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
 
     TrafficSimulationRuntime(EntryParkingService core, Clock clock, TrafficScenario scenario,
             Supplier<Optional<RuntimeException>> monitorFailure, Consumer<String> output) {
+        this(core, clock, scenario, monitorFailure, output, null, List.of());
+    }
+
+    public TrafficSimulationRuntime(EntryParkingService core, Clock clock, Path file,
+            Supplier<Optional<RuntimeException>> monitorFailure, Consumer<String> output, Path directory,
+            List<mia.parking.domain.ParkingSession> sessions) throws IOException {
+        this(core, clock, TrafficScenario.load(file), monitorFailure, output, directory, sessions);
+    }
+
+    private TrafficSimulationRuntime(EntryParkingService core, Clock clock, TrafficScenario scenario,
+            Supplier<Optional<RuntimeException>> monitorFailure, Consumer<String> output, Path directory,
+            List<mia.parking.domain.ParkingSession> sessions) {
         this.clock = Objects.requireNonNull(clock);
         this.monitorFailure = Objects.requireNonNull(monitorFailure);
         selfTestInterval = Duration.ofSeconds(scenario.selfTestIntervalSeconds());
         entranceGateId = scenario.entranceGateId();
         exitGateId = scenario.exitGateId();
         traffic = new TrafficRun(core, clock, scenario, output, () -> closing);
+        if (directory != null) {
+            traffic.journey.restore(directory, sessions);
+            traffic.checkpointAt(directory.resolve("pending-arrivals.json"), sessions);
+        }
+        var pattern = java.util.regex.Pattern.compile("RUN-([0-9]{1,18})-FLOW-[0-9]+-[0-9]+",
+                java.util.regex.Pattern.CASE_INSENSITIVE);
+        for (var visit : sessions) {
+            var match = pattern.matcher(visit.vehicle().plateNumber());
+            if (match.matches()) runNumber = Math.max(runNumber, Long.parseLong(match.group(1)));
+        }
         worker = Thread.ofPlatform().daemon().name("mia-traffic").unstarted(this::run);
         worker.start();
     }
@@ -89,6 +169,7 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
             if (closing) throw new IllegalStateException("Traffic runtime is closed");
             if (state == State.FAILED) throw new IllegalStateException("Traffic runtime failed", failure);
             if (state != State.IDLE) return;
+            traffic.resetResults();
             state = State.RUNNING;
             startPending = true;
             control.notifyAll();
@@ -99,6 +180,7 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
     public void stop() {
         synchronized (control) {
             if (closing || state != State.RUNNING) return;
+            setPaused(false);
             state = State.DRAINING;
             stopPending = true;
             control.notifyAll();
@@ -117,6 +199,7 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
         Objects.requireNonNull(sessionId, "sessionId");
         Objects.requireNonNull(expected, "expected");
         synchronized (control) {
+            requireLive();
             if (closing) throw new IllegalStateException("The device runtime is closing.");
             if (state == State.FAILED)
                 throw new IllegalStateException("The device runtime failed: " + failure.getMessage(), failure);
@@ -149,7 +232,65 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
         return submitDeviceCommand(() -> traffic.setBayDeviceActive(bay, type, active));
     }
 
+    /** Driver choices only. The actual allocation and access decisions remain with Core. */
+    public record DriveOptions(VehicleDimensions dimensions, long toBaySeconds, String wrongBayId,
+                               long wrongBaySeconds, long toExitSeconds) {
+        public DriveOptions {
+            if (toBaySeconds < 0 || toExitSeconds < 0 || wrongBaySeconds < 0)
+                throw new IllegalArgumentException("Travel times cannot be negative.");
+            if (wrongBayId != null && wrongBayId.isBlank() || (wrongBayId == null) != (wrongBaySeconds == 0))
+                throw new IllegalArgumentException("A detour requires a bay and positive duration.");
+            Instant.EPOCH.plusSeconds(toBaySeconds).plusSeconds(wrongBaySeconds).plusSeconds(toExitSeconds);
+        }
+    }
+
+    public DriveOptions defaultDrive() {
+        var config = traffic.scenario();
+        return new DriveOptions(null, config.guidedToBaySeconds(), null, 0, config.guidedToExitSeconds());
+    }
+
+    public CompletionStage<mia.parking.dto.EntryResult> guide(mia.parking.dto.EntryRequest request) {
+        return guide(request, defaultDrive());
+    }
+
+    public CompletionStage<mia.parking.dto.EntryResult> guide(mia.parking.dto.EntryRequest request, DriveOptions options) {
+        synchronized (control) {
+            requireLive();
+            if (closing || state != State.IDLE && state != State.RUNNING)
+                throw new IllegalStateException("Wait until traffic is ready to accept new vehicles.");
+            state = State.RUNNING;
+            return submitDeviceCommand(() -> traffic.guide(request, options));
+        }
+    }
+
+    /** All visit controls in the desktop start the same timed journey when a bay is released. */
+    public CompletionStage<SessionView> advanceVisit(UUID id, SessionStatus expected) {
+        return expected == SessionStatus.PARKED ? driveToExit(id) : continueSession(id, expected);
+    }
+
+    public CompletionStage<SessionView> driveToExit(UUID id) {
+        synchronized (control) {
+            requireLive();
+            if (state == State.DRAINING) throw new IllegalStateException("Wait for the current run to drain.");
+            if (state == State.IDLE) state = State.RUNNING;
+            return submitDeviceCommand(() -> traffic.driveToExit(id));
+        }
+    }
+
+    public boolean ownsJourney(UUID id) { return traffic.driving(id); }
+    public boolean entranceOpen() { return traffic.entranceOpen(); }
+    public boolean exitOpen() { return traffic.exitOpen(); }
+
     public String exitGateId() { return exitGateId; }
+
+    public java.util.List<JourneyTrace.Step> journeySteps(UUID id) {
+        return traffic.journey.snapshot(id);
+    }
+
+    public void recordExitAuthorization(UUID id, String gate) {
+        traffic.journey.add(id, new JourneyTrace.Step(clock.instant(), JourneyTrace.Stage.EXIT_OPEN,
+                "Exit authorized · " + gate + " · waiting for passage"));
+    }
 
     public CompletionStage<SessionView> scanExit(String plate, String country) {
         return submitDeviceCommand(() -> traffic.scanExit(plate, country));
@@ -157,6 +298,7 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
 
     private <T> CompletionStage<T> submitDeviceCommand(Supplier<T> action) {
         synchronized (control) {
+            requireLive();
             if (closing || state == State.FAILED)
                 throw new IllegalStateException("Traffic runtime is unavailable for device commands", failure);
             var result = new CompletableFuture<T>();
@@ -206,6 +348,7 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
             if (!closing || !(ex instanceof CancellationException)) cause = ex;
         } finally {
             try {
+                traffic.journey.flush();
                 traffic.close();
             } catch (RuntimeException closeFailure) {
                 if (cause == null) cause = closeFailure;
@@ -214,6 +357,7 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
                 List<Continuation> unfinished;
                 List<DeviceCommand<?>> unfinishedCommands;
                 synchronized (control) {
+                    setPaused(false);
                     remainingVehicleTasks = 0;
                     waitingVehicles = 0;
                     failure = cause;
@@ -234,8 +378,9 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
         TrafficSchedule schedule = traffic.schedule();
         Instant nextSelfTest = null;
         TrafficRun.SelfTestSweep sweep = null;
-        long runNumber = 0;
+
         for (Work work = awaitWork(); work != null; work = awaitWork()) {
+            traffic.journey.flush();
             var monitorProblem = monitorFailure.get();
             if (monitorProblem.isPresent())
                 throw new IllegalStateException("Core monitor failed: " + monitorProblem.get().getMessage(), monitorProblem.get());
@@ -251,7 +396,7 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
             synchronized (control) {
                 remainingVehicleTasks = schedule.vehicleTasks();
                 waitingVehicles = traffic.waitingVehicles();
-                if (closing || state != work.state()) continue;
+                if (closing || paused || state != work.state()) continue;
                 continuation = continuations.values().stream().findFirst().orElse(null);
                 command = deviceCommands.peekFirst();
                 boolean finished = state == State.RUNNING && nextAction == null && continuation == null && command == null;
@@ -280,6 +425,7 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
             Duration delay = sweepCanRun ? Duration.ZERO : Duration.between(now, next);
             synchronized (control) {
                 if (closing || state != work.state()) continue;
+                if (paused) continue;
                 if (delay.isPositive()) {
                     long waitMillis = delay.compareTo(CLOCK_POLL_INTERVAL) < 0
                             ? Math.max(1, delay.toMillis()) : CLOCK_POLL_INTERVAL.toMillis();
@@ -336,6 +482,7 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
             // Core monitoring outlives a traffic run, so an idle worker still checks for failure.
             if (!closing && state == State.IDLE && deviceCommands.isEmpty() && traffic.schedule().nextTime() == null)
                 control.wait(CLOCK_POLL_INTERVAL.toMillis());
+            while (paused && !closing) control.wait();
             if (closing) return null;
             var work = new Work(state, startPending, stopPending);
             startPending = false;

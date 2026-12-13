@@ -23,7 +23,7 @@ final class ContinueVisitPanel extends JPanel {
     private final BiFunction<UUID, SessionStatus, CompletionStage<SessionView>> continuation;
     private final Runnable refresh;
     private SessionView selected;
-    private boolean pending;
+    private boolean pending, busy;
 
     ContinueVisitPanel(GuiTasks tasks,
             BiFunction<UUID, SessionStatus, CompletionStage<SessionView>> continuation, Runnable refresh) {
@@ -42,22 +42,33 @@ final class ContinueVisitPanel extends JPanel {
         if (continuation == null) message.setText("Device runtime is not connected; continuation is unavailable.");
         updateButtons();
     }
-    void setSession(SessionView session) { selected = session; updateButtons(); }
+    void setSession(SessionView session) { setSession(session, false); }
+    void setSession(SessionView session, boolean busy) {
+        selected = session;
+        this.busy = busy;
+        updateButtons();
+    }
     private void updateButtons() {
-        boolean ready = !pending && continuation != null && selected != null;
+        String hint = busy ? "Wait for the current movement to finish, or resume paused traffic." : null;
+        arrive.setToolTipText(hint);
+        leave.setToolTipText(hint);
+        exit.setToolTipText(hint);
+        boolean ready = !pending && !busy && continuation != null && selected != null;
         arrive.setEnabled(ready && selected.status() == SessionStatus.ASSIGNED);
         leave.setEnabled(ready && selected.status() == SessionStatus.PARKED);
         exit.setEnabled(ready && selected.status() == SessionStatus.AWAITING_EXIT);
     }
     private void continueVisit(SessionStatus expected) {
-        if (pending || continuation == null || selected == null || selected.status() != expected) return;
+        if (pending || busy || continuation == null || selected == null || selected.status() != expected) return;
         // Capture exactly the ID and displayed state at click time, before any refresh/selection change.
         SessionView clicked = selected;
         pending = true; updateButtons();
         message.setText(clicked.plateNumber() + " · Sending device observation for " + expected + "…");
         tasks.submitAsync(() -> continuation.apply(clicked.sessionId(), clicked.status()), result -> {
             pending = false; selected = null; updateButtons();
-            message.setText(result.plateNumber() + " · Completed; current state: " + result.status());
+            message.setText(result.plateNumber() + (expected == SessionStatus.PARKED
+                    ? " · Bay released. Follow the drive to the exit in Simulation Center."
+                    : " · Current state: " + result.status()));
             refresh.run();
         }, error -> {
             pending = false; selected = null; updateButtons();

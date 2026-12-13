@@ -10,6 +10,8 @@ import mia.parking.dto.*;
 
 /** Additive A/B/C contract: obtain it from the same EntryParkingService instance as ParkingService. */
 public interface CoreOperationsService {
+    /** Recent dispatches reconstructed from committed alerts and operations, newest first. */
+    default List<SecurityNotice> patrolHistory() { return List.of(); }
     List<FlightView> getFlights();
     default FlightScheduleView getFlightSchedule() {
         throw new UnsupportedOperationException("Managed flight schedules are unavailable");

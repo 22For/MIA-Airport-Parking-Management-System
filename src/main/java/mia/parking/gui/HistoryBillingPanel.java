@@ -53,8 +53,7 @@ final class HistoryBillingPanel extends JPanel {
     private List<VisitRow> visits = List.of();
     private List<CoreOperationsView.InvoiceStatus> invoices = List.of();
     private boolean refreshing, refreshAgain, commandPending;
-    private UUID authorizedSession, scannedSession;
-    private String scannedGate;
+    private UUID authorizedSession;
     private final TrafficSimulationRuntime runtime;
 
     HistoryBillingPanel(ParkingService service, Clock clock, GuiTasks tasks) {
@@ -92,6 +91,13 @@ final class HistoryBillingPanel extends JPanel {
         JButton find = new JButton("Search"); find.addActionListener(e -> search.postActionEvent()); searchRow.add(find);
         showAllColumns.setOpaque(false); showAllColumns.setToolTipText("Show payment totals, plan and all recorded timestamps.");
         showAllColumns.addActionListener(e -> updateVisibleColumns()); searchRow.add(showAllColumns);
+        JButton journey = UiTheme.button("Vehicle journey", false);
+        journey.addActionListener(e -> {
+            var selected = selectedVisit();
+            if (selected == null) message.setText("Select a visit to follow its journey.");
+            else JourneyMonitor.open(this, service, runtime, tasks, clock, selected.view().sessionId());
+        });
+        if (operations != null) searchRow.add(journey);
         filters.add(searchRow);
         widths(visitsTable, 165, 100, 125, 105, 105, 105, 75, 165, 165, 165, 155);
         visitColumns = List.copyOf(Collections.list(visitsTable.getColumnModel().getColumns()));
@@ -112,11 +118,9 @@ final class HistoryBillingPanel extends JPanel {
             String gate = (String) exitGate.getSelectedItem(), number = plate.getText().strip(), region = country.getText().strip();
             if (gate == null || commandPending) return;
             commandPending = true; updateButtons();
-            scannedSession = null; scannedGate = null;
             tasks.submitAsync(() -> runtime != null && gate.equals(runtime.exitGateId())
                     ? runtime.scanExit(number, region)
                     : CompletableFuture.completedFuture(service.readExitPlate(gate, number, region)), bill -> {
-                scannedSession = bill.sessionId(); scannedGate = gate;
                 for (int i = 0; i < visits.size(); i++) {
                     if (visits.get(i).view().sessionId().equals(bill.sessionId())) {
                         int row = visitsTable.convertRowIndexToView(i);
@@ -270,9 +274,8 @@ final class HistoryBillingPanel extends JPanel {
         boolean canSimulateSelectedGate = runtime == null || runtime.exitGateId().equals(exitGate.getSelectedItem());
         boolean canPay = row != null && (row.view().status() == SessionStatus.AWAITING_EXIT
                 || row.view().status() == SessionStatus.CLOSED || row.view().status() == SessionStatus.CANCELLED);
-        boolean scanned = row != null && row.view().sessionId().equals(scannedSession)
-                && Objects.equals(exitGate.getSelectedItem(), scannedGate);
-        boolean matching = runtime == null || scanned;
+        boolean matching = runtime == null || row != null
+                && runtime.hasExitPlateMatch((String) exitGate.getSelectedItem(), row.view().sessionId());
         read.setEnabled(!commandPending && exitGate.getSelectedItem() != null);
         payButton.setEnabled(!commandPending && canPay && row.view().amountDue().signum() > 0
                 && (matching || row.view().status() == SessionStatus.CLOSED));
@@ -322,7 +325,6 @@ final class HistoryBillingPanel extends JPanel {
                 throw new ParkingException(ErrorCode.INVALID_STATE, "Visit changed or no eligible physical exit remains. Refresh and select it again.");
             return continuation.apply(id, expected);
         }, result -> {
-            if (result.status() == SessionStatus.CLOSED) scannedSession = null;
             finish(plate + " · Device action completed: " + UiTheme.human(result.status()));
             refreshViews.run();
         }, error -> {
@@ -349,7 +351,11 @@ final class HistoryBillingPanel extends JPanel {
         if (row == null || gate == null || commandPending) return;
         UUID id = row.view().sessionId();
         commandPending = true; updateButtons();
-        tasks.submit(() -> { service.requestExit(id, gate); return gate; },
+        tasks.submit(() -> {
+            service.requestExit(id, gate);
+            if (runtime != null) runtime.recordExitAuthorization(id, gate);
+            return gate;
+        },
                 value -> { authorizedSession = id; finish("Exit authorized at " + value + ". Waiting for the physical exit sensor."); },
                 ex -> finish("Exit refused: " + ex.getMessage()));
     }

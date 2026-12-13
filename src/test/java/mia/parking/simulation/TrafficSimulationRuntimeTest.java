@@ -54,6 +54,146 @@ class TrafficSimulationRuntimeTest {
     private static final Path AIRPORT = Path.of("src/test/resources/six-bay-airport.json");
     private static final Path PRICE = Path.of("files/config/pricing-standard.json");
 
+    @Test void editScenarioPauseAndResumeWithoutAdvancingDeadlines() throws Exception {
+        var source = new TestClock();
+        var clock = new mia.parking.core.SimulationClock(source, START, 1);
+        var core = core(AirportLayout.load(AIRPORT), clock);
+        var initial = scenario(List.of(flow(1, 0, 5, 5)));
+        try (var runtime = new TrafficSimulationRuntime(core, clock, initial, Optional::empty, ignored -> {})) {
+            String json = runtime.scenarioJson();
+            assertEquals(initial, TrafficScenario.parse(json));
+            assertThrows(IllegalArgumentException.class, () -> runtime.configure(json.replace("WEST", "OTHER")));
+            assertThrows(IllegalArgumentException.class, () -> runtime.configure(json.replace("H1", "H9")));
+            assertEquals(json, runtime.scenarioJson());
+            runtime.configure(scenario(List.of(flow(2, 0, 5, 5))).json());
+            assertEquals(2, runtime.plannedVehicles());
+            runtime.start();
+            await(() -> runtime.results().admitted() == 1);
+            runtime.setPaused(true);
+            assertTrue(runtime.paused());
+            source.advance(Duration.ofDays(1));
+            assertEquals(START, clock.instant());
+            assertThrows(IllegalStateException.class, () -> runtime.configure(json));
+            runtime.setPaused(false);
+            advanceUntil(source, () -> runtime.status().state() == State.IDLE);
+            assertEquals(2, runtime.results().closed());
+            assertEquals(2, history(core, clock).size());
+        }
+    }
+
+    @Test void unknownMemberDoesNotPreventLaterAdmissions() throws Exception {
+        var clock = new TestClock();
+        var core = core(AirportLayout.load(AIRPORT), clock);
+        var initial = scenario(List.of(flow(1, 0, 5, 5), flow(1, 10, 5, 5)));
+        try (var runtime = new TrafficSimulationRuntime(core, clock, initial, Optional::empty, ignored -> {})) {
+            var json = runtime.scenarioJson().replaceFirst("\"hallId\"", "\"membershipNumber\":\"NO-SUCH-MEMBER\", \"hallId\"");
+            runtime.configure(runtime.validateScenario(json));
+            assertTrue(runtime.membershipWarnings().stream().anyMatch(line -> line.contains("NO-SUCH-MEMBER")));
+            runtime.start();
+            advanceUntil(clock, () -> runtime.status().state() == State.IDLE);
+            assertEquals(1, runtime.results().refused());
+            assertEquals(1, runtime.results().closed());
+            assertFalse(runtime.results().lastRefusal().isBlank());
+            assertEquals(1, runtime.runIssues().size());
+            assertTrue(runtime.runIssues().getFirst().contains("NO-SUCH-MEMBER"));
+        }
+    }
+
+    @Test void guidedAndAutomaticUseSameDevicesFeesAndJourney() throws Exception {
+        var paths = new java.util.ArrayList<List<JourneyTrace.Stage>>();
+        var charges = new java.util.ArrayList<java.math.BigDecimal>();
+        for (boolean guided : List.of(true, false)) {
+            var clock = new TestClock();
+            var service = core(AirportLayout.load(AIRPORT), clock);
+            try (var runtime = new TrafficSimulationRuntime(service, clock, scenario(List.of(flow(1, 0, 5, 5))),
+                    Optional::empty, ignored -> {})) {
+                if (guided) awaitResult(runtime.guide(manualEntry("DRIVER"),
+                        new TrafficSimulationRuntime.DriveOptions(null, 5, null, 0, 5)));
+                else runtime.start();
+                advanceUntil(clock, () -> service.dashboard().activeSessions().stream().anyMatch(v -> v.status() == SessionStatus.PARKED));
+                var parked = service.dashboard().activeSessions().getFirst();
+                var id = parked.sessionId();
+                if (guided) {
+                    await(() -> runtime.status().state() == State.IDLE);
+                    clock.advance(Duration.ofSeconds(30));
+                    awaitResult(runtime.driveToExit(id));
+                    advanceUntil(clock, () -> !runtime.ownsJourney(id));
+                    var bill = awaitResult(runtime.scanExit("DRIVER", "GB"));
+                    if (bill.amountDue().signum() > 0) service.payAtExit(new PaymentRequest(UUID.randomUUID(), id,
+                            bill.amountDue(), bill.currency(), PaymentMethod.CARD), "EAST");
+                    awaitResult(runtime.continueSession(id, SessionStatus.AWAITING_EXIT));
+                } else advanceUntil(clock, () -> runtime.status().state() == State.IDLE);
+                assertEquals(SessionStatus.CLOSED, service.findSession(id).orElseThrow().status());
+                paths.add(runtime.journeySteps(id).stream().map(JourneyTrace.Step::stage).toList());
+                charges.add(service.getSessionDetails(id).charge().parkingTotal());
+            }
+        }
+        assertEquals(paths.getFirst(), paths.getLast());
+        assertEquals(charges.getFirst(), charges.getLast());
+    }
+
+    @Test void manualTrafficCanJoinARunWithoutInflatingAutomaticResults() throws Exception {
+        var clock = new TestClock();
+        var service = core(AirportLayout.load(AIRPORT), clock);
+        var config = new TrafficScenario(0, "WEST", "EAST", List.of(flow(1, 0, 5, 5)), List.of(), 2, 0);
+        try (var runtime = new TrafficSimulationRuntime(service, clock, config, Optional::empty, ignored -> {})) {
+            runtime.start();
+            await(() -> runtime.results().admitted() == 1);
+            var invalid = new TrafficSimulationRuntime.DriveOptions(null, 5, "MISSING", 10, 5);
+            assertEquals(ErrorCode.INVALID_REQUEST, rejection(runtime.guide(manualEntry("BAD"), invalid)).code());
+            var entry = awaitResult(runtime.guide(manualEntry("JOIN")));
+            assertEquals(2, service.dashboard().activeSessions().size());
+            assertEquals(ErrorCode.INVALID_STATE, rejection(runtime.guide(manualEntry("FULL"))).code());
+            advanceUntil(clock, () -> runtime.status().state() == State.IDLE);
+            assertEquals(1, runtime.results().closed());
+            assertEquals(SessionStatus.PARKED, service.findSession(entry.sessionId()).orElseThrow().status());
+        }
+    }
+
+    @Test void readerObservationReplacesThePendingDriveWithoutPassingTheGate() throws Exception {
+        var clock = new TestClock();
+        var service = core(AirportLayout.load(AIRPORT), clock);
+        try (var runtime = new TrafficSimulationRuntime(service, clock, scenario(List.of(flow(1, 0, 5, 5))),
+                Optional::empty, ignored -> {})) {
+            var id = awaitResult(runtime.guide(manualEntry("READER"))).sessionId();
+            advanceUntil(clock, () -> runtime.status().state() == State.IDLE);
+            awaitResult(runtime.advanceVisit(id, SessionStatus.PARKED));
+            assertTrue(runtime.ownsJourney(id));
+            assertEquals(ErrorCode.INVALID_REQUEST, rejection(runtime.scanExit("OTHER", "GB")).code());
+            assertTrue(runtime.ownsJourney(id));
+            var scanned = awaitResult(runtime.scanExit("READER", "GB"));
+            assertEquals(id, scanned.sessionId());
+            assertEquals(SessionStatus.AWAITING_EXIT, scanned.status());
+            await(() -> runtime.status().state() == State.IDLE);
+            assertFalse(runtime.ownsJourney(id));
+            assertTrue(runtime.journeySteps(id).getLast().message().startsWith("Exit plate matched"));
+            assertTrue(service.exitObservation(id).isEmpty());
+            assertFalse(runtime.exitOpen());
+        }
+    }
+
+    @Test void guidedWrongBayMeasurementsAndLateArrivalReachCore() throws Exception {
+        var clock = new TestClock();
+        var service = core(AirportLayout.load(Path.of("files/config/airport-operations.json")), clock);
+        try (var runtime = new TrafficSimulationRuntime(service, clock, Path.of("files/config/traffic-mixed.json"),
+                Optional::empty, ignored -> {})) {
+            var drive = new TrafficSimulationRuntime.DriveOptions(new VehicleDimensions(6200, 2280, 2800), 5, "ACCESS-001", 20, 5);
+            var entry = awaitResult(runtime.guide(manualEntry("DETOUR"), drive));
+            var id = entry.sessionId();
+            advanceUntil(clock, () -> runtime.status().state() == State.IDLE);
+            assertEquals(VehicleKind.COMMERCIAL, service.getSessionDetails(id).visit().session().vehicle().kind());
+            assertTrue(runtime.journeySteps(id).stream().anyMatch(s -> s.message().startsWith("Wrong bay")));
+            assertTrue(service.getIncidents().stream().anyMatch(i -> id.equals(i.incident().sessionId())));
+            assertEquals(SessionStatus.PARKED, service.findSession(id).orElseThrow().status());
+            var late = awaitResult(runtime.guide(manualEntry("NO-SHOW"),
+                    new TrafficSimulationRuntime.DriveOptions(null, 650, null, 0, 5)));
+            clock.advance(Duration.ofSeconds(660));
+            service.checkTimeouts();
+            await(() -> runtime.status().state() == State.IDLE);
+            assertEquals(SessionStatus.CANCELLED, service.findSession(late.sessionId()).orElseThrow().status());
+        }
+    }
+
     @Test void individualBayDeviceCommandsReportStatusAndKeepAllocationSafe() throws Exception {
         var clock = new TestClock();
         var core = core(AirportLayout.load(AIRPORT), clock);

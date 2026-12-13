@@ -38,6 +38,9 @@ final class StoredAlertsPanel extends JPanel {
     private UUID requestedIncident;
     private final Runnable onChange;
 
+    private java.time.Clock clock = java.time.Clock.systemUTC();
+    void setClock(java.time.Clock clock) { this.clock = clock; }
+
     StoredAlertsPanel(ParkingService service, GuiTasks tasks) {
         this(service, tasks, () -> {});
     }
@@ -145,14 +148,28 @@ final class StoredAlertsPanel extends JPanel {
             if (status.incident().type() == CoreRecord.IncidentType.NO_SHOW || status.incident().type() == CoreRecord.IncidentType.LATE_EXIT) allowed.add(CoreRecord.Action.EXTEND_EXIT);
             JComboBox<CoreRecord.Action> action = new JComboBox<>(allowed.toArray(CoreRecord.Action[]::new));
             JTextField operator = new JTextField(), note = new JTextField(), expiry = new JTextField();
+            var duration = new JComboBox<>(new String[]{"+3 minutes", "+5 minutes", "+10 minutes", "Custom ISO UTC"});
+            duration.setEnabled(false);
+            expiry.setEnabled(false);
+            Runnable toggle = () -> {
+                duration.setEnabled(action.getSelectedItem() == CoreRecord.Action.EXTEND_EXIT);
+                expiry.setEnabled(duration.isEnabled() && duration.getSelectedIndex() == 3);
+            };
+            action.addActionListener(e -> toggle.run());
+            duration.addActionListener(e -> toggle.run());
             Object[] fields = {"Incident: " + status.incident().type() + " / " + status.incident().id(),
                 "Decision (fine amount is determined by Core configuration)",action,"Operator",operator,
-                "Reason",note,"EXTEND_EXIT only: permit expiry (ISO UTC)",expiry};
+                "Reason",note,"EXTEND_EXIT from simulation time at confirmation",duration,"Custom expiry (ISO UTC)",expiry};
             if (JOptionPane.showConfirmDialog(this,fields,"Confirm incident decision",JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return;
             try {
                 CoreRecord.Action chosen = (CoreRecord.Action) action.getSelectedItem();
                 pendingRequest = new IncidentResolutionRequest(UUID.randomUUID(),status.incident().id(),status.version(),chosen,
-                    operator.getText().strip(),note.getText().strip(),chosen == CoreRecord.Action.EXTEND_EXIT ? Instant.parse(expiry.getText().strip()) : null);
+                    operator.getText().strip(),note.getText().strip(),chosen == CoreRecord.Action.EXTEND_EXIT ? switch (duration.getSelectedIndex()) {
+                        case 0 -> clock.instant().plusSeconds(180);
+                        case 1 -> clock.instant().plusSeconds(300);
+                        case 2 -> clock.instant().plusSeconds(600);
+                        default -> Instant.parse(expiry.getText().strip());
+                    } : null);
             } catch (RuntimeException ex) { resultMessage.setText(ex.getMessage()); return; }
         }
         submitResolution(pendingRequest);

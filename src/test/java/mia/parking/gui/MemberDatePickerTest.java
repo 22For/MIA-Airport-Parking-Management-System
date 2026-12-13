@@ -24,6 +24,24 @@ class MemberDatePickerTest {
         return null;
     }
 
+    @Test void quarterlySubscriberTermIsSavedAsACalendarInterval() throws Exception {
+        var clock = new TestClock();
+        var core = new OperatorManagementTest().core(clock);
+        try (var tasks = new GuiTasks()) {
+            var panel = edt(() -> new MemberManagementPanel(core, tasks, clock));
+            idle(panel);
+            edt(() -> {
+                ((JTextField) field(panel, "number")).setText("TERM");
+                ((JComboBox<?>) field(panel, "term")).setSelectedIndex(2);
+                return null;
+            });
+            click(panel, "save");
+            await(() -> core.findMember("TERM").isPresent());
+            assertEquals(START.atOffset(ZoneOffset.UTC).plusMonths(3).toInstant(),
+                    core.findMember("TERM").orElseThrow().validUntil());
+        }
+    }
+
     @Test void calendarSelectsRealLeapDaysWithoutChangingTheTimeOrPrecision() throws Exception {
         edt(() -> {
             var picker = new UtcDateTimePicker("Expiry", Instant.parse("2028-01-31T18:30:45.123456789Z"));

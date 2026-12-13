@@ -49,6 +49,7 @@ final class DashboardApplication implements AutoCloseable {
         TrafficSimulationRuntime traffic = null;
         try {
             Supplier<Optional<RuntimeException>> failure;
+            List<mia.parking.domain.ParkingSession> sessions = List.of();
             if (store == null) {
                 var layout = AirportLayout.load(files.airport());
                 if (files.builtInDemo() && !layout.operations().flights().isEmpty())
@@ -62,13 +63,22 @@ final class DashboardApplication implements AutoCloseable {
                 ParkingSnapshot snapshot = store.load().orElseThrow(() ->
                         new PersistenceException("No deployment exists. Initialize the database with RecoveryDemo first.")).snapshot();
                 // Accelerated demos can contain observations later than wall time after a restart.
+                sessions = snapshot.sessions();
                 clock.setVirtualStart(latestObservation(snapshot, clock.instant()));
                 core = EntryParkingService.recover(store, clock);
                 PersistentCoreRuntime persistent = new PersistentCoreRuntime(core, store, clock, backups, Duration.ofMinutes(5));
                 monitor = persistent;
                 failure = persistent::monitorFailure;
             }
-            traffic = new TrafficSimulationRuntime(core, clock, files.scenario(), failure, System.out::println);
+            String db = Objects.toString(System.getenv("MIA_DB_URL"), "local");
+            var deployment = UUID.nameUUIDFromBytes(db.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            // Keep the compact plan for older deployments that only define H1 and H2.
+            Path scenario = files.scenario();
+            if (files.builtInDemo() && core.halls().stream().map(h -> h.id()).toList()
+                    .containsAll(List.of("H1", "H2", "H3", "H4", "H5", "H6")))
+                scenario = scenario.resolveSibling("traffic-showcase.json");
+            traffic = new TrafficSimulationRuntime(core, clock, scenario, failure, System.out::println,
+                    store == null ? null : backups.resolve("journeys").resolve(deployment.toString()), sessions);
             return new DashboardApplication(core, clock, traffic, monitor,
                     store == null ? "In memory · configuration files" : "MySQL · recovered deployment");
         } catch (Exception ex) {

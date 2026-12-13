@@ -17,6 +17,9 @@ if ($SampleDbSql -and !(Test-Path -LiteralPath $SampleDbSql -PathType Leaf)) { t
 if ($SampleDbSql) { $SampleDbSql = (Resolve-Path -LiteralPath $SampleDbSql).Path }
 Push-Location $miaRoot
 try {
+    $untracked = @(git ls-files --others --exclude-standard -- src/main/java src/test/java src/main/resources src/test/resources files/config files/resources)
+    if ($LASTEXITCODE -ne 0) { throw 'Could not verify the Git file list.' }
+    if ($untracked.Count) { throw ("Review untracked application files before packaging. " + ($untracked -join ', ')) }
     $miaArgs = @('clean', 'package', '-Dstyle.color=never')
     if ($SkipTests) { $miaArgs += '-DskipTests' }
     & $Maven @miaArgs

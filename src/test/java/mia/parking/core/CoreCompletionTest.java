@@ -122,6 +122,10 @@ class CoreCompletionTest extends OperationsFixture {
             core.onDeviceEvent(wrongBay);
             core.onDeviceEvent(wrongBay);
             var incident = incident(CoreRecord.IncidentType.WRONG_BAY).incident();
+            var recovered = new SimulatedPatrolRadio();
+            recovered.restore(core.patrolHistory());
+            assertEquals(radio.inbox(), recovered.inbox());
+            radio.restore(core.patrolHistory());
             assertEquals(1, radio.inbox().size());
             assertEquals(incident.id(), radio.inbox().getFirst().sourceId());
             assertTrue(radio.inbox().getFirst().subject().contains(owner.spaceId()));

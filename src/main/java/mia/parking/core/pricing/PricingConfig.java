@@ -14,6 +14,10 @@ import java.math.RoundingMode;
 import java.nio.file.Path;
 import java.nio.file.Files;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import mia.parking.domain.VehicleKind;
+import mia.parking.dto.PricingCatalogView.RateWindow;
 import java.util.*;
 
 /** Immutable, validated tariff data owned by Core; not a shared GUI contract or a billing engine. */
@@ -51,6 +55,45 @@ public final class PricingConfig {
     private final String json;
     private final int schemaVersion;
     private final RateTable rates;
+    private final List<RateWindow> windows;
+
+    // Each stay uses one UTC band at confirmed bay arrival, even across midnight.
+    List<RateWindow> rateWindows() { return windows; }
+
+    public BigDecimal parkingFactor(VehicleKind vehicle, Instant parkedAt) {
+        if (windows.isEmpty()) return BigDecimal.ONE;
+        int hour = parkedAt.atOffset(ZoneOffset.UTC).getHour();
+        for (var window : windows)
+            if (vehicle == window.vehicle() && hour >= window.from() && hour < window.until())
+                return window.factor();
+        return BigDecimal.ONE;
+    }
+
+    private static List<RateWindow> readWindows(JsonNode root) {
+        if (!root.has("rateWindows")) return List.of();
+        var rows = array(root, "rateWindows", "$");
+        var result = new ArrayList<RateWindow>();
+        for (int i = 0; i < rows.size(); i++) {
+            var row = rows.get(i);
+            String path = "$.rateWindows[" + i + "]";
+            fields(row, path, "vehicle", "fromUtcHour", "untilUtcHour", "factor");
+            var kind = enumValue(VehicleKind.class, text(row, "vehicle", path), path + ".vehicle");
+            for (String field : List.of("fromUtcHour", "untilUtcHour"))
+                if (!row.get(field).isIntegralNumber() || !row.get(field).canConvertToInt())
+                    throw invalid(path + "." + field, "expected a whole UTC hour");
+            int start = row.get("fromUtcHour").intValue();
+            int end = row.get("untilUtcHour").intValue();
+            if (start < 0 || end > 24 || start >= end)
+                throw invalid(path, "expected 0 <= fromUtcHour < untilUtcHour <= 24");
+            var factor = number(row, "factor", path);
+            if (factor.signum() <= 0) throw invalid(path, "factor must be positive");
+            for (var prior : result)
+                if (kind == prior.vehicle() && start < prior.until() && end > prior.from())
+                    throw invalid(path, "overlapping UTC bands for " + kind);
+            result.add(new RateWindow(kind, start, end, factor));
+        }
+        return List.copyOf(result);
+    }
 
     /** Missing/unreadable files and JSON syntax failures are IOExceptions; invalid fields are argument errors. */
     public static PricingConfig load(Path path) throws IOException {
@@ -77,10 +120,13 @@ public final class PricingConfig {
             if (!root.get("schemaVersion").isIntegralNumber() || !root.get("schemaVersion").canConvertToInt()
                     || root.get("schemaVersion").intValue() != 2)
                 throw invalid("$.schemaVersion", "expected 2; legacy files omit this field");
-            fields(root, "$", "schemaVersion", "schemeId", "currency", "defaultOptionId", "durationOptions",
-                    "billing", "discounts", "subscriptions", "rates");
+            var required = new ArrayList<>(List.of("schemaVersion", "schemeId", "currency", "defaultOptionId",
+                    "durationOptions", "billing", "discounts", "subscriptions", "rates"));
+            if (root.has("rateWindows")) required.add("rateWindows");
+            fields(root, "$", required.toArray(String[]::new));
         } else fields(root, "$", "schemeId", "currency", "defaultOptionId", "durationOptions",
                     "billing", "discounts", "subscriptions");
+        windows = readWindows(root);
         schemeId = text(root, "schemeId", "$");
         String currencyCode = text(root, "currency", "$");
         try {

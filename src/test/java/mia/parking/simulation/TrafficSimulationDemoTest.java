@@ -12,6 +12,12 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
+import mia.parking.domain.MemberCategory;
+import mia.parking.domain.RegisteredUser;
+import mia.parking.domain.PaymentMethod;
+import mia.parking.dto.MemberUpdateRequest;
+import mia.parking.dto.SubscriptionPurchaseRequest;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -32,6 +38,77 @@ class TrafficSimulationDemoTest {
     private static final Path OPERATIONS = Path.of("files/config/airport-operations.json");
     private static final Path SIX_BAY = Path.of("src/test/resources/six-bay-airport.json");
     private static final Path STANDARD = Path.of("files/config/pricing-standard.json");
+
+    @Test void fiveUserGroupsUseRealDiscountsAndMonthlyCoverage() throws Exception {
+        var clock = new OperationsDemoClock();
+        var core = new EntryParkingService(AirportLayout.load(OPERATIONS), clock,
+                PricingConfig.load(Path.of("files/config/pricing-operations.json")),
+                Duration.ofMinutes(10), Duration.ofMinutes(15), Optional.empty());
+        for (var group : List.of(MemberCategory.SUBSCRIBER, MemberCategory.AIRPORT_EMPLOYEE,
+                MemberCategory.AIRLINE_STAFF, MemberCategory.PROFESSIONAL_TRANSPORT)) {
+            String number = "DEMO-" + group.name();
+            core.updateMember(new MemberUpdateRequest(UUID.randomUUID(), number,
+                    new RegisteredUser(UUID.randomUUID(), group.name(), number), group,
+                    clock.instant().minusSeconds(60), clock.instant().plus(Duration.ofDays(90)), true, 0));
+        }
+        String number = "DEMO-PROFESSIONAL_TRANSPORT";
+        var plan = core.monthlyPlans().getFirst();
+        core.purchaseOrRenew(new SubscriptionPurchaseRequest(UUID.randomUUID(), number, plan.id(),
+                core.findMember(number).orElseThrow().version(), plan.price(), plan.currency(), PaymentMethod.CARD));
+        TrafficPlayback.run(core, clock, TrafficScenario.load(Path.of("files/config/traffic-members.json")), ignored -> {});
+        var visits = visits(core);
+        assertEquals(5, visits.size());
+        for (int i = 1; i <= 5; i++) {
+            var session = byPlate(visits, "FLOW-" + i + "-1").session();
+            assertEquals(SessionStatus.CLOSED, session.status());
+            var charge = core.getSessionDetails(session.sessionId()).charge();
+            if (i == 1) assertEquals(0, charge.discount().signum());
+            else if (i == 5) assertTrue(charge.monthlyCoverage().signum() > 0);
+            else assertTrue(charge.discount().signum() > 0);
+        }
+    }
+
+    @Test void importedMixedFleetUsesEligibleBaysAndCompletesEveryVisit() throws Exception {
+        var layout = AirportLayout.load(OPERATIONS);
+        var scenario = TrafficScenario.load(Path.of("files/config/traffic-mixed.json"));
+        var core = TrafficPlayback.run(layout, PricingConfig.load(Path.of("files/config/pricing-operations.json")),
+                TrafficScenario.parse(scenario.json()), ignored -> {});
+        var visits = visits(core);
+        assertEquals(5, visits.size());
+        assertEquals(3, visits.stream().map(v -> v.session().vehicle().kind()).distinct().count());
+        assertTrue(byPlate(visits, "FLOW-4-1").session().chargingRequired());
+        assertTrue(byPlate(visits, "FLOW-5-1").session().accessibilityRequired());
+        for (var visit : visits) {
+            var session = visit.session();
+            assertEquals(SessionStatus.CLOSED, session.status());
+            var space = layout.bays().stream().map(b -> b.space())
+                    .filter(b -> b.spaceId().equals(session.spaceId())).findFirst().orElseThrow();
+            if (session.chargingRequired()) assertTrue(space.chargingAvailable());
+            if (session.accessibilityRequired()) assertTrue(space.accessible());
+        }
+    }
+
+    @Test void desktopShowcaseExercisesAllVehicleKindsAndZonesWithRealOccupancy() throws Exception {
+        var layout = AirportLayout.load(Path.of("files/config/airport-10000.json"));
+        var plan = TrafficScenario.load(Path.of("files/config/traffic-showcase.json"));
+        var core = TrafficPlayback.run(layout, PricingConfig.load(Path.of("files/config/pricing-operations.json")),
+                plan, ignored -> {});
+        var rows = visits(core);
+        assertEquals(24, rows.size());
+        assertEquals(21, rows.stream().filter(v -> v.session().status() == SessionStatus.CLOSED).count());
+        assertEquals(3, rows.stream().map(v -> v.session().vehicle().kind()).distinct().count());
+        assertEquals(3, rows.stream().map(v -> core.getBayDetails(v.session().spaceId()).space().zone()).distinct().count());
+        assertTrue(rows.stream().anyMatch(v -> v.session().chargingRequired()));
+        assertTrue(rows.stream().anyMatch(v -> v.session().accessibilityRequired()));
+        assertTrue(rows.stream().anyMatch(v -> v.session().spaceId().contains("LONG")));
+        var at = rows.getFirst().session().entryTime().plusSeconds(120);
+        assertEquals(19, rows.stream().map(VisitDetails::session)
+                .filter(s -> s.parkingStartTime() != null && !s.parkingStartTime().isAfter(at)
+                        && (s.leaveSpaceTime() == null || s.leaveSpaceTime().isAfter(at))).count());
+        for (var type : List.of(AlertView.Type.DEVICE_FAULT, AlertView.Type.ARRIVAL_TIMEOUT,
+                AlertView.Type.EXIT_TIMEOUT, AlertView.Type.PARKING_OVERTIME)) assertNotNull(alert(core, type));
+        assertTrue(core.getIncidents().stream().anyMatch(i -> i.incident().type() == CoreRecord.IncidentType.WRONG_BAY));
+    }
 
     @Test void configuredTrafficOverlapsAndKeepsOtherCarsMovingThroughAnomalies() throws Exception {
         var layout = AirportLayout.load(OPERATIONS);

@@ -56,6 +56,21 @@ class MemberPricingTest {
         assertEquals(details, core.chargeDetails(entry.sessionId())); return details;
     }
 
+    @Test void arrivalBandsAreHalfOpenAndAppliedBeforeDiscounts() throws Exception {
+        var config = PricingConfig.load(Path.of("files/config/pricing-vehicle-utc.json"));
+        assertEquals(0, BigDecimal.ONE.compareTo(config.parkingFactor(VehicleKind.CAR, START.plusSeconds(7200))));
+        assertEquals(0, new BigDecimal("0.75").compareTo(config.parkingFactor(VehicleKind.MOTORCYCLE, START)));
+        assertEquals(0, new BigDecimal("1.25").compareTo(config.parkingFactor(VehicleKind.COMMERCIAL, START)));
+        var core = new EntryParkingService(AirportLayout.load(Path.of("src/test/resources/six-bay-airport.json")),
+                clock, config, Duration.ofMinutes(10), Duration.ofMinutes(15), Optional.of(directory()));
+        var entry = parked(core, "SUB-DEMO", "H1");
+        time.set(time.get().plusSeconds(1800));
+        signal(core, entry, DeviceEventType.SPACE_LEFT);
+        assertEquals(new BigDecimal("3.52"), core.chargeDetails(entry.sessionId()).total());
+        var json = java.nio.file.Files.readString(Path.of("files/config/pricing-vehicle-utc.json"));
+        assertThrows(IllegalArgumentException.class, () -> PricingConfig.fromJson(json.replace("MOTORCYCLE", "CAR")));
+    }
+
     @ParameterizedTest @CsvSource({"PT0S,4", "PT1H,4", "PT1H0.000000001S,7", "PT2H,7", "PT3H1M,12",
             "PT23H59M,25", "PT24H,25", "PT24H0.000000001S,29", "PT48H,45", "PT72H,60", "PT96H,85",
             "PT120H,105", "PT144H,120", "PT168H,100", "PT192H,125", "PT384H,245", "PT385H,249"})

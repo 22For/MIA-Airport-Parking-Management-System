@@ -15,7 +15,13 @@ import mia.parking.contract.Nullable;
 import mia.parking.domain.VehicleKind;
 
 record TrafficScenario(double speed, String entranceGateId, String exitGateId, List<Flow> flows, List<BayFault> faults,
-        int maxConcurrentVehicles, long selfTestIntervalSeconds) {
+        int maxConcurrentVehicles, long selfTestIntervalSeconds, Long guidedToBaySeconds, Long guidedToExitSeconds) {
+    TrafficScenario(double speed, String entrance, String exit, List<Flow> flows, List<BayFault> faults,
+                    int limit, long interval) {
+        this(speed, entrance, exit, flows, faults, limit, interval, null, null);
+    }
+    int planned() { return flows.stream().mapToInt(Flow::count).sum(); }
+
     TrafficScenario {
         if (!Double.isFinite(speed) || speed < 0)
             throw new IllegalArgumentException("speed must be finite and nonnegative");
@@ -26,22 +32,38 @@ record TrafficScenario(double speed, String entranceGateId, String exitGateId, L
         if (maxConcurrentVehicles < 0 || selfTestIntervalSeconds < 0)
             throw new IllegalArgumentException("maxConcurrentVehicles and selfTestIntervalSeconds must be nonnegative");
         if (flows == null || flows.isEmpty()) throw new IllegalArgumentException("At least one traffic flow is required");
+        guidedToBaySeconds = guidedToBaySeconds == null ? 12L : guidedToBaySeconds;
+        guidedToExitSeconds = guidedToExitSeconds == null ? 8L : guidedToExitSeconds;
+        if (guidedToBaySeconds < 1 || guidedToExitSeconds < 1)
+            throw new IllegalArgumentException("Guided drive times must be positive");
+        for (var flow : flows) {
+            long last = Math.addExact(flow.startSeconds(), Math.multiplyExact(flow.arrivalIntervalSeconds(), flow.count() - 1L));
+            checkTime(last, flow.toBaySeconds(), flow.wrongBaySeconds(), flow.parkingSeconds(), flow.toExitSeconds());
+        }
+        checkTime(selfTestIntervalSeconds, guidedToBaySeconds, guidedToExitSeconds);
+        if (faults != null) for (var fault : faults) checkTime(fault.atSeconds(), fault.repairAfterSeconds());
+        if (flows.stream().mapToLong(Flow::count).sum() > 100000)
+            throw new IllegalArgumentException("Split runs larger than 100000 vehicles into separate scenarios");
         flows = List.copyOf(flows);
         faults = faults == null ? List.of() : List.copyOf(faults);
     }
 
     record Flow(int count, long startSeconds, long arrivalIntervalSeconds, String hallId, @Nullable VehicleKind vehicleKind,
             long toBaySeconds, long parkingSeconds, long toExitSeconds, String tariffOptionId,
-            String wrongBayId, long wrongBaySeconds, @Nullable VehicleDimensions dimensions) {
+            String wrongBayId, long wrongBaySeconds, @Nullable VehicleDimensions dimensions,
+            String flightNumber, String airline, String membershipNumber, boolean chargingRequired, boolean accessibilityRequired) {
         Flow(int count, long startSeconds, long arrivalIntervalSeconds, String hallId, VehicleKind vehicleKind,
                 long toBaySeconds, long parkingSeconds, long toExitSeconds, String tariffOptionId,
                 String wrongBayId, long wrongBaySeconds) {
             this(count, startSeconds, arrivalIntervalSeconds, hallId, vehicleKind, toBaySeconds, parkingSeconds,
-                    toExitSeconds, tariffOptionId, wrongBayId, wrongBaySeconds, null);
+                    toExitSeconds, tariffOptionId, wrongBayId, wrongBaySeconds, null, null, null, null, false, false);
         }
 
         Flow {
-            requireId(hallId, "hallId");
+            if (hallId != null || flightNumber == null && airline == null) requireId(hallId, "hallId");
+            if (flightNumber != null) requireId(flightNumber, "flightNumber");
+            if (airline != null) requireId(airline, "airline");
+            if (membershipNumber != null) requireId(membershipNumber, "membershipNumber");
             if ((vehicleKind == null) == (dimensions == null))
                 throw new IllegalArgumentException("Specify either vehicleKind or measured dimensions for each traffic flow");
             if (count < 1 || parkingSeconds < 1)
@@ -52,6 +74,13 @@ record TrafficScenario(double speed, String entranceGateId, String exitGateId, L
             if (wrongBayId != null) requireId(wrongBayId, "wrongBayId");
             if (wrongBayId == null ? wrongBaySeconds != 0 : wrongBaySeconds < 1)
                 throw new IllegalArgumentException("Use a wrongBayId with a positive wrongBaySeconds");
+        }
+
+        Flow remaining(int attempted, long elapsed) {
+            long next = startSeconds + arrivalIntervalSeconds * attempted;
+            return new Flow(count - attempted, Math.max(0, next - elapsed), arrivalIntervalSeconds, hallId,
+                    vehicleKind, toBaySeconds, parkingSeconds, toExitSeconds, tariffOptionId, wrongBayId,
+                    wrongBaySeconds, dimensions, flightNumber, airline, membershipNumber, chargingRequired, accessibilityRequired);
         }
 
         VehicleDimensions cameraDimensions() {
@@ -71,10 +100,27 @@ record TrafficScenario(double speed, String entranceGateId, String exitGateId, L
     }
 
     static TrafficScenario load(Path file) throws IOException {
-        return new ObjectMapper().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+        return parse(java.nio.file.Files.readString(file));
+    }
+
+    String json() {
+        try {
+            return JSON.writerWithDefaultPrettyPrinter().writeValueAsString(this);
+        } catch (IOException failure) { throw new IllegalStateException(failure); }
+    }
+
+    static TrafficScenario parse(String text) throws IOException {
+        return JSON.readValue(text, TrafficScenario.class);
+    }
+
+    private static final ObjectMapper JSON = new ObjectMapper()
+                .setSerializationInclusion(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL).enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
                 .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS, DeserializationFeature.FAIL_ON_NUMBERS_FOR_ENUMS)
-                .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
-                .readValue(file.toFile(), TrafficScenario.class);
+                .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT);
+
+    private static void checkTime(long... times) {
+        var time = java.time.Instant.EPOCH;
+        for (var seconds : times) time = time.plusSeconds(seconds);
     }
 
     private static void requireId(String value, String field) {

@@ -97,7 +97,12 @@ public final class EntryParkingService implements ParkingService, MembershipMana
     private java.util.function.Predicate<CoreRecord.Invoice> settlementSimulator = invoice -> true;
     private record ExitBinding(GateDevice gate, ExitSensor sensor) {}
     private final Map<String, ExitBinding> exitBindings = new LinkedHashMap<>();
-    private final Map<String, UUID> exitApproaches = new HashMap<>();
+    private final Map<String, UUID> exitApproaches = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Non-blocking display hint only. Payment and passage recheck the match inside Core. */
+    public boolean hasExitPlateMatch(String gateId, UUID sessionId) {
+        return sessionId != null && gateId != null && sessionId.equals(exitApproaches.get(gateId));
+    }
     private final Map<String, UUID> openPassages = new HashMap<>();
     private CardPaymentSimulator paymentSimulator = CardPaymentSimulator.approving();
     private final List<ParkingViewListener> listeners = new CopyOnWriteArrayList<>();
@@ -210,26 +215,37 @@ public final class EntryParkingService implements ParkingService, MembershipMana
         }
         change.operations().journal().forEach(journal::add);
         financialSequence = Math.max(financialSequence, journal.sequence());
-        for (var alert : change.operations().alerts()) {
-            if (!alerts.containsKey(alert.alertId()) && switch (alert.type()) {
+        collectNotices(change.operations().alerts(), change.operations().journal(), pendingSecurityNotices, true);
+    }
+
+    @Override public synchronized List<SecurityNotice> patrolHistory() {
+        var notices = new ArrayList<SecurityNotice>();
+        collectNotices(alerts.values(), journal.records(), notices, false);
+        return notices.stream().sorted(Comparator.comparing(SecurityNotice::raisedAt).reversed()).limit(100).toList();
+    }
+
+    private void collectNotices(Collection<AlertView> observations, List<CoreRecord> records,
+                                List<SecurityNotice> destination, boolean newOnly) {
+        for (var alert : observations) {
+            if ((!newOnly || !alerts.containsKey(alert.alertId())) && switch (alert.type()) {
                 case ARRIVAL_TIMEOUT, PARKING_OVERTIME, EXIT_TIMEOUT -> true;
                 default -> false;
             }) {
                 var visit = sessions.get(alert.sessionId());
                 String subject = Objects.toString(alert.spaceId(), "Exit");
                 if (visit != null) subject += " · " + visit.vehicle().plateNumber();
-                pendingSecurityNotices.add(new SecurityNotice(alert.alertId(), alert.raisedAt(), subject, alert.message()));
+                destination.add(new SecurityNotice(alert.alertId(), alert.raisedAt(), subject, alert.message()));
             }
         }
-        for (var record : change.operations().journal()) {
+        for (var record : records) {
             if (record instanceof CoreRecord.Incident incident && incident.type() == CoreRecord.IncidentType.WRONG_BAY) {
-                pendingSecurityNotices.add(new SecurityNotice(incident.id(), incident.at(),
+                destination.add(new SecurityNotice(incident.id(), incident.at(),
                         incident.spaceId() + " · " + incident.vehicle().plateNumber(), incident.detail()));
             } else if (record instanceof CoreRecord.ZoneChange zone && zone.capacity() != CoreRecord.Capacity.NORMAL) {
                 String message = zone.capacity() == CoreRecord.Capacity.SUSPENDED
                         ? "New assignments suspended. Monitor traffic in the area."
                         : "Occupancy warning. Stay available to prevent traffic congestion.";
-                pendingSecurityNotices.add(new SecurityNotice(zone.id(), zone.at(), "Zone " + zone.zoneId(), message));
+                destination.add(new SecurityNotice(zone.id(), zone.at(), "Zone " + zone.zoneId(), message));
             }
         }
     }
