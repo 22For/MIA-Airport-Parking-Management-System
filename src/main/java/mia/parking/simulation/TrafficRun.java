@@ -667,17 +667,26 @@ final class TrafficRun implements AutoCloseable {
             Instant due = openExit(session.sessionId(), delay);
             exiting = true;
             Runnable cross = () -> {
+                try {
+                    confirmExit(session.sessionId(), visit.vehicle());
+                } catch (ParkingException refusal) {
+                    recordBlockedExit(visit, refusal);
+                }
+                // A revoked passage is an unresolved visit, not a failed traffic worker.
                 exiting = false;
-                confirmExit(session.sessionId(), visit.vehicle());
                 finishExit(visit);
             };
             if (delay == 0) cross.run();
             else schedule.at(due, VEHICLE, cross);
         } catch (ParkingException refusal) {
-            journey.add(visit.entry().sessionId(), new Step(clock.instant(), Stage.EXIT, "Exit blocked · " + refusal.getMessage()));
-            log(visit.vehicle().plateNumber() + " exit blocked: " + refusal.getMessage());
+            recordBlockedExit(visit, refusal);
             finishExit(visit);
         }
+    }
+
+    private void recordBlockedExit(Visit visit, ParkingException refusal) {
+        journey.add(visit.entry().sessionId(), new Step(clock.instant(), Stage.EXIT, "Exit blocked · " + refusal.getMessage()));
+        log(visit.vehicle().plateNumber() + " exit blocked: " + refusal.getMessage());
     }
 
     private void finishExit(Visit visit) {
@@ -745,12 +754,33 @@ final class TrafficRun implements AutoCloseable {
 
     private void confirmExit(UUID sessionId, Vehicle vehicle) {
         checkClosing();
-        exitSensor.simulateExit(sessionId, vehicle);
-        verifyDevices();
-        if (exitGate.isOpen() || session(sessionId).status() != SessionStatus.CLOSED)
-            throw new IllegalStateException("Physical exit did not close the gate and visit");
+        // Core uses this monitor for authorization withdrawal too. Keep the driver's
+        // final check and observation together so a concurrent patrol decision cannot
+        // close the barrier between them. Real sensor events still go directly to Core.
+        synchronized (core) {
+            requireOpenExit(sessionId);
+            try {
+                // A previously opened gate may now have an expired deadline or new debt.
+                core.requestExit(sessionId, scenario.exitGateId());
+            } catch (ParkingException refusal) {
+                if (exitGate.operationalStatus() == DeviceView.Status.ONLINE)
+                    exitGate.command(mia.parking.domain.GateCommand.CLOSE);
+                throw refusal;
+            }
+            requireOpenExit(sessionId);
+            exitSensor.simulateExit(sessionId, vehicle);
+            verifyDevices();
+            if (exitGate.isOpen() || session(sessionId).status() != SessionStatus.CLOSED)
+                throw new IllegalStateException("Physical exit did not close the gate and visit");
+        }
         journey.add(sessionId, new Step(clock.instant(), Stage.PASSED, "Exit sensor confirmed passage · gate closed"));
         log(vehicle.plateNumber() + " closed at " + scenario.exitGateId());
+    }
+
+    private void requireOpenExit(UUID sessionId) {
+        if (!exitGate.isOpen() || !matched(scenario.exitGateId(), sessionId))
+            throw new ParkingException(ErrorCode.INVALID_STATE,
+                    "Exit authorization changed; read the plate and request release again after review");
     }
 
     SessionView continueSession(UUID sessionId, SessionStatus expected) {
