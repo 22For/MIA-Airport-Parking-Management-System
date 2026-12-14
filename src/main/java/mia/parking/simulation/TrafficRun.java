@@ -783,8 +783,12 @@ final class TrafficRun implements AutoCloseable {
         if (exiting.contains(gateId)) throw new ParkingException(ErrorCode.INVALID_STATE, "Exit gate occupied by a crossing vehicle");
         for (var visit : scenarioVisits.entrySet()) {
             if (visit.getValue().plateNumber().equalsIgnoreCase(plate) && visit.getValue().countryCode().equalsIgnoreCase(country)
-                    && !exitFor(visit.getKey()).equals(gateId))
-                throw new ParkingException(ErrorCode.INVALID_STATE, "Automatic visit is travelling to " + exitFor(visit.getKey()));
+                    && !exitFor(visit.getKey()).equals(gateId)) {
+                var status = session(visit.getKey()).status();
+                // An obsolete arrival cannot dictate the route of a no-show or a later visit by the same car.
+                if (status != SessionStatus.CANCELLED && status != SessionStatus.CLOSED)
+                    throw new ParkingException(ErrorCode.INVALID_STATE, "Automatic visit is travelling to " + exitFor(visit.getKey()));
+            }
         }
         var match = matchExit(gateId, plate, country);
         exitRoutes.put(match.sessionId(), gateId);
@@ -865,7 +869,9 @@ final class TrafficRun implements AutoCloseable {
             throw new ParkingException(ErrorCode.INVALID_STATE, "Select a departing visit");
         if (!matched(gateId, sessionId))
             throw new ParkingException(ErrorCode.INVALID_STATE, "Read this vehicle's plate at the selected exit first");
-        if (driving(sessionId))
+        // A no-show may still have an obsolete arrival task queued. Core must approve
+        // its departure below; that task must not prevent an observed exit meanwhile.
+        if (expected != SessionStatus.CANCELLED && driving(sessionId))
             throw new ParkingException(ErrorCode.INVALID_STATE, "Wait for this vehicle's scheduled journey to finish");
         exitRoutes.put(sessionId, gateId);
         return continueSession(sessionId, expected, false);

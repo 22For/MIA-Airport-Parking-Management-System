@@ -19,6 +19,8 @@ import mia.parking.dto.*;
 import mia.parking.service.ParkingException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class MultiGateTrafficTest {
     @TempDir Path dir;
@@ -84,6 +86,65 @@ class MultiGateTrafficTest {
             assertThrows(ParkingException.class, () -> run.passExit(entry.sessionId(), SessionStatus.AWAITING_EXIT, "EAST"));
             assertEquals(SessionStatus.CLOSED, run.passExit(entry.sessionId(), SessionStatus.AWAITING_EXIT, "SOUTH").status());
             assertEquals("SOUTH", core.getSessionDetails(entry.sessionId()).visit().exitGateId());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"EAST", "SOUTH"})
+    void approvedNoShowCanUseTheSelectedExitBeforeItsOldArrivalTaskRuns(String exitGate) throws Exception {
+        var clock = new TestClock(); var core = core(clock);
+        var json = (ObjectNode) new ObjectMapper().readTree(config(1).json());
+        json.put("gatePassageSeconds", 0);
+        json.putArray("flows").addObject().put("count", 1).put("hallId", "H1").put("vehicleKind", "CAR")
+                .put("toBaySeconds", 3600).put("parkingSeconds", 30).put("toExitSeconds", 5);
+        try (var run = new TrafficRun(core, clock, TrafficScenario.parse(json.toString()), ignored -> {}, () -> false)) {
+            run.start("NO-SHOW-");
+            advanceUntil(run, clock, () -> run.schedule().nextTime().isAfter(clock.instant()));
+            var admitted = core.dashboard().activeSessions().getFirst();
+            var id = admitted.sessionId();
+            assertNotNull(core.getSessionDetails(id).visit().entrancePassedAt());
+            assertEquals(ErrorCode.INVALID_STATE,
+                    assertThrows(ParkingException.class, () -> run.scanExit("SOUTH", admitted.plateNumber(), "US")).code(),
+                    "A live automatic journey must still follow its configured exit");
+            clock.now = admitted.arrivalDeadline().plusSeconds(1);
+            core.checkTimeouts();
+            assertEquals(SessionStatus.CANCELLED, core.findSession(id).orElseThrow().status());
+            assertTrue(run.driving(id), "The obsolete arrival action remains queued");
+            assertEquals(ErrorCode.INVALID_STATE,
+                    assertThrows(ParkingException.class, () -> run.passExit(id, SessionStatus.CANCELLED, exitGate)).code(),
+                    "An approved departure still requires the selected exit's plate reading");
+            run.scanExit(exitGate, admitted.plateNumber(), "US");
+            assertEquals(ErrorCode.DEADLINE_EXCEEDED,
+                    assertThrows(ParkingException.class, () -> run.passExit(id, SessionStatus.CANCELLED, exitGate)).code(),
+                    "Cancelling a reservation does not itself authorize exit");
+            assertTrue(core.exitObservation(id).isEmpty());
+
+            var incident = core.getIncidents().stream().filter(i -> i.incident().type() == CoreRecord.IncidentType.NO_SHOW
+                    && id.equals(i.incident().sessionId())).findFirst().orElseThrow();
+            core.resolveIncident(new IncidentResolutionRequest(UUID.randomUUID(), incident.incident().id(),
+                    incident.version(), CoreRecord.Action.EXTEND_EXIT, "SECURITY", "Vehicle located at exit",
+                    clock.instant().plusSeconds(120)));
+            core.requestExit(id, exitGate);
+            assertEquals(SessionStatus.CLOSED, run.passExit(id, SessionStatus.CANCELLED, exitGate).status());
+            assertEquals(exitGate, core.exitObservation(id).orElseThrow().gateId());
+            var departed = core.findSession(id).orElseThrow();
+            assertNull(departed.parkingStartTime()); assertNull(departed.leaveSpaceTime());
+            assertTrue(core.getPayments(id).isEmpty());
+
+            var next = core.enter(new EntryRequest(UUID.randomUUID(), new Vehicle(admitted.plateNumber(), "US"), null,
+                    new Hall("H1"), null, null, null, false, false, null, "WEST"));
+            run.continueSession(next.sessionId(), SessionStatus.ASSIGNED);
+            clock.now = clock.now.plusSeconds(30);
+            run.continueSession(next.sessionId(), SessionStatus.PARKED);
+            String nextExit = exitGate.equals("EAST") ? "SOUTH" : "EAST";
+            var bill = run.scanExit(nextExit, admitted.plateNumber(), "US");
+            assertEquals(next.sessionId(), bill.sessionId(), "An old task must not bind the car's next visit to the old exit");
+            core.payAtExit(new PaymentRequest(UUID.randomUUID(), next.sessionId(), bill.amountDue(), bill.currency(), PaymentMethod.CARD), nextExit);
+            assertEquals(SessionStatus.CLOSED, run.passExit(next.sessionId(), SessionStatus.AWAITING_EXIT, nextExit).status());
+
+            advanceUntil(run, clock, () -> run.schedule().nextTime() == null);
+            assertEquals(departed, core.findSession(id).orElseThrow(), "The delayed arrival must not revive a closed visit");
+            assertEquals(2L, core.getGateTraffic().stream().mapToLong(CoreOperationsView.GateTraffic::exited).sum());
         }
     }
 
