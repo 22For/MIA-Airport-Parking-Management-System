@@ -1,0 +1,21 @@
+{
+  "speed": 0,
+  "entranceGateId": "IN",
+  "exitGateId": "OUT",
+  "gatePassageSeconds": 4,
+  "maxConcurrentVehicles": 1,
+  "selfTestIntervalSeconds": 120,
+  "flows": [
+    {
+      "count": 1,
+      "startSeconds": 0,
+      "arrivalIntervalSeconds": 6,
+      "hallId": "H3",
+      "vehicleKind": "CAR",
+      "toBaySeconds": 30,
+      "parkingSeconds": 180,
+      "toExitSeconds": 40,
+      "scenarioName": "Warning threshold"
+    }
+  ]
+}

@@ -28,13 +28,24 @@ In a new terminal with no MIA_DB_URL environment variable, run:
 The GUI loads files/config/airport-10000.json (10,000 actual configured bays),
 pricing-operations.json, initial-operations.json and traffic-operations.json.
 The clock anchors a fresh in-memory installation on every launch. Closing
-the GUI discards changes. No manual data entry is needed to start.
+the GUI discards changes. With no database or arguments, the lot starts empty. No manual data entry is needed to start.
 To choose an isolated memory profile even when MIA_DB_URL is set, run one of:
+  java -jar project.jar --load=empty
   java -jar project.jar --load=normal
   java -jar project.jar --load=busy
   java -jar project.jar --load=peak
   java -jar project.jar --load=congestion
-These start with 120, 1,200, 5,000 or 2,483 occupied spaces respectively.
+These start with 0, 120, 1,200, 5,000 or 2,483 occupied spaces respectively.
+Two short threshold profiles are available from New airport or the CLI:
+  java -jar project.jar --load=warning
+  java -jar project.jar --load=suspension
+The GUI and command line load the same profiles and matching traffic files.
+Both include 48 cars in A and 36 in C. Only B counts toward its thresholds.
+Warning starts B at 2,399 of 3,000 (2,483 airport-wide). Suspension starts B
+at 2,699 of 3,000 (2,783 airport-wide). Start each in a separate window.
+Empty keeps accounts, flights and completed visits but starts with no parked
+vehicles. Normal starts mid-operation. Start simulation schedules new events
+against the current state. It never resets parking occupancy.
 Allow extra startup time on large installations. The operating profile and
 traffic scenario are distinct. Importing a traffic file changes future
 arrivals and departures only, leaving existing records intact.
@@ -82,21 +93,23 @@ After Java exits, clear credentials from this terminal if it is no longer needed
 To return to memory mode in a later run, remove MIA_DB_URL or use a fresh terminal.
 
 6. DEMONSTRATION DATA AND GUI CHECKLIST
-The SQL installation and default memory setup use the same synthetic data
+The SQL installation and --load=normal use the same synthetic data
 recipe. Times are relative to SQL import or memory startup. For a fresh DB,
 import once into a NEW empty schema. Never import over existing records.
 A deployment recovered from MySQL keeps its own data, dates and configuration.
 It does not receive automatic top-ups on restart.
 
 Check the following before starting traffic:
-  Members & Plans: 40 subscribers, 25 airport employees, 25 airline staff
+  Members & Plans: choose New member to open the form or select a row and
+  choose Edit member / plan. Back to directory returns to the full table.
+  The directory includes 40 subscribers, 25 airport employees, 25 airline staff
   and 10 professional operators with a paid rolling month each. Visitors
   need no account. Higher loads add staff accounts for reserved spaces.
   Flight Timetable: 60 flights across six halls, first flight one hour ahead.
   Sessions & Billing: 1,000 completed visitor stays with paid card receipts
   and physical exits. HIST- plates identify historical visits. Use blank
   date filters to include all visits. Prior overtime alerts are resolved.
-  Active Parking: 120 LOT- plates parked in A/B/C (48/36/36) by default.
+  Active Parking: 0 parked in default memory. SQL seed and normal have 120 (48/36/36).
   Check Parking Spaces and Statistics against the same Core records.
 All identities, plates, receipts and observations are synthetic. The generator
 uses Core pricing and recovery checks. No real card data is used.
@@ -132,7 +145,9 @@ Plan credit, Parking total and Balance. Dashes indicate no final fee yet.
 Show all columns includes member number and overtime. Plan purchases are
 separate. Use Members & Plans to register accounts or renew coverage.
 
-Statistics uses actual observations. Blank dates default to a rolling hour.
+Statistics uses actual observations. The solid blue line shows occupied bays.
+The dashed orange line shows pending assignments. Both use the total bay
+count in the selected area as the denominator. Blank dates default to a rolling hour.
 Choose 15 minutes for short trips or 24 hours for a broader view. Dates are
 UTC. Hall counts use confirmed entrances and travel averages require both
 endpoints. The chart scales to the observed range of occupancy percentages.
@@ -166,6 +181,36 @@ This schedules the remaining arrivals as a new run with fresh plate IDs.
 Timing is relative to the last checkpoint. Previously admitted vehicles
 stay under operator control. Stop & drain discards pending admissions.
 
+Simulation Center > Traffic plan lets you choose a preset or import a JSON file
+while idle. Apply scenario, choose the speed and press Start simulation.
+In Simulation Center, New airport opens an independent memory window.
+For a short test select warning or suspension and start the preloaded
+plan at 10x. Changing Traffic plan alone never replaces the initial load.
+Use congestion for the longer stress test with 302 additional arrivals.
+Traffic plan > One journey takes about 125 seconds at 1x. Apply scenario,
+then Start simulation. Compare results shows current fees and outcomes
+only for this automatic batch, plus area transitions during the run and
+linked incidents. Check it before the next Start. Select a row for details.
+Use Eligibility for 15 requests (13 admitted), Space needs for 60 (52
+admitted), Deadlines for four timing cases, Device faults for NEAR-099,
+Routing & refusals for four valid and two rejected entries (Run anyway
+for the deliberately invalid badge). These expectations assume fresh
+standard memory, unmodified configuration and valid flight times.
+Traffic plan > Compare stays runs traffic-durations.json independently
+with a deterministic clock and standard prices. It does not modify or
+replace the active deployment. Sessions & Billing > Visits can combine
+user, status and charge filters within the selected dates.
+
+Single visitor follows one complete stay. Wrong bay & patrol creates a
+simulated officer report and leaves exit review to the operator. Daily
+operations also enables simulatePatrol. When enabled, a recorded wrong-bay
+arrival generates a SIM-PATROL-01 report linked to its incident. This never
+decides a fine. Reports and Patrol inbox carry different directions of
+communication. Existing custom plans default to no simulated officer.
+Use Run vehicles to select any admitted vehicle from this run, even after it
+closes, then Replay here. The list resets at the next start. Earlier visits
+remain in Sessions & Billing. Refusals are listed in Auto closed.
+
 Start simulation runs the loaded plan. On the standard six-hall installation
 the no-argument GUI uses traffic-operations.json with 24 new visits (15 cars,
 4 motorcycles, 5 commercial vehicles), up to 20 concurrent journeys.
@@ -197,9 +242,18 @@ Additional scenarios in files/config include:
   traffic-eligibility.json: five identities x three vehicle types in waves.
   On a fresh standard installation, 13 close and 2 commercial vehicles are
   refused (airport and airline employee groups allow cars and motorcycles).
+  This reflects the current layout and staff-only assignment policy.
+  The specification does not explicitly forbid staff driving commercial vehicles.
   Check NO_SPACE_AVAILABLE in the outcomes. Compare subscriber discounts,
   employee discounts and transport coverage in Sessions & Billing > Visits.
+  traffic-warning.json: --load=warning adds one vehicle to reach 80%.
+  Check WARNING and then NORMAL in Compare results > Zone changes.
+  traffic-suspension.json: --load=suspension adds one to reach 90%;
+  FLOW-2-1 diverts outside B. After departure B is back in WARNING.
+  Each short plan takes roughly 26-28 seconds at 10x on our test machine.
   traffic-congestion.json: automatically selected by --load=congestion.
+  The 302 arrivals take about 138 seconds at 60x on our test machine.
+  Actual time and queueing depend on hardware and concurrent activity.
   Zone B starts at 2,399/3,000. At 2,400 occupied it warns, at 2,700 it
   suspends admission. FLOW-5-1 is redirected outside B. After departures
   the zone returns to warning at 2,699 and normal at 2,399. Check the
@@ -235,6 +289,8 @@ violation or suspected accessible-bay misuse, use CONFIRM_FINE or WAIVE_FINE
 with a reason before exit. A sensor clearance only releases the physical bay.
 The scripted wrong-bay visitor waits for this decision before departure.
 Patrol Reports: record an observation with the officer, UTC time and visit or bay.
+Click Use current time for a live report, then Record observation. Reports
+include human submissions and simulated observations from patrol-enabled plans.
 Open the linked incident to decide how to handle it. The Patrol inbox tab shows
 dispatches delivered to the simulated mobile security team after Core commits
 wrong-bay incidents, visit timeouts or zone alerts. The latest 100 dispatches are reconstructed from committed records after restart.
@@ -279,6 +335,23 @@ recover. Devices reconnect and report new status; ONLINE is not restored from
 an old run. Automatic snapshots are written to files/backups in persistent mode.
 
 7. CONFIGURATION AND A NEW INSTALLATION
+
+Settings > Airport Information or Pricing Plans > Import JSON opens a
+configuration dialog. The other fields start at bundled defaults. Verify
+all three paths. For example, use airport-geographic.json together with
+pricing-operations.json and traffic-single.json. Open in memory starts a
+separate empty deployment, leaving the original window, in-progress bills
+and database unchanged. Match all gate, hall and bay identifiers. If the
+airport uses different gates, select a matching traffic file before opening.
+These files are reusable at startup via the three positional arguments.
+A persistent replacement installation needs a new database.
+
+In Flight Timetable, Import JSON accepts an array in the format used in
+files/config/flights-example.json. Replace the sample UTC timestamps with
+dates near the simulation clock for flight-based entry. Import replaces the
+entire draft after confirmation. Check the draft before publishing. Operator
+and Reason are required. Reload published discards an unpublished draft.
+A publication in persistent mode updates the current deployment.
 JSON is initialization/input data; MySQL holds the deployed configuration and
 runtime state. Editing airport/pricing JSON does NOT replace an existing DB.
 For a different installation, use a NEW empty database and initialize it once:
@@ -286,7 +359,7 @@ For a different installation, use a NEW empty database and initialize it once:
 For the same layout with initial operations, choose ONE command on a new DB:
   java -cp project.jar mia.parking.demo.SubmissionDataDemo init
   java -cp project.jar mia.parking.demo.SubmissionDataDemo init peak
-The optional profile is normal, busy, peak or congestion. When using a
+The optional profile is empty, normal, busy, peak, warning, suspension or congestion. When using a
 congestion DB, apply traffic-congestion.json in Traffic configuration
 after connecting. A recovered DB carries operating data, not a traffic plan.
 Do not run either initialization after importing db.sql. Existing deployments

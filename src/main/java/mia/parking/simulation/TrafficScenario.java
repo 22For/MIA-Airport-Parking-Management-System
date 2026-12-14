@@ -15,10 +15,10 @@ import mia.parking.contract.Nullable;
 import mia.parking.domain.VehicleKind;
 
 record TrafficScenario(double speed, String entranceGateId, String exitGateId, List<Flow> flows, List<BayFault> faults,
-        int maxConcurrentVehicles, long selfTestIntervalSeconds, Long guidedToBaySeconds, Long guidedToExitSeconds, long gatePassageSeconds, int initialDepartures) {
+        int maxConcurrentVehicles, long selfTestIntervalSeconds, Long guidedToBaySeconds, Long guidedToExitSeconds, long gatePassageSeconds, int initialDepartures, boolean simulatePatrol) {
     TrafficScenario(double speed, String entrance, String exit, List<Flow> flows, List<BayFault> faults,
                     int limit, long interval) {
-        this(speed, entrance, exit, flows, faults, limit, interval, null, null, 0, 0);
+        this(speed, entrance, exit, flows, faults, limit, interval, null, null, 0, 0, false);
     }
     int planned() { return flows.stream().mapToInt(Flow::count).sum(); }
 

@@ -1,0 +1,25 @@
+{
+  "speed": 0,
+  "simulatePatrol": true,
+  "initialDepartures": 0,
+  "gatePassageSeconds": 4,
+  "maxConcurrentVehicles": 1,
+  "selfTestIntervalSeconds": 120,
+  "entranceGateId": "IN",
+  "exitGateId": "OUT",
+  "flows": [
+    {
+      "count": 1,
+      "startSeconds": 0,
+      "hallId": "H2",
+      "vehicleKind": "CAR",
+      "toBaySeconds": 45,
+      "parkingSeconds": 240,
+      "toExitSeconds": 60,
+      "wrongBayId": "ACCESS-001",
+      "wrongBaySeconds": 45,
+      "scenarioName": "Wrong bay and patrol"
+    }
+  ],
+  "faults": []
+}

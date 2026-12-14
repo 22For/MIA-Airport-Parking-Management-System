@@ -3,7 +3,7 @@ param(
     [string]$AirportJson = 'files/config/airport-10000.json',
     [string]$PricingJson = 'files/config/pricing-operations.json',
     [string]$TrafficJson = 'files/config/traffic-scenario.json',
-    [ValidateSet('normal', 'busy', 'peak', 'congestion')]
+    [ValidateSet('empty', 'normal', 'busy', 'peak', 'warning', 'suspension', 'congestion')]
     [string]$Load
 )
 

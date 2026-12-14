@@ -89,11 +89,13 @@ class OperatorManagementTest {
                 ((JTextField) field(panel, "note")).setText("Verified clear");
                 return null;
             });
+            clock.advance(120);
+            click(panel, "now");
             click(panel, "submit");
             await(() -> incident.get() != null);
             var report = core.getSecurityReports().getFirst();
             assertEquals(incident.get(), report.incidentId());
-            assertEquals(START, report.request().observedAt());
+            assertEquals(clock.instant(), report.request().observedAt());
             assertEquals(before, core.dashboard().spaces());
             assertFalse(StoredAlertsPanel.canConfirmFine(core.getIncidents().getFirst(), report.request().type()));
             await(() -> enabled(panel, "submit"));

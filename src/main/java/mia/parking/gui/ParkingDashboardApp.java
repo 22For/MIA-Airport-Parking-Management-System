@@ -38,7 +38,7 @@ public final class ParkingDashboardApp {
         SwingUtilities.invokeLater(() -> show(application));
     }
 
-    private static void show(DashboardApplication application) {
+    static void show(DashboardApplication application) {
         try {
             try { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()); }
             catch (Exception ignored) { }

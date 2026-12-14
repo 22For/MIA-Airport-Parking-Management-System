@@ -248,6 +248,30 @@ class UiRedesignTest {
         }
     }
 
+    @Test void dashboardFilterDoesNotMoveZoneOccupancy() throws Exception {
+        try(var app=DashboardApplication.open(new DashboardApplication.Files(AIRPORT,PRICE,scenario(dir,flow(300,5,10,10),"")),clock(new TestClock()),null,dir.resolve("backups"))) {
+            var frame = frame(app);
+            try {
+                edt(() -> {
+                    var grid = (ParkingGridPanel)field(frame, "grid");
+                    var area = (JPanel)field(frame, "occupancyPanel");
+                    var columns = grid.getParent();
+                    columns.setSize(1100, 460);
+                    grid.setSnapshot(app.core.dashboard());
+                    columns.doLayout();
+                    var bounds = area.getBounds();
+                    assertTrue(bounds.width > 300);
+                    for (int i = 1; i <= 3; i++) {
+                        ((JComboBox<?>)field(grid, "scope")).setSelectedIndex(i);
+                        columns.doLayout();
+                        assertEquals(bounds, area.getBounds());
+                    }
+                    return null;
+                });
+            } finally { close(frame); }
+        }
+    }
+
     @Test void statisticsQueriesScopeAndPartialHourPackagesKeepTheirMeaning() throws Exception {
         assertEquals("30 min",UiTheme.duration(Duration.ofMinutes(30)));
         assertEquals("1 h 30 min",UiTheme.duration(Duration.ofMinutes(90)));
@@ -258,7 +282,15 @@ class UiRedesignTest {
                 var panel=(StatisticsPanel)field(frame,"statisticsPanel");
                 edt(()->{frame.navigateTo("Statistics");return null;});
                 await(()->edt(()->((JLabel)field(panel,"message")).getText().contains("history samples")));
-                edt(()->{((JComboBox<?>)field(panel,"zone")).setSelectedItem("PUBLIC");return null;});
+                edt(()->{
+                    var zone = (JComboBox<?>)field(panel,"zone");
+                    var window = (JComboBox<?>)field(panel,"window");
+                    panel.refreshData();
+                    assertTrue(zone.isEnabled() && window.isEnabled());
+                    window.setSelectedIndex(2);
+                    zone.setSelectedItem("PUBLIC");
+                    return null;
+                });
                 await(()->edt(()->((JLabel)field(panel,"message")).getText().startsWith("Zone PUBLIC")));
                 assertEquals("No completed travel samples",text(panel,"entranceAverage"));
                 edt(()->{((JTextField)field(panel,"from")).setText("wrong date");panel.refreshData();return null;});

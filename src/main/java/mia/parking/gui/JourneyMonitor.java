@@ -62,7 +62,7 @@ final class JourneyMonitor extends JDialog {
         body.setBackground(Color.WHITE);
         JPanel top = new JPanel(new BorderLayout(8, 6));
         top.setOpaque(false);
-        heading.setFont(heading.getFont().deriveFont(Font.BOLD, 17f));
+        heading.setFont(heading.getFont().deriveFont(Font.BOLD, 18f));
         heading.setForeground(UiTheme.NAVY);
         top.add(heading);
         replay.setEnabled(false);

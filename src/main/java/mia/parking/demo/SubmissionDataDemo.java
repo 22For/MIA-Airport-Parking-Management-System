@@ -22,7 +22,7 @@ public final class SubmissionDataDemo {
 
     public static void main(String[] args) throws Exception {
         if ((args.length != 1 && !(args.length == 2 && args[0].equals("init"))) || !Set.of("init", "verify").contains(args[0]))
-            throw new IllegalArgumentException("Usage: SubmissionDataDemo init [normal|busy|peak|congestion] | verify (MIA_DB_* selects a dedicated database)");
+            throw new IllegalArgumentException("Usage: SubmissionDataDemo init [empty|normal|busy|peak|warning|suspension|congestion] | verify (MIA_DB_* selects a dedicated database)");
         var store = JdbcCoreStore.fromEnvironment();
         if (args[0].equals("init")) {
             store.createSchema();

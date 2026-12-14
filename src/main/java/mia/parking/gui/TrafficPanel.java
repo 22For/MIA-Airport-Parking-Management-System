@@ -101,7 +101,7 @@ final class TrafficPanel extends JPanel {
 
     private static JLabel value() {
         JLabel value = new JLabel("—");
-        value.setFont(new Font("Segoe UI", Font.BOLD, 22));
+        value.setFont(new Font("Segoe UI", Font.BOLD, 23));
         return value;
     }
 

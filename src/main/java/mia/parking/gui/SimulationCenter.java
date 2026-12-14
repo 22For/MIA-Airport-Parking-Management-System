@@ -45,6 +45,7 @@ final class SimulationCenter extends JPanel {
     private final java.util.Map<UUID, UUID> cases = new java.util.HashMap<>();
     private final JButton create = UiTheme.button("Guided visit", true);
     private final JButton pause = UiTheme.button("Pause", false);
+    private final JButton choosePlan = UiTheme.button("Traffic plan…", false);
     private final JLabel plan = new JLabel();
     private final JButton report = UiTheme.button("Run results", false);
 
@@ -55,6 +56,7 @@ final class SimulationCenter extends JPanel {
         pause.setText(runtime.paused() ? "Resume" : "Pause");
         create.setEnabled(!runtime.paused() && (running || state == TrafficSimulationRuntime.State.IDLE));
         int count = runtime.plannedVehicles();
+        choosePlan.setEnabled(state == TrafficSimulationRuntime.State.IDLE);
         plan.setText("Auto plan · " + count + (count == 1 ? " vehicle" : " vehicles"));
         var r = runtime.results();
         report.setEnabled(r.planned() > 0);
@@ -106,7 +108,26 @@ final class SimulationCenter extends JPanel {
         follow.addActionListener(e -> { if (follow.isSelected() && latest != null) select(latest); });
         controls.add(create);
         controls.add(follow);
-        var tools = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
+        var history = UiTheme.button("Run vehicles", false);
+        history.setToolTipText("Select an admitted vehicle from this run, including completed visits, then use Replay here");
+        controls.add(history);
+        history.addActionListener(e -> {
+            var choices = runtime.runVisits();
+            if (choices.isEmpty()) {
+                JOptionPane.showMessageDialog(this, "No automatic arrivals yet. Earlier visits are in Sessions & Billing.");
+                return;
+            }
+            var chosen = (TrafficSimulationRuntime.RunVisit) JOptionPane.showInputDialog(this,
+                    "Choose a vehicle to inspect its journey, then select Replay here.", "Run vehicles",
+                    JOptionPane.PLAIN_MESSAGE, null, choices.toArray(), choices.getLast());
+            if (chosen != null) {
+                follow.setSelected(false);
+                endReplay();
+                select(chosen.id());
+                inspect();
+            }
+        });
+        var tools = new JPanel(new UiTheme.WrapLayout(6, 2));
         plan.setToolTipText("Configure automatic traffic under Settings → System & Simulation");
         pause.setToolTipText("Freeze simulation time and scheduled traffic after the current operation");
         pause.addActionListener(e -> { runtime.setPaused(!runtime.paused()); refreshRun(); });
@@ -117,7 +138,29 @@ final class SimulationCenter extends JPanel {
             if (selected != null) SessionDetailsDialog.open(this, service, tasks, selected);
             else JOptionPane.showMessageDialog(this, "Select a vehicle first.");
         });
-        tools.add(pause); tools.add(report); tools.add(details); tools.add(plan);
+        choosePlan.addActionListener(e -> ScenarioEditor.open(this, tasks, runtime, this::refreshRun));
+        var compare = UiTheme.button("Compare results", true);
+        compare.addActionListener(e -> {
+            if (!(service instanceof mia.parking.service.CoreOperationsService core)) return;
+            var evidence = runtime.evidence();
+            if (evidence.attempts().isEmpty() && evidence.devices().isEmpty() && evidence.after() == Long.MAX_VALUE) {
+                JOptionPane.showMessageDialog(this, "Start a traffic plan first. Results remain until the next automatic run.");
+                return;
+            }
+            compare.setEnabled(false);
+            tasks.submit(() -> RunComparison.read(core, evidence), data -> {
+                compare.setEnabled(true);
+                RunComparison.show(this, data);
+            }, error -> {
+                compare.setEnabled(true);
+                JOptionPane.showMessageDialog(this, error.getMessage());
+            });
+        });
+        var fresh = UiTheme.button("New airport", false);
+        fresh.addActionListener(e -> DeploymentImport.newAirport(this));
+        tools.add(compare);
+        tools.add(fresh);
+        tools.add(choosePlan); tools.add(pause); tools.add(report); tools.add(details); tools.add(plan);
         JPanel toolbar = new JPanel(new BorderLayout(12, 0));
         toolbar.add(controls, BorderLayout.WEST);
         toolbar.add(counts);
@@ -133,7 +176,7 @@ final class SimulationCenter extends JPanel {
         scroll.getVerticalScrollBar().setUnitIncrement(40);
         map.add(scroll);
         JPanel inspector = new JPanel(new BorderLayout(0, 6));
-        title.setFont(title.getFont().deriveFont(Font.BOLD, 14f));
+        title.setFont(title.getFont().deriveFont(Font.BOLD, 16f));
         inspector.add(title, BorderLayout.NORTH);
         timeline.setFixedCellHeight(26);
         timeline.setCellRenderer(new DefaultListCellRenderer() {
@@ -504,7 +547,7 @@ final class SimulationCenter extends JPanel {
             g.setColor(alert ? UiTheme.UNAUTHORIZED : visit.sessionId().equals(selected) ? UiTheme.OCCUPIED : Color.WHITE);
             g.fillRoundRect(4, 3, width - 8, HEIGHT - 6, 14, 14);
             g.setColor(UiTheme.NAVY);
-            g.setFont(getFont().deriveFont(Font.BOLD, 12f));
+            g.setFont(getFont().deriveFont(Font.BOLD, 14f));
             g.drawString(visit.plateNumber(), 14, 20);
             String bay = visit.spaceId();
             g.drawString(bay, width - 16 - g.getFontMetrics().stringWidth(bay), 20);
@@ -583,7 +626,7 @@ final class SimulationCenter extends JPanel {
             }
             g.drawString(label, 14, 85);
             g.setColor(UiTheme.MUTED);
-            g.setFont(getFont().deriveFont(Font.PLAIN, 12f));
+            g.setFont(getFont().deriveFont(Font.PLAIN, 14f));
             if (g.getFontMetrics().stringWidth(scenario) > width - 28) {
                 int end = scenario.length();
                 while (end > 0 && g.getFontMetrics().stringWidth(scenario.substring(0, end)) > width - 44) end--;

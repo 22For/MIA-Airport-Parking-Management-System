@@ -33,8 +33,8 @@ final class ContinueVisitPanel extends JPanel {
         JPanel actions = new JPanel(new UiTheme.WrapLayout(6, 0));
         actions.setOpaque(false); actions.add(new JLabel("Continue visit:"));
         actions.add(arrive); actions.add(leave); actions.add(exit);
-        for (JButton button : new JButton[]{arrive, leave, exit}) button.setFont(new Font(Font.DIALOG, Font.PLAIN, 13));
-        message.setFont(new Font(Font.DIALOG, Font.PLAIN, 12));
+        for (JButton button : new JButton[]{arrive, leave, exit}) button.setFont(new Font(Font.DIALOG, Font.PLAIN, 15));
+        message.setFont(new Font(Font.DIALOG, Font.PLAIN, 14));
         add(actions, BorderLayout.NORTH); add(message, BorderLayout.CENTER);
         arrive.addActionListener(e -> continueVisit(SessionStatus.ASSIGNED));
         leave.addActionListener(e -> continueVisit(SessionStatus.PARKED));

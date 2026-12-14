@@ -1,5 +1,6 @@
 {
   "speed": 0,
+  "simulatePatrol": true,
   "initialDepartures": 8,
   "gatePassageSeconds": 4,
   "maxConcurrentVehicles": 20,

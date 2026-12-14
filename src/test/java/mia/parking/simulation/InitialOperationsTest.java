@@ -16,6 +16,66 @@ import static org.junit.jupiter.api.Assertions.*;
 class InitialOperationsTest {
     private static final Path CONFIG = Path.of("files/config");
 
+    @Test void shortZonePlansUsePhysicalCountsAndDivertTheSecondVehicle() throws Exception {
+        for (String profile : List.of("warning", "suspension")) {
+            boolean warning = profile.equals("warning");
+            var clock = new OperationsDemoClock();
+            var start = clock.instant();
+            var data = InitialOperations.load(CONFIG, start, profile);
+            var core = EntryParkingService.fromSnapshot(data.snapshot(), clock);
+            var b = core.getZoneCapacity().stream().filter(z -> z.zoneId().equals("B")).findFirst().orElseThrow();
+            assertEquals(3000, b.total());
+            assertEquals(warning ? 2399 : 2699, b.occupied());
+            assertEquals(b.occupied() + 84, core.dashboard().activeSessions().size());
+            int prior = core.getOperationalRecords().size();
+            TrafficPlayback.run(core, clock, TrafficScenario.load(CONFIG.resolve("traffic-" + profile + ".json")), ignored -> {});
+            var changes = core.getOperationalRecords().stream().skip(prior).filter(CoreRecord.ZoneChange.class::isInstance)
+                    .map(CoreRecord.ZoneChange.class::cast).filter(z -> z.zoneId().equals("B")).toList();
+            assertEquals(warning ? List.of(2400,2399) : List.of(2699,2700,2699),
+                    changes.stream().map(CoreRecord.ZoneChange::occupied).toList());
+            assertEquals(warning ? List.of("WARNING","NORMAL") : List.of("WARNING","SUSPENDED","WARNING"),
+                    changes.stream().map(z -> z.capacity().name()).toList());
+            var visits = core.getVisitHistory(start, clock.instant().plusNanos(1));
+            assertEquals(warning ? 1 : 2, visits.size());
+            for (var visit : visits) {
+                assertEquals(SessionStatus.CLOSED, visit.session().status());
+                assertEquals(visit.session().vehicle().plateNumber().equals("FLOW-1-1"),
+                        core.getBayDetails(visit.session().spaceId()).space().zone().equals("B"));
+            }
+        }
+    }
+
+    @Test void emptyLotKeepsTheDirectoryAndHistoryAndCanAcceptTraffic() throws Exception {
+        var clock = new OperationsDemoClock();
+        var start = clock.instant();
+        var data = InitialOperations.load(CONFIG, start, "empty");
+        var core = EntryParkingService.fromSnapshot(data.snapshot(), clock);
+        assertEquals(100, core.getMembers().size());
+        assertEquals(60, core.getFlights().size());
+        assertEquals(1000, data.snapshot().payments().size());
+        assertTrue(core.dashboard().activeSessions().isEmpty());
+        assertTrue(core.getZoneCapacity().stream().allMatch(zone -> zone.occupied() == 0 && zone.committed() == 0));
+        TrafficPlayback.run(core, clock, TrafficScenario.load(CONFIG.resolve("traffic-operations.json")), ignored -> {});
+        assertEquals(24, core.getVisitHistory(start, clock.instant().plusNanos(1)).size());
+    }
+
+    @Test void focusedRunsLinkOneReportOnlyToTheWrongBay() throws Exception {
+        var clock = new OperationsDemoClock();
+        for (String plan : List.of("single", "patrol", "members")) {
+            var core = EntryParkingService.fromSnapshot(InitialOperations.load(CONFIG, clock.instant(), "empty").snapshot(), clock);
+            var before = clock.instant();
+            TrafficPlayback.run(core, clock, TrafficScenario.load(CONFIG.resolve("traffic-" + plan + ".json")), ignored -> {});
+            var visits = core.getVisitHistory(before, clock.instant().plusNanos(1));
+            assertEquals(plan.equals("members") ? 5 : 1, visits.size());
+            if (plan.equals("patrol")) {
+                assertEquals(SessionStatus.AWAITING_EXIT, visits.getFirst().session().status());
+                assertEquals(visits.getFirst().session().sessionId(), core.getSecurityReports().getFirst().request().sessionId());
+            } else assertTrue(visits.stream().allMatch(v -> v.session().status() == SessionStatus.CLOSED));
+            assertEquals(plan.equals("patrol") ? 1 : 0, core.getSecurityReports().size());
+            clock.advance(java.time.Duration.ofMinutes(1));
+        }
+    }
+
     @Test void firstLaunchAndRealTrafficShareTheSameRecords() throws Exception {
         var clock = new OperationsDemoClock();
         var start = clock.instant();
@@ -30,6 +90,12 @@ class InitialOperationsTest {
         TrafficPlayback.run(core, clock, TrafficScenario.load(CONFIG.resolve("traffic-operations.json")), ignored -> {});
         var visits = core.getVisitHistory(start, clock.instant().plusNanos(1));
         assertEquals(24, visits.size());
+        var reports = core.getSecurityReports();
+        assertEquals(1, reports.size());
+        assertEquals("SIM-PATROL-01", reports.getFirst().request().operator());
+        assertEquals("ACCESS-001", reports.getFirst().request().spaceId());
+        assertTrue(core.getIncidents().stream().anyMatch(i -> i.incident().id().equals(reports.getFirst().incidentId())
+                && i.exitReviewPending()));
         assertEquals(21, visits.stream().filter(v -> v.session().status() == SessionStatus.CLOSED).count());
         var categories = EnumSet.noneOf(MemberCategory.class);
         var vehicles = EnumSet.noneOf(VehicleKind.class);

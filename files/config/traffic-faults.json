@@ -1,0 +1,37 @@
+{
+  "speed": 0,
+  "simulatePatrol": false,
+  "initialDepartures": 0,
+  "gatePassageSeconds": 4,
+  "maxConcurrentVehicles": 20,
+  "selfTestIntervalSeconds": 120,
+  "entranceGateId": "IN",
+  "exitGateId": "OUT",
+  "flows": [
+    {
+      "count": 1,
+      "startSeconds": 0,
+      "arrivalIntervalSeconds": 55,
+      "hallId": "H1",
+      "vehicleKind": "CAR",
+      "toBaySeconds": 45,
+      "parkingSeconds": 240,
+      "toExitSeconds": 60,
+      "scenarioName": "Unaffected visit"
+    }
+  ],
+  "faults": [
+    {
+      "spaceId": "NEAR-099",
+      "device": "SENSOR",
+      "atSeconds": 100,
+      "repairAfterSeconds": 120
+    },
+    {
+      "spaceId": "NEAR-099",
+      "device": "CAMERA",
+      "atSeconds": 160,
+      "repairAfterSeconds": 80
+    }
+  ]
+}

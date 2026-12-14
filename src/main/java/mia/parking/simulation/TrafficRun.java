@@ -67,7 +67,7 @@ final class TrafficRun implements AutoCloseable {
             if (flows.isEmpty()) return null;
             return new TrafficScenario(scenario.speed(), scenario.entranceGateId(), scenario.exitGateId(),
                     flows, scenario.faults(), scenario.maxConcurrentVehicles(), scenario.selfTestIntervalSeconds(),
-                    scenario.guidedToBaySeconds(), scenario.guidedToExitSeconds(), scenario.gatePassageSeconds(), 0);
+                    scenario.guidedToBaySeconds(), scenario.guidedToExitSeconds(), scenario.gatePassageSeconds(), 0, scenario.simulatePatrol());
         }
     }
 
@@ -109,7 +109,7 @@ final class TrafficRun implements AutoCloseable {
                             Math.max(0, f.atSeconds() - elapsed), f.repairAfterSeconds())).toList();
             var pending = new TrafficScenario(scenario.speed(), scenario.entranceGateId(),
                     scenario.exitGateId(), flows, faults, scenario.maxConcurrentVehicles(),
-                    scenario.selfTestIntervalSeconds(), scenario.guidedToBaySeconds(), scenario.guidedToExitSeconds(), scenario.gatePassageSeconds(), 0);
+                    scenario.selfTestIntervalSeconds(), scenario.guidedToBaySeconds(), scenario.guidedToExitSeconds(), scenario.gatePassageSeconds(), 0, scenario.simulatePatrol());
             JourneyTrace.write(pendingFile, new Pending(pending, claiming == null ? null : claiming.plate(), claimIndex));
         } catch (java.io.IOException ex) {
             log("Pending arrivals checkpoint failed: " + ex.getMessage());
@@ -177,7 +177,36 @@ final class TrafficRun implements AutoCloseable {
     synchronized TrafficSimulationRuntime.Results results() {
         return new TrafficSimulationRuntime.Results(planned, admitted, refused, closed, unresolved, lastRefusal);
     }
+    private final java.util.List<TrafficSimulationRuntime.RunVisit> runVisits = new java.util.ArrayList<>();
+    synchronized java.util.List<TrafficSimulationRuntime.RunVisit> runVisits() { return List.copyOf(runVisits); }
+
+    private final List<TrafficSimulationRuntime.Attempt> attempts = new ArrayList<>();
+    private final List<String> deviceEvents = new ArrayList<>();
+    private long after = Long.MAX_VALUE, through = Long.MAX_VALUE;
+
+    synchronized TrafficSimulationRuntime.RunEvidence evidence() {
+        return new TrafficSimulationRuntime.RunEvidence(List.copyOf(attempts), List.copyOf(deviceEvents), after, through);
+    }
+
+    private long cursor() {
+        var records = core.getOperationalRecords();
+        return records.isEmpty() ? 0 : records.getLast().sequence();
+    }
+
+    synchronized void finishEvidence() {
+        if (after != Long.MAX_VALUE && through == Long.MAX_VALUE) through = cursor();
+    }
+
+    private synchronized void deviceEvent(String message) {
+        deviceEvents.add(clock.instant() + "   " + message);
+        log(message);
+    }
+
     synchronized void resetResults() {
+        attempts.clear();
+        deviceEvents.clear();
+        after = through = Long.MAX_VALUE;
+        runVisits.clear();
         issues.clear();
         planned = scenario.planned();
         admitted = refused = closed = unresolved = 0;
@@ -251,6 +280,7 @@ final class TrafficRun implements AutoCloseable {
     }
 
     Instant start(String prefix) {
+        synchronized (this) { after = cursor(); }
         startDevices();
         Instant start = clock.instant();
         recovered = null;
@@ -445,7 +475,7 @@ final class TrafficRun implements AutoCloseable {
                 new EntryRequest(form.requestId(), vehicle, form.flightNumber(), form.hall(), form.airline(),
                         form.requestedDuration(), form.membershipNumber(), form.chargingRequired(), form.accessibilityRequired(),
                         form.selectedTariffOptionId(), scenario.entranceGateId()), null, options.toExitSeconds(), "Guided visit");
-        approachBay(visit, options.toBaySeconds(), options.wrongBayId(), options.wrongBaySeconds());
+        approachBay(visit, options.toBaySeconds(), options.wrongBayId(), options.wrongBaySeconds(), false);
         return visit.entry();
     }
 
@@ -494,7 +524,7 @@ final class TrafficRun implements AutoCloseable {
                 : request.hall() != null ? "Hall " + request.hall().id() : "Airline " + request.airline();
         var identity = request.membershipNumber() == null ? null : core.getSessionDetails(id).membershipAtEntry();
         String user = request.membershipNumber() == null ? "Visitor" : identity == null ? "Member"
-                : identity.category().name().toLowerCase(java.util.Locale.ROOT).replace('_', ' ');
+                : identity.category().name().charAt(0) + identity.category().name().substring(1).toLowerCase(java.util.Locale.ROOT).replace('_', ' ');
         String label = scenarioName == null ? user : scenarioName.startsWith(user) ? scenarioName : user + " · " + scenarioName;
         journey.add(id, new Step(detection, Stage.DETECTION, "Classified · " + car.kind()
                 + (request.membershipNumber() == null ? " · Visitor (no badge)" : " · Badge / barcode · " + user), null,
@@ -518,15 +548,20 @@ final class TrafficRun implements AutoCloseable {
                 lastRefusal = plate + (flow.membershipNumber() == null ? "" : " / " + flow.membershipNumber())
                         + " · " + refusal.code() + " · " + refusal.getMessage();
                 issues.add(lastRefusal);
+                attempts.add(new TrafficSimulationRuntime.Attempt(null, plate, flow.scenarioName(), lastRefusal));
             }
             log(plate + " refused: " + refusal.code());
             return;
         }
-        synchronized (this) { admitted++; }
-        approachBay(visit, flow.toBaySeconds(), flow.wrongBayId(), flow.wrongBaySeconds());
+        synchronized (this) {
+            admitted++;
+            attempts.add(new TrafficSimulationRuntime.Attempt(visit.entry().sessionId(), plate, flow.scenarioName(), null));
+            runVisits.add(new TrafficSimulationRuntime.RunVisit(visit.entry().sessionId(), plate, flow.scenarioName()));
+        }
+        approachBay(visit, flow.toBaySeconds(), flow.wrongBayId(), flow.wrongBaySeconds(), scenario.simulatePatrol());
     }
 
-    private void approachBay(Visit visit, long seconds, String detour, long dwell) {
+    private void approachBay(Visit visit, long seconds, String detour, long dwell, boolean patrol) {
         var entry = visit.entry();
         long delay = scenario.gatePassageSeconds();
         Instant due = openEntrance(entry.sessionId(), delay);
@@ -535,14 +570,14 @@ final class TrafficRun implements AutoCloseable {
         Runnable cross = () -> {
             entering = false;
             confirmEntrance(entry.sessionId(), visit.vehicle());
-            driveToBay(visit, seconds, detour, dwell);
+            driveToBay(visit, seconds, detour, dwell, patrol);
             resumeWaiting();
         };
         if (delay == 0) cross.run();
         else schedule.at(due, VEHICLE, cross);
     }
 
-    private void driveToBay(Visit visit, long seconds, String detour, long dwell) {
+    private void driveToBay(Visit visit, long seconds, String detour, long dwell, boolean patrol) {
         var entry = visit.entry();
         log(visit.vehicle().plateNumber() + " entered for " + visit.destination() + ", assigned " + entry.spaceId());
         Instant firstBayAt = clock.instant().plusSeconds(seconds);
@@ -558,6 +593,17 @@ final class TrafficRun implements AutoCloseable {
                     return;
                 }
                 boolean recorded = observe(visit, detour, true);
+                if (patrol && recorded) {
+                    // The simulated officer corroborates the observation while the vehicle is present.
+                    // Core links the report to the sensor incident and retains the exit review.
+                    var report = new mia.parking.dto.SecurityReportRequest(UUID.randomUUID(), clock.instant(),
+                            "SIM-PATROL-01", entry.sessionId(), detour, mia.parking.dto.SecurityReportRequest.Type.WRONG_BAY,
+                            visit.vehicle().plateNumber() + " observed in " + detour + " instead of " + entry.spaceId());
+                    core.reportSecurityObservation(report);
+                    journey.add(entry.sessionId(), new Step(report.observedAt(), Stage.BAY,
+                            "Patrol report · " + report.note()));
+                    log("SIM-PATROL-01 · " + report.note());
+                }
                 schedule.at(assignedBayAt, VEHICLE, () -> {
                     if (recorded) observe(visit, detour, false);
                     park(visit);
@@ -831,17 +877,17 @@ final class TrafficRun implements AutoCloseable {
         checkClosing();
         device.reportFault("Scheduled failure at " + fault.spaceId());
         verifyDevices();
-        log(device.deviceId() + " FAULT. Bay disabled.");
+        deviceEvent(device.deviceId() + " FAULT. Bay disabled.");
         schedule.at(repairAt, REPAIR, () -> {
             if (!repairTimes.remove(device.deviceId(), repairAt)) return;
             checkClosing();
             device.completeSelfTest();
             verifyDevices();
-            log(device.deviceId() + " passed its self-test");
+            deviceEvent(device.deviceId() + " passed its self-test");
             if (bay.isOnline()) {
                 checkClosing();
                 core.setSpaceOperation(fault.spaceId(), OperationalStatus.ENABLED);
-                log(fault.spaceId() + " re-enabled by the simulated operator");
+                deviceEvent(fault.spaceId() + " re-enabled by the simulated operator");
             }
         });
     }

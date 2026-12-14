@@ -88,8 +88,56 @@ final class HistoryBillingPanel extends JPanel {
         JPanel searchRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 2));
         searchRow.add(new JLabel("Search")); searchRow.add(search);
         var sorter = new TableRowSorter<>(visitsModel); visitsTable.setRowSorter(sorter);
-        search.addActionListener(e -> sorter.setRowFilter(search.getText().isBlank() ? null
-                : RowFilter.regexFilter("(?i)" + java.util.regex.Pattern.quote(search.getText().trim()))));
+        var users = new JComboBox<>(new String[]{"All users", "Visitor", "Member"});
+        for (var category : mia.parking.domain.MemberCategory.values()) users.addItem(UiTheme.human(category));
+        var states = new JComboBox<>(new String[]{"All statuses"});
+        for (var status : SessionStatus.values()) states.addItem(UiTheme.human(status));
+        var fees = new JComboBox<>(new String[]{"All fees", "Outstanding", "Discount", "Monthly coverage",
+                "Overtime", "Confirmed fine", "Payment received", "Deferred"});
+        Runnable filter = () -> {
+            var query = search.getText().trim().toLowerCase(java.util.Locale.ROOT);
+            sorter.setRowFilter(new RowFilter<>() {
+                @Override public boolean include(Entry<? extends ReadOnlyRows, ? extends Integer> entry) {
+                    var row = visits.get(entry.getIdentifier());
+                    if (users.getSelectedIndex() == 2 ? row.user().equals("Visitor")
+                            : users.getSelectedIndex() > 0 && !row.user().equals(users.getSelectedItem())) return false;
+                    if (states.getSelectedIndex() > 0 && !UiTheme.human(row.view().status()).equals(states.getSelectedItem())) return false;
+                    var f = row.fee();
+                    boolean match = switch (fees.getSelectedIndex()) {
+                        case 1 -> row.view().amountDue().signum() > 0;
+                        case 2 -> f != null && f.discount().signum() > 0;
+                        case 3 -> f != null && f.monthlyCoverage().signum() > 0;
+                        case 4 -> f != null && f.overtimePenalty().signum() > 0;
+                        case 5 -> f != null && f.confirmedFines().signum() > 0;
+                        case 6 -> row.payments().stream().anyMatch(p -> p.status() == PaymentStatus.PAID);
+                        case 7 -> row.details().deferredAmount().signum() > 0;
+                        default -> true;
+                    };
+                    if (!match || query.isEmpty()) return match;
+                    for (int i = 0; i < entry.getValueCount(); i++)
+                        if (entry.getStringValue(i).toLowerCase(java.util.Locale.ROOT).contains(query)) return true;
+                    return false;
+                }
+            });
+            updateButtons();
+        };
+        var facets = new JPanel(new UiTheme.WrapLayout(6, 2));
+        for (var combo : java.util.List.of(users, states, fees)) {
+            combo.setPreferredSize(new Dimension(205, 34));
+            facets.add(combo);
+            combo.addActionListener(e -> filter.run());
+        }
+        var clear = new JButton("Clear filters");
+        clear.addActionListener(e -> {
+            search.setText("");
+            users.setSelectedIndex(0);
+            states.setSelectedIndex(0);
+            fees.setSelectedIndex(0);
+            filter.run();
+        });
+        facets.add(clear);
+        filters.add(facets);
+        search.addActionListener(e -> filter.run());
         JButton find = new JButton("Search"); find.addActionListener(e -> search.postActionEvent()); searchRow.add(find);
         showAllColumns.setOpaque(false); showAllColumns.setToolTipText("Show payment totals, plan and all recorded timestamps.");
         showAllColumns.addActionListener(e -> updateVisibleColumns()); searchRow.add(showAllColumns);

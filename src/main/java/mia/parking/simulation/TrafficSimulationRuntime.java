@@ -50,6 +50,13 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
     private volatile boolean paused;
     public record Results(int planned, int admitted, int refused, int closed, int unresolved, String lastRefusal) {}
     public Results results() { return traffic.results(); }
+    public record RunVisit(UUID id, String plate, @Nullable String label) {
+        @Override public String toString() { return plate + (label == null ? "" : " · " + label); }
+    }
+    public java.util.List<RunVisit> runVisits() { return traffic.runVisits(); }
+    public record Attempt(UUID id, String plate, String label, String refusal) {}
+    public record RunEvidence(List<Attempt> attempts, List<String> devices, long after, long through) {}
+    public RunEvidence evidence() { return traffic.evidence(); }
     public String scenarioJson() { return traffic.scenario().json(); }
     public boolean hasExitPlateMatch(String gate, UUID id) { return traffic.matched(gate, id); }
     public java.util.List<String> runIssues() { return traffic.issues(); }
@@ -402,6 +409,7 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
                 boolean finished = state == State.RUNNING && nextAction == null && continuation == null && command == null;
                 boolean drained = state == State.DRAINING && remainingVehicleTasks == 0 && continuation == null && command == null;
                 if (finished || drained) {
+                    traffic.finishEvidence();
                     state = State.IDLE;
                     nextSelfTest = null;
                     sweep = null;

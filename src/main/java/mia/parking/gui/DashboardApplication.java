@@ -16,6 +16,10 @@ import mia.parking.simulation.TrafficSimulationRuntime;
 
 /** GUI composition only. Core and Devices keep their existing shared contracts. */
 final class DashboardApplication implements AutoCloseable {
+    private static boolean zonePlan(String profile) {
+        return "warning".equals(profile) || "suspension".equals(profile) || "congestion".equals(profile);
+    }
+
     record Files(Path airport, Path pricing, Path scenario, boolean builtInDemo, String profile) {
         Files(Path airport, Path pricing, Path scenario) {
             this(airport, pricing, scenario, false, null);
@@ -55,11 +59,18 @@ final class DashboardApplication implements AutoCloseable {
             Supplier<Optional<RuntimeException>> failure;
             List<mia.parking.domain.ParkingSession> sessions = List.of();
             String profile = files.profile();
+            String initialState = "";
             if (store == null) {
                 if (files.builtInDemo()) {
-                    var fresh = InitialOperations.load(files.airport().getParent(), clock.instant(), profile);
+                    var fresh = InitialOperations.load(files.airport().getParent(), clock.instant(), profile == null ? "empty" : profile);
                     profile = fresh.profile();
+                    long parked = fresh.snapshot().sessions().stream().filter(s -> s.status() == mia.parking.domain.SessionStatus.PARKED).count();
                     core = EntryParkingService.fromSnapshot(fresh.snapshot(), clock);
+                    initialState = " · " + parked + " parked airport-wide at startup";
+                    if (zonePlan(profile)) {
+                        var zone = core.getZoneCapacity().stream().filter(z -> z.zoneId().equals("B")).findFirst().orElseThrow();
+                        initialState += " · B " + zone.occupied() + " / " + zone.total();
+                    }
                 } else {
                     core = new EntryParkingService(AirportLayout.load(files.airport()), clock,
                             PricingConfig.load(files.pricing()), Duration.ofMinutes(10), Duration.ofMinutes(15), Optional.empty());
@@ -85,13 +96,13 @@ final class DashboardApplication implements AutoCloseable {
             Path scenario = files.scenario();
             if (files.builtInDemo() && core.halls().stream().map(h -> h.id()).toList()
                     .containsAll(List.of("H1", "H2", "H3", "H4", "H5", "H6")))
-                scenario = scenario.resolveSibling("congestion".equals(profile) ? "traffic-congestion.json"
+                scenario = scenario.resolveSibling(zonePlan(profile) ? "traffic-" + profile + ".json"
                         : Arrays.stream(mia.parking.domain.MemberCategory.values()).allMatch(c -> core.findMember("DEMO-" + c).isPresent())
                         ? "traffic-operations.json" : "traffic-showcase.json");
             traffic = new TrafficSimulationRuntime(core, clock, scenario, failure, System.out::println,
                     store == null ? null : backups.resolve("journeys").resolve(deployment.toString()), sessions);
             return new DashboardApplication(core, clock, traffic, monitor,
-                    store == null ? "In memory · " + Objects.toString(profile, "configuration files") : "MySQL · recovered deployment");
+                    store == null ? "In memory · " + Objects.toString(profile, "configuration files") + initialState : "MySQL · recovered deployment");
         } catch (Exception ex) {
             if (traffic != null) try { traffic.close(); } catch (Exception close) { ex.addSuppressed(close); }
             if (monitor != null) try { monitor.close(); } catch (Exception close) { ex.addSuppressed(close); }

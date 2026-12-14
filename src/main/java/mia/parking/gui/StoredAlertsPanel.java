@@ -56,7 +56,7 @@ final class StoredAlertsPanel extends JPanel {
             sorter.setRowFilter(scope.getSelectedIndex() == 1 ? null : RowFilter.regexFilter("^(ACTIVE|OPEN|REVIEW)", 3));
         };
         scope.addActionListener(e -> { filter.run(); updateControls(); }); filter.run();
-        JPanel heading = new JPanel(new BorderLayout(12, 0)); heading.add(message); heading.add(scope, BorderLayout.EAST);
+        JPanel heading = new JPanel(new BorderLayout(12, 0)); heading.add(message); scope.setPreferredSize(new java.awt.Dimension(225, 36)); heading.add(scope, BorderLayout.EAST);
         add(heading, BorderLayout.NORTH); add(UiTheme.tableScroll(table, "No alerts or incidents to display", "New conditions appear here as the simulation runs."));
         JPanel actions = new JPanel(new BorderLayout(8, 8));
         actions.add(resolve, BorderLayout.WEST); actions.add(resultMessage);

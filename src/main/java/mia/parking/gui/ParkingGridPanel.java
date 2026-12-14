@@ -56,7 +56,7 @@ public final class ParkingGridPanel extends JPanel {
         if (compact) detailFields.setLayout(new GridLayout(1, 3, 12, 0));
         setBackground(Color.WHITE); setBorder(new EmptyBorder(14, 16, 14, 16));
         JPanel head = new JPanel(); head.setOpaque(false); head.setLayout(new BoxLayout(head, BoxLayout.Y_AXIS));
-        JLabel title = new JLabel("Parking Space Monitor"); title.setFont(new Font("Segoe UI", Font.BOLD, 15)); title.setForeground(UiTheme.INK);
+        JLabel title = new JLabel("Parking Space Monitor"); title.setFont(new Font("Segoe UI", Font.BOLD, 16)); title.setForeground(UiTheme.INK);
         JPanel heading = new JPanel(new BorderLayout());
         heading.setOpaque(false);
         heading.setAlignmentX(Component.LEFT_ALIGNMENT);
@@ -79,14 +79,14 @@ public final class ParkingGridPanel extends JPanel {
         floorLabel.setToolTipText("Each configured zone has one floor. Select another zone to view its location.");
         String[] filterNames = {"Parking zone", "Floor (zone location)", "Bay group"}; JComponent[] selectors = {zoneSelector, floorLabel, groupSelector};
         for (int i=0;i<selectors.length;i++) { JPanel field = new JPanel(new BorderLayout(0, 3)); field.setOpaque(false);
-            JLabel label = new JLabel(filterNames[i]); label.setFont(new Font("Segoe UI", Font.PLAIN, 12)); label.setForeground(UiTheme.MUTED);
+            JLabel label = new JLabel(filterNames[i]); label.setFont(new Font("Segoe UI", Font.PLAIN, 14)); label.setForeground(UiTheme.MUTED);
             field.add(label, BorderLayout.NORTH); field.add(selectors[i]); filters.add(field); }
         filters.setAlignmentX(Component.LEFT_ALIGNMENT); filters.setMaximumSize(new Dimension(Integer.MAX_VALUE, 49)); head.add(filters);
-        groupDescription.setFont(new Font("Segoe UI", Font.PLAIN, 12)); groupDescription.setForeground(UiTheme.INK);
+        groupDescription.setFont(new Font("Segoe UI", Font.PLAIN, 14)); groupDescription.setForeground(UiTheme.INK);
         groupDescription.setAlignmentX(Component.LEFT_ALIGNMENT);
         groupDescription.setMaximumSize(new Dimension(Integer.MAX_VALUE, 20)); head.add(groupDescription);
         groupRate.setForeground(UiTheme.MUTED);
-        groupRate.setFont(new Font("Segoe UI", Font.PLAIN, 12));
+        groupRate.setFont(new Font("Segoe UI", Font.PLAIN, 14));
         groupRate.setAlignmentX(Component.LEFT_ALIGNMENT);
         groupRate.setMaximumSize(new Dimension(Integer.MAX_VALUE, groupRate.getPreferredSize().height));
         head.add(groupRate);
@@ -106,7 +106,7 @@ public final class ParkingGridPanel extends JPanel {
         });
         JPanel footer = new JPanel(); footer.setOpaque(false); footer.setLayout(new BoxLayout(footer, BoxLayout.Y_AXIS));
         JPanel paging = new JPanel(new BorderLayout()); paging.setOpaque(false); contextLabel.setForeground(UiTheme.MUTED);
-        contextLabel.setFont(new Font("Segoe UI", Font.PLAIN, 11)); paging.add(contextLabel);
+        contextLabel.setFont(new Font("Segoe UI", Font.PLAIN, 13)); paging.add(contextLabel);
         JPanel arrows = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0)); arrows.setOpaque(false); arrows.add(previous); arrows.add(next); paging.add(arrows, BorderLayout.EAST);
         previous.setToolTipText("Previous bays"); next.setToolTipText("Next bays");
         previous.addActionListener(e -> { selectedAreaIndex--; renderAndSync(); }); next.addActionListener(e -> { selectedAreaIndex++; renderAndSync(); }); footer.add(paging);
@@ -117,7 +117,7 @@ public final class ParkingGridPanel extends JPanel {
             JPanel swatch = new JPanel(); swatch.setPreferredSize(new Dimension(12, 12)); swatch.setBackground(color(states[i]));
             swatch.setBorder(BorderFactory.createLineBorder(UiTheme.stateForeground(states[i])));
             JLabel label = new JLabel(states[i].equals("Pending") ? "Pending (flashes)" : states[i]);
-            label.setFont(new Font("Segoe UI", Font.PLAIN, 12));
+            label.setFont(new Font("Segoe UI", Font.PLAIN, 14));
             label.setBorder(new EmptyBorder(0, 0, 0, 8));
             item.add(swatch); item.add(label); legend.add(item);
         }
@@ -297,7 +297,7 @@ public final class ParkingGridPanel extends JPanel {
                 + " bays · " + occupiedHere + " occupied on this page");
         previous.setEnabled(selectedAreaIndex > 0); next.setEnabled((selectedAreaIndex + 1) * pageSize < all.size());
         long occupied = all.stream().filter(this::occupied).count(), reserved = all.stream().filter(s -> !occupied(s) && s.occupancy() == OccupancyStatus.RESERVED).count();
-        groupRate.setText((scope.getSelectedIndex() != 0 ? "Airport filter" : selectedGroup == null ? "Selected area" : "Group " + selectedGroup) + "   " + occupied + " occupied  ·  " + reserved + " pending  ·  " + (all.isEmpty() ? "0" : String.format(Locale.ROOT, "%.0f", occupied * 100.0 / all.size())) + "%");
+        groupRate.setText((scope.getSelectedIndex() != 0 ? "Airport filter" : selectedGroup == null ? "Selected area" : "Group " + selectedGroup) + "   " + occupied + " occupied  ·  " + reserved + " pending  ·  " + DashboardFrame.occupancyPercent(occupied, all.size()) + "%");
         describeGroup();
         slots.repaint();
     }
@@ -324,7 +324,7 @@ public final class ParkingGridPanel extends JPanel {
             }
         };
         b.putClientProperty("mia.custom", true); b.setOpaque(false); b.setContentAreaFilled(false); b.setBorderPainted(false);
-        b.setFont(new Font("Segoe UI", Font.PLAIN, 13));
+        b.setFont(new Font("Segoe UI", Font.PLAIN, 15));
         b.setHorizontalAlignment(SwingConstants.CENTER);
         b.setMargin(new Insets(5, 8, 5, 8));
         b.addActionListener(e -> { selectedId = id; renderAndSync(); });
@@ -374,8 +374,8 @@ public final class ParkingGridPanel extends JPanel {
     }
     private JPanel cell(String label, String value) {
         JPanel cell = new JPanel(new BorderLayout(0, 3)); cell.setOpaque(false);
-        JLabel caption = new JLabel(label); caption.setFont(new Font("Segoe UI", Font.PLAIN, 12)); caption.setForeground(UiTheme.MUTED);
-        JLabel text = new JLabel(value); text.setFont(new Font("Segoe UI", Font.PLAIN, 12)); text.setForeground(UiTheme.INK); text.setToolTipText(value);
+        JLabel caption = new JLabel(label); caption.setFont(new Font("Segoe UI", Font.PLAIN, 14)); caption.setForeground(UiTheme.MUTED);
+        JLabel text = new JLabel(value); text.setFont(new Font("Segoe UI", Font.PLAIN, 14)); text.setForeground(UiTheme.INK); text.setToolTipText(value);
         cell.add(caption, BorderLayout.NORTH); cell.add(text); return cell;
     }
     void showDetails(OperationsDetailsView.BayDetails b) {

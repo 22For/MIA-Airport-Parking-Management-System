@@ -79,6 +79,7 @@ class MemberDatePickerTest {
         var clock = new TestClock(); EntryParkingService core = new OperatorManagementTest().core(clock);
         try (var tasks = new GuiTasks()) {
             var panel = edt(() -> new MemberManagementPanel(core, tasks, clock)); idle(panel);
+            click(panel, "create");
             edt(() -> {
                 ((JTextField) field(panel, "number")).setText("PICKER-DEFAULT");
                 ((JTextField) field(panel, "name")).setText("Calendar demo"); return null;
@@ -87,6 +88,11 @@ class MemberDatePickerTest {
             var saved = core.findMember("PICKER-DEFAULT").orElseThrow();
             assertEquals(START, saved.validFrom());
             assertEquals(START.atOffset(ZoneOffset.UTC).plusYears(1).toInstant(), saved.validUntil());
+            click(panel, "back");
+            assertTrue(enabled(panel, "edit"));
+            click(panel, "edit");
+            assertEquals("PICKER-DEFAULT", edt(() -> ((JTextField)field(panel, "number")).getText()));
+            click(panel, "back");
             clock.advance(86400); click(panel, "create");
             assertEquals(clock.instant(), edt(() -> picker(panel, "from").getInstant()));
             assertEquals(clock.instant().atOffset(ZoneOffset.UTC).plusYears(1).toInstant(), edt(() -> picker(panel, "until").getInstant()));
