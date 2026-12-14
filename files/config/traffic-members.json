@@ -11,7 +11,8 @@
       "vehicleKind": "CAR",
       "toBaySeconds": 15,
       "parkingSeconds": 1800,
-      "toExitSeconds": 20
+      "toExitSeconds": 20,
+      "scenarioName": "Visitor"
     },
     {
       "count": 1,
@@ -21,7 +22,8 @@
       "membershipNumber": "DEMO-SUBSCRIBER",
       "toBaySeconds": 15,
       "parkingSeconds": 1800,
-      "toExitSeconds": 20
+      "toExitSeconds": 20,
+      "scenarioName": "Subscriber"
     },
     {
       "count": 1,
@@ -31,7 +33,8 @@
       "membershipNumber": "DEMO-AIRPORT_EMPLOYEE",
       "toBaySeconds": 15,
       "parkingSeconds": 1800,
-      "toExitSeconds": 20
+      "toExitSeconds": 20,
+      "scenarioName": "Airport employee"
     },
     {
       "count": 1,
@@ -41,7 +44,8 @@
       "membershipNumber": "DEMO-AIRLINE_STAFF",
       "toBaySeconds": 15,
       "parkingSeconds": 1800,
-      "toExitSeconds": 20
+      "toExitSeconds": 20,
+      "scenarioName": "Airline staff"
     },
     {
       "count": 1,
@@ -51,7 +55,8 @@
       "membershipNumber": "DEMO-PROFESSIONAL_TRANSPORT",
       "toBaySeconds": 15,
       "parkingSeconds": 1800,
-      "toExitSeconds": 20
+      "toExitSeconds": 20,
+      "scenarioName": "Transport · monthly plan"
     }
   ]
 }

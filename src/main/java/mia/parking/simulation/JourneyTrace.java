@@ -14,7 +14,10 @@ import java.util.*;
 /** Recent device evidence for the live monitor. Core remains the source of durable visit times. */
 public final class JourneyTrace {
     public enum Stage { DETECTION, ENTRANCE, OPEN, CROSSING, TO_BAY, BAY, TO_EXIT, EXIT, EXIT_OPEN, PASSED }
-    public record Step(Instant time, Stage stage, String message, Instant expectedArrival) {
+    public record Step(Instant time, Stage stage, String message, Instant expectedArrival, String scenarioLabel) {
+        public Step(Instant time, Stage stage, String message, Instant expectedArrival) {
+            this(time, stage, message, expectedArrival, null);
+        }
         public Step(Instant time, Stage stage, String message) {
             this(time, stage, message, null);
         }

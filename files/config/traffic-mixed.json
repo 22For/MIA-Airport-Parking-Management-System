@@ -7,22 +7,27 @@
   "guidedToExitSeconds": 8,
   "flows": [
     {
+      "scenarioName": "Visitor",
       "count": 1, "hallId": "H1", "vehicleKind": "CAR",
       "startSeconds": 0, "toBaySeconds": 12, "parkingSeconds": 100, "toExitSeconds": 18
     },
     {
+      "scenarioName": "Motorcycle",
       "count": 1, "hallId": "H2", "vehicleKind": "MOTORCYCLE",
       "startSeconds": 8, "toBaySeconds": 15, "parkingSeconds": 70, "toExitSeconds": 12
     },
     {
+      "scenarioName": "Commercial",
       "count": 1, "hallId": "H1", "vehicleKind": "COMMERCIAL",
       "startSeconds": 16, "toBaySeconds": 20, "parkingSeconds": 95, "toExitSeconds": 20
     },
     {
+      "scenarioName": "Charging",
       "count": 1, "hallId": "H2", "vehicleKind": "CAR", "chargingRequired": true,
       "startSeconds": 24, "toBaySeconds": 14, "parkingSeconds": 120, "toExitSeconds": 16
     },
     {
+      "scenarioName": "Accessible bay",
       "count": 1, "hallId": "H1", "vehicleKind": "CAR", "accessibilityRequired": true,
       "startSeconds": 32, "toBaySeconds": 10, "parkingSeconds": 90, "toExitSeconds": 15
     }

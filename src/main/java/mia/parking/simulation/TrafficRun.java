@@ -423,13 +423,13 @@ final class TrafficRun implements AutoCloseable {
         var visit = admit(source.plateNumber(), source.countryCode(), dimensions, vehicle ->
                 new EntryRequest(form.requestId(), vehicle, form.flightNumber(), form.hall(), form.airline(),
                         form.requestedDuration(), form.membershipNumber(), form.chargingRequired(), form.accessibilityRequired(),
-                        form.selectedTariffOptionId(), scenario.entranceGateId()), null, options.toExitSeconds());
+                        form.selectedTariffOptionId(), scenario.entranceGateId()), null, options.toExitSeconds(), "Guided visit");
         approachBay(visit, options.toBaySeconds(), options.wrongBayId(), options.wrongBaySeconds());
         return visit.entry();
     }
 
     private Visit admit(String plate, String country, VehicleDimensions dimensions,
-                        java.util.function.Function<Vehicle, EntryRequest> registration, Long parkingSeconds, long toExitSeconds) {
+                        java.util.function.Function<Vehicle, EntryRequest> registration, Long parkingSeconds, long toExitSeconds, String scenarioName) {
         checkClosing();
         var detection = clock.instant();
         var vehicle = entryTerminal.simulateVehicleDetected(plate, country, dimensions);
@@ -437,7 +437,7 @@ final class TrafficRun implements AutoCloseable {
         var request = registration.apply(vehicle);
         checkClosing();
         var entry = core.enter(request);
-        recordDetection(detection, request, dimensions, entry);
+        recordDetection(detection, request, dimensions, entry, scenarioName);
         log(plate + " driver directions: " + entry.directions());
         return new Visit(vehicle, entry, parkingSeconds, toExitSeconds, request.hall() != null ? request.hall().id()
                 : request.flightNumber() != null ? request.flightNumber() : request.airline());
@@ -461,16 +461,19 @@ final class TrafficRun implements AutoCloseable {
         return due;
     }
 
-    private void recordDetection(Instant detection, EntryRequest request, VehicleDimensions size, EntryResult entry) {
+    private void recordDetection(Instant detection, EntryRequest request, VehicleDimensions size, EntryResult entry, String scenarioName) {
         UUID id = entry.sessionId();
         var car = request.vehicle();
         journey.add(id, new Step(detection, Stage.DETECTION, "Entrance camera · scan at " + scenario.entranceGateId()));
         journey.add(id, new Step(detection, Stage.DETECTION, "Plate captured · " + car.plateNumber() + " / " + car.countryCode()));
         journey.add(id, new Step(detection, Stage.DETECTION, "Dimensions · " + size.lengthMm() + " × "
                 + size.widthMm() + " × " + size.heightMm() + " mm"));
-        journey.add(id, new Step(detection, Stage.DETECTION, "Classified · " + car.kind()));
+
         String destination = request.flightNumber() != null ? "Flight " + request.flightNumber()
                 : request.hall() != null ? "Hall " + request.hall().id() : "Airline " + request.airline();
+        String label = scenarioName == null ? (request.membershipNumber() == null ? "Visitor" : "Member") : scenarioName;
+        journey.add(id, new Step(detection, Stage.DETECTION, "Classified · " + car.kind(), null,
+                label + " · " + car.kind().name().toLowerCase(java.util.Locale.ROOT) + " · " + destination));
         journey.add(id, new Step(detection, Stage.DETECTION, destination + (request.chargingRequired() ? " · charging" : "")
                 + (request.accessibilityRequired() ? " · accessible" : "") + " · checking eligible bays"));
         journey.add(id, new Step(clock.instant(), Stage.ENTRANCE, "Directions · " + entry.directions()));
@@ -482,7 +485,7 @@ final class TrafficRun implements AutoCloseable {
             visit = admit(plate, "US", flow.cameraDimensions(), vehicle ->
                     new EntryRequest(UUID.randomUUID(), vehicle, flow.flightNumber(), hall, flow.airline(), null,
                             flow.membershipNumber(), flow.chargingRequired(), flow.accessibilityRequired(),
-                            flow.tariffOptionId(), scenario.entranceGateId()), flow.parkingSeconds(), flow.toExitSeconds());
+                            flow.tariffOptionId(), scenario.entranceGateId()), flow.parkingSeconds(), flow.toExitSeconds(), flow.scenarioName());
         } catch (ParkingException refusal) {
             if (refusal.code() == ErrorCode.DEVICE_FAILURE) throw refusal;
             synchronized (this) {

@@ -520,6 +520,10 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         });
     }
 
+    void memberDemo(DashboardApplication app) {
+        center.memberDemo(app);
+    }
+
     void navigateTo(String page) {
         returnFromBay.setVisible(false);
         activePage = switch (page) {

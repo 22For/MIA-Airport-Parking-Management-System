@@ -13,7 +13,8 @@
       "vehicleKind": "CAR",
       "toBaySeconds": 45,
       "parkingSeconds": 1800,
-      "toExitSeconds": 60
+      "toExitSeconds": 60,
+      "scenarioName": "Visitor parking"
     },
     {
       "count": 2,
@@ -27,7 +28,8 @@
       },
       "toBaySeconds": 55,
       "parkingSeconds": 800,
-      "toExitSeconds": 60
+      "toExitSeconds": 60,
+      "scenarioName": "Size recognition"
     },
     {
       "count": 1,
@@ -38,7 +40,8 @@
       "parkingSeconds": 1700,
       "toExitSeconds": 60,
       "wrongBayId": "ACCESS-001",
-      "wrongBaySeconds": 20
+      "wrongBaySeconds": 20,
+      "scenarioName": "Wrong bay"
     },
     {
       "count": 1,
@@ -47,7 +50,8 @@
       "vehicleKind": "CAR",
       "toBaySeconds": 300,
       "parkingSeconds": 900,
-      "toExitSeconds": 60
+      "toExitSeconds": 60,
+      "scenarioName": "Arrival timeout"
     },
     {
       "count": 1,
@@ -56,7 +60,8 @@
       "vehicleKind": "CAR",
       "toBaySeconds": 45,
       "parkingSeconds": 600,
-      "toExitSeconds": 930
+      "toExitSeconds": 930,
+      "scenarioName": "Exit timeout"
     },
     {
       "count": 4,
@@ -66,7 +71,8 @@
       "vehicleKind": "MOTORCYCLE",
       "toBaySeconds": 30,
       "parkingSeconds": 760,
-      "toExitSeconds": 40
+      "toExitSeconds": 40,
+      "scenarioName": "Motorcycle arrivals"
     },
     {
       "count": 4,
@@ -76,7 +82,8 @@
       "vehicleKind": "CAR",
       "toBaySeconds": 30,
       "parkingSeconds": 780,
-      "toExitSeconds": 40
+      "toExitSeconds": 40,
+      "scenarioName": "Group arrivals"
     },
     {
       "count": 3,
@@ -86,7 +93,8 @@
       "vehicleKind": "COMMERCIAL",
       "toBaySeconds": 30,
       "parkingSeconds": 820,
-      "toExitSeconds": 40
+      "toExitSeconds": 40,
+      "scenarioName": "Commercial arrivals"
     },
     {
       "count": 2,
@@ -97,7 +105,8 @@
       "toBaySeconds": 30,
       "parkingSeconds": 600,
       "toExitSeconds": 40,
-      "chargingRequired": true
+      "chargingRequired": true,
+      "scenarioName": "Charging"
     },
     {
       "count": 1,
@@ -108,7 +117,8 @@
       "toBaySeconds": 30,
       "parkingSeconds": 750,
       "toExitSeconds": 40,
-      "accessibilityRequired": true
+      "accessibilityRequired": true,
+      "scenarioName": "Accessible bay"
     },
     {
       "count": 1,
@@ -119,7 +129,8 @@
       "toBaySeconds": 30,
       "parkingSeconds": 900,
       "toExitSeconds": 40,
-      "tariffOptionId": "WEEK_1"
+      "tariffOptionId": "WEEK_1",
+      "scenarioName": "Weekly tariff"
     },
     {
       "count": 1,
@@ -130,7 +141,8 @@
       "toBaySeconds": 30,
       "parkingSeconds": 3670,
       "toExitSeconds": 40,
-      "tariffOptionId": "H1"
+      "tariffOptionId": "H1",
+      "scenarioName": "Overtime · 1 h tariff"
     }
   ],
   "faults": [

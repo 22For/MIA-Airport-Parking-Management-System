@@ -51,15 +51,18 @@ record TrafficScenario(double speed, String entranceGateId, String exitGateId, L
     record Flow(int count, long startSeconds, long arrivalIntervalSeconds, String hallId, @Nullable VehicleKind vehicleKind,
             long toBaySeconds, long parkingSeconds, long toExitSeconds, String tariffOptionId,
             String wrongBayId, long wrongBaySeconds, @Nullable VehicleDimensions dimensions,
-            String flightNumber, String airline, String membershipNumber, boolean chargingRequired, boolean accessibilityRequired) {
+            String flightNumber, String airline, String membershipNumber, boolean chargingRequired, boolean accessibilityRequired, @Nullable String scenarioName) {
         Flow(int count, long startSeconds, long arrivalIntervalSeconds, String hallId, VehicleKind vehicleKind,
                 long toBaySeconds, long parkingSeconds, long toExitSeconds, String tariffOptionId,
                 String wrongBayId, long wrongBaySeconds) {
             this(count, startSeconds, arrivalIntervalSeconds, hallId, vehicleKind, toBaySeconds, parkingSeconds,
-                    toExitSeconds, tariffOptionId, wrongBayId, wrongBaySeconds, null, null, null, null, false, false);
+                    toExitSeconds, tariffOptionId, wrongBayId, wrongBaySeconds, null, null, null, null, false, false, null);
         }
 
         Flow {
+            if (scenarioName != null && (scenarioName.isBlank() || scenarioName.length() > 42
+                    || scenarioName.chars().anyMatch(Character::isISOControl)))
+                throw new IllegalArgumentException("Use a scenario name of 1–42 printable characters");
             if (hallId != null || flightNumber == null && airline == null) requireId(hallId, "hallId");
             if (flightNumber != null) requireId(flightNumber, "flightNumber");
             if (airline != null) requireId(airline, "airline");
@@ -80,7 +83,7 @@ record TrafficScenario(double speed, String entranceGateId, String exitGateId, L
             long next = startSeconds + arrivalIntervalSeconds * attempted;
             return new Flow(count - attempted, Math.max(0, next - elapsed), arrivalIntervalSeconds, hallId,
                     vehicleKind, toBaySeconds, parkingSeconds, toExitSeconds, tariffOptionId, wrongBayId,
-                    wrongBaySeconds, dimensions, flightNumber, airline, membershipNumber, chargingRequired, accessibilityRequired);
+                    wrongBaySeconds, dimensions, flightNumber, airline, membershipNumber, chargingRequired, accessibilityRequired, scenarioName);
         }
 
         VehicleDimensions cameraDimensions() {

@@ -90,6 +90,25 @@ self-test sweep.
 The demo traffic includes a vehicle measured at 6200 x 2280 x 2800 mm.
 See the entrance detection message in Activity log for its measurements.
 The camera classifies it as commercial and Core selects a suitable bay.
+Simulation Center: watch the scenario label under each lane. Custom traffic
+flows may set scenarioName (1 to 42 printable characters). Labels describe
+the plan. The timeline and Core records show what actually happened.
+A confirmed crossing is shown over about four real seconds at any speed.
+A "Closed" lane briefly finishes its exit animation after leaving the active
+count. This does not delay other cars, payment, sensors or deadlines.
+
+Five users demo: click Five users demo above the lanes or run
+  java -jar project.jar --members
+This opens a separate memory-only deployment even if MySQL is configured.
+It creates four simulated accounts and buys a transport plan using the
+normal Core operations. Choose Start simulation at 60x. After 5/5 close,
+click Compare fees. Compare Base, Discount, Plan credit and Parking total.
+With the supplied pricing, the visitor pays 4.00, subscriber 3.20, airport
+employee and airline staff 2.00 each, and transport uses 4.00 of coverage.
+The plan purchase is separate. Check Members & Plans for account details.
+The table includes all runs in that window. Close and reopen for a clean take.
+Importing traffic-members.json alone never creates or changes accounts.
+
 Simulation Center: choose Guided visit (or Active Parking > New parking
 session). Use a unique plate and country, select a hall such as H1 or
 provide a flight or airline, then select Assign parking. With Guided arrival
