@@ -1,0 +1,171 @@
+{
+  "speed": 0,
+  "gatePassageSeconds": 4,
+  "entranceGateId": "IN",
+  "exitGateId": "OUT",
+  "maxConcurrentVehicles": 5,
+  "flows": [
+    {
+      "count": 1,
+      "startSeconds": 0,
+      "hallId": "H1",
+      "vehicleKind": "CAR",
+      "toBaySeconds": 15,
+      "parkingSeconds": 1800,
+      "toExitSeconds": 20,
+      "scenarioName": "Car / Visitor"
+    },
+    {
+      "count": 1,
+      "startSeconds": 15,
+      "hallId": "H1",
+      "vehicleKind": "CAR",
+      "membershipNumber": "DEMO-SUBSCRIBER",
+      "toBaySeconds": 15,
+      "parkingSeconds": 1800,
+      "toExitSeconds": 20,
+      "scenarioName": "Car / Subscriber"
+    },
+    {
+      "count": 1,
+      "startSeconds": 30,
+      "hallId": "H1",
+      "vehicleKind": "CAR",
+      "membershipNumber": "DEMO-AIRPORT_EMPLOYEE",
+      "toBaySeconds": 15,
+      "parkingSeconds": 1800,
+      "toExitSeconds": 20,
+      "scenarioName": "Car / Airport staff"
+    },
+    {
+      "count": 1,
+      "startSeconds": 45,
+      "hallId": "H1",
+      "vehicleKind": "CAR",
+      "membershipNumber": "DEMO-AIRLINE_STAFF",
+      "toBaySeconds": 15,
+      "parkingSeconds": 1800,
+      "toExitSeconds": 20,
+      "scenarioName": "Car / Airline staff"
+    },
+    {
+      "count": 1,
+      "startSeconds": 60,
+      "hallId": "H1",
+      "vehicleKind": "CAR",
+      "membershipNumber": "DEMO-PROFESSIONAL_TRANSPORT",
+      "toBaySeconds": 15,
+      "parkingSeconds": 1800,
+      "toExitSeconds": 20,
+      "scenarioName": "Car / Transport"
+    },
+    {
+      "count": 1,
+      "startSeconds": 2000,
+      "hallId": "H1",
+      "vehicleKind": "MOTORCYCLE",
+      "toBaySeconds": 15,
+      "parkingSeconds": 1800,
+      "toExitSeconds": 20,
+      "scenarioName": "Motorcycle / Visitor"
+    },
+    {
+      "count": 1,
+      "startSeconds": 2015,
+      "hallId": "H1",
+      "vehicleKind": "MOTORCYCLE",
+      "membershipNumber": "DEMO-SUBSCRIBER",
+      "toBaySeconds": 15,
+      "parkingSeconds": 1800,
+      "toExitSeconds": 20,
+      "scenarioName": "Motorcycle / Subscriber"
+    },
+    {
+      "count": 1,
+      "startSeconds": 2030,
+      "hallId": "H1",
+      "vehicleKind": "MOTORCYCLE",
+      "membershipNumber": "DEMO-AIRPORT_EMPLOYEE",
+      "toBaySeconds": 15,
+      "parkingSeconds": 1800,
+      "toExitSeconds": 20,
+      "scenarioName": "Motorcycle / Airport staff"
+    },
+    {
+      "count": 1,
+      "startSeconds": 2045,
+      "hallId": "H1",
+      "vehicleKind": "MOTORCYCLE",
+      "membershipNumber": "DEMO-AIRLINE_STAFF",
+      "toBaySeconds": 15,
+      "parkingSeconds": 1800,
+      "toExitSeconds": 20,
+      "scenarioName": "Motorcycle / Airline staff"
+    },
+    {
+      "count": 1,
+      "startSeconds": 2060,
+      "hallId": "H1",
+      "vehicleKind": "MOTORCYCLE",
+      "membershipNumber": "DEMO-PROFESSIONAL_TRANSPORT",
+      "toBaySeconds": 15,
+      "parkingSeconds": 1800,
+      "toExitSeconds": 20,
+      "scenarioName": "Motorcycle / Transport"
+    },
+    {
+      "count": 1,
+      "startSeconds": 4000,
+      "hallId": "H1",
+      "vehicleKind": "COMMERCIAL",
+      "toBaySeconds": 15,
+      "parkingSeconds": 1800,
+      "toExitSeconds": 20,
+      "scenarioName": "Commercial / Visitor"
+    },
+    {
+      "count": 1,
+      "startSeconds": 4015,
+      "hallId": "H1",
+      "vehicleKind": "COMMERCIAL",
+      "membershipNumber": "DEMO-SUBSCRIBER",
+      "toBaySeconds": 15,
+      "parkingSeconds": 1800,
+      "toExitSeconds": 20,
+      "scenarioName": "Commercial / Subscriber"
+    },
+    {
+      "count": 1,
+      "startSeconds": 4030,
+      "hallId": "H1",
+      "vehicleKind": "COMMERCIAL",
+      "membershipNumber": "DEMO-AIRPORT_EMPLOYEE",
+      "toBaySeconds": 15,
+      "parkingSeconds": 1800,
+      "toExitSeconds": 20,
+      "scenarioName": "Commercial / Airport staff"
+    },
+    {
+      "count": 1,
+      "startSeconds": 4045,
+      "hallId": "H1",
+      "vehicleKind": "COMMERCIAL",
+      "membershipNumber": "DEMO-AIRLINE_STAFF",
+      "toBaySeconds": 15,
+      "parkingSeconds": 1800,
+      "toExitSeconds": 20,
+      "scenarioName": "Commercial / Airline staff"
+    },
+    {
+      "count": 1,
+      "startSeconds": 4060,
+      "hallId": "H1",
+      "vehicleKind": "COMMERCIAL",
+      "membershipNumber": "DEMO-PROFESSIONAL_TRANSPORT",
+      "toBaySeconds": 15,
+      "parkingSeconds": 1800,
+      "toExitSeconds": 20,
+      "scenarioName": "Commercial / Transport"
+    }
+  ]
+}

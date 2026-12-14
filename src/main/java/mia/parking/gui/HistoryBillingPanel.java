@@ -36,7 +36,7 @@ final class HistoryBillingPanel extends JPanel {
     private final JButton read = UiTheme.button("Read exit plate", false);
     private final JTextField fromDate = new JTextField(9), toDate = new JTextField(9), search = new JTextField(12);
     private final JLabel message = new JLabel(" ");
-    private final DefaultTableModel visitsModel = model("Plate", "Bay", "Status", "Balance", "Card paid",
+    private final ReadOnlyRows visitsModel = new ReadOnlyRows("Plate", "Bay", "Status", "Balance", "Card paid",
             "Deferred", "Plan", "Registered (UTC)", "Parked (UTC)", "Left bay (UTC)", "Exit (UTC)",
             "User at entry", "Base fee", "Discount", "Plan credit", "Parking total", "Overtime", "Member no.");
     private final JTable visitsTable = table(visitsModel);
@@ -209,6 +209,7 @@ final class HistoryBillingPanel extends JPanel {
                 rows.add(new VisitRow(visit, detail.balance(), service.getPayments(id), user,
                         detail.balance().leaveSpaceTime() == null ? null : detail.charge()));
             }
+            rows.sort(java.util.Comparator.comparing((VisitRow r) -> r.view().entryTime()).reversed());
             List<CoreOperationsView.InvoiceStatus> bills = new ArrayList<>();
             var members = new TreeSet<String>();
             for (var record : operations.getOperationalRecords())
@@ -224,13 +225,13 @@ final class HistoryBillingPanel extends JPanel {
             UUID selection = selectedVisit() == null ? null : selectedVisit().view().sessionId();
             UUID invoiceSelection = selectedInvoice() == null ? null : selectedInvoice().invoice().id();
             visits = data.visits(); invoices = data.invoices();
-            visitsModel.setRowCount(0);
+            var rows = new java.util.ArrayList<Object[]>(visits.size());
             for (VisitRow row : visits) {
                 var session = row.details().session(); var view = row.view();
                 BigDecimal paid = row.payments().stream().filter(p -> p.status() == PaymentStatus.PAID)
                         .map(Payment::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
                 var fee = row.fee();
-                visitsModel.addRow(new Object[]{view.plateNumber(), view.spaceId(), view.status(),
+                rows.add(new Object[]{view.plateNumber(), view.spaceId(), view.status(),
                         money(view.currency(), view.amountDue()), money(view.currency(), paid),
                         money(view.currency(), row.details().deferredAmount()), Objects.toString(session.selectedTariffOptionId(), "—"),
                         time(view.entryTime()), time(view.parkingStartTime()), time(view.leaveSpaceTime()), time(view.exitTime()),
@@ -245,6 +246,7 @@ final class HistoryBillingPanel extends JPanel {
                     authorizedSession = null;
                 }
             }
+            visitsModel.replace(rows);
             invoicesModel.setRowCount(0);
             for (var bill : invoices) {
                 var invoice = bill.invoice();

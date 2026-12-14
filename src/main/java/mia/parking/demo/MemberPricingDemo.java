@@ -52,18 +52,18 @@ public final class MemberPricingDemo {
                 + " (already active in the demo member data)");
         List<Result> results = new ArrayList<>();
         List<List<Scenario>> groups = List.of(
-                List.of(row("Visitor: 2 h", null, 2), row("Subscriber: 2 h", "SUB-DEMO", 2),
-                        row("Airport employee: 2 h", "AIRPORT-DEMO", 2), row("Airline staff: 2 h", "AIRLINE-DEMO", 2),
-                        row("Transport: 2 h", "TRANSPORT-DEMO", 2)),
-                List.of(new Scenario("Airport: 23 h 59 min", "AIRPORT-DEMO", Duration.ofHours(24).minusMinutes(1), Duration.ofDays(1), START),
-                        row("Airport: 24 h", "AIRPORT-DEMO", 24), row("Airline: 24 h", "AIRLINE-DEMO", 24),
-                        row("Transport: 24 h", "TRANSPORT-DEMO", 24),
-                        new Scenario("Transport: 24 h 1 min", "TRANSPORT-DEMO", Duration.ofDays(1).plusMinutes(1), Duration.ofDays(1), START)),
-                List.of(row("Visitor: 16 days", null, 384), row("Subscriber: 16 days", "SUB-DEMO", 384),
-                        row("Airline: 16 days", "AIRLINE-DEMO", 384)),
-                List.of(new Scenario("Subscriber: overtime", "SUB-DEMO", pricing.defaultOption().duration().plusMinutes(1),
+                List.of(row("Visitor: 2 h", null, 2), row("Subscriber: 2 h", "DEMO-SUBSCRIBER", 2),
+                        row("Airport employee: 2 h", "DEMO-AIRPORT_EMPLOYEE", 2), row("Airline staff: 2 h", "DEMO-AIRLINE_STAFF", 2),
+                        row("Transport: 2 h", "DEMO-PROFESSIONAL_TRANSPORT", 2)),
+                List.of(new Scenario("Airport: 23 h 59 min", "DEMO-AIRPORT_EMPLOYEE", Duration.ofHours(24).minusMinutes(1), Duration.ofDays(1), START),
+                        row("Airport: 24 h", "DEMO-AIRPORT_EMPLOYEE", 24), row("Airline: 24 h", "DEMO-AIRLINE_STAFF", 24),
+                        row("Transport: 24 h", "DEMO-PROFESSIONAL_TRANSPORT", 24),
+                        new Scenario("Transport: 24 h 1 min", "DEMO-PROFESSIONAL_TRANSPORT", Duration.ofDays(1).plusMinutes(1), Duration.ofDays(1), START)),
+                List.of(row("Visitor: 16 days", null, 384), row("Subscriber: 16 days", "DEMO-SUBSCRIBER", 384),
+                        row("Airline: 16 days", "DEMO-AIRLINE_STAFF", 384)),
+                List.of(new Scenario("Subscriber: overtime", "DEMO-SUBSCRIBER", pricing.defaultOption().duration().plusMinutes(1),
                                 pricing.defaultOption().duration(), START),
-                        new Scenario("Transport: month ended", "TRANSPORT-DEMO", Duration.ofHours(12), Duration.ofHours(12),
+                        new Scenario("Transport: month ended", "DEMO-PROFESSIONAL_TRANSPORT", Duration.ofHours(12), Duration.ofHours(12),
                                 Instant.parse("2026-11-30T20:00:00Z"))));
         String[] titles = {"[1] Same parking, verified member categories", "[2] Exact 24-hour conditions", "[3] Long stay: 2 weeks + 2 days", "[4] Overtime and expired monthly coverage"};
         for (int section = 0; section < groups.size(); section++) {

@@ -95,6 +95,21 @@ class OperationalAlertsTest extends OperationsFixture {
         } finally { subscription.close(); sensor.stop(); }
         assertEquals(1, core.getAlerts().stream().filter(AlertView::active).count());
     }
+    @Test void routineHealthChangesUseTheDeviceStreamWithoutRebuildingEveryBay() throws Exception {
+        setup("standard");
+        var reports = new ArrayList<DeviceView.Status>();
+        var snapshots = new ArrayList<DashboardView>();
+        core.subscribe(new ParkingViewListener() {
+            @Override public void onDashboardChanged(DashboardView view) { snapshots.add(view); }
+            @Override public void onDeviceStatusChanged(DeviceView device) { reports.add(device.operationalStatus()); }
+            @Override public void onError(ErrorCode code, String message) { fail(message); }
+        });
+        var gate = new SimulatedGateDevice("test", "EAST", clock, core);
+        gate.start();
+        gate.stop();
+        assertEquals(List.of(DeviceView.Status.ONLINE, DeviceView.Status.OFFLINE), reports);
+        assertTrue(snapshots.isEmpty());
+    }
     @Test void normalDeviceShutdownDoesNotDisableAllBaysOrCreateFaults() throws Exception {
         setup("standard"); var sensor = new SimulatedSpaceSensor("b", core.dashboard().spaces().getFirst().spaceId(), clock, core);
         sensor.start(); sensor.stop(); assertTrue(core.getAlerts().isEmpty());

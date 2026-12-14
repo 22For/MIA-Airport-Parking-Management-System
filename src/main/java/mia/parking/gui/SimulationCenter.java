@@ -278,7 +278,8 @@ final class SimulationCenter extends JPanel {
     }
 
     void update(DashboardView snapshot, List<AlertView> conditions, List<CoreOperationsView.IncidentStatus> incidents) {
-        vehicles = snapshot.activeSessions();
+        vehicles = snapshot.activeSessions().stream()
+                .sorted(Comparator.comparing(SessionView::entryTime).reversed()).toList();
         warnings.clear();
         cases.clear();
         Set<String> faults = new HashSet<>();

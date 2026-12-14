@@ -698,7 +698,7 @@ class MySqlRecoveryTest {
 
     @ParameterizedTest @CsvSource({"standard,H2,5.60", "flexible,H3,7.20"})
     void memberEvidenceAndPaymentSurviveRestartAndLaterMembershipExpiry(String scheme, String plan, String due) throws Exception {
-        var core = initializeMembers(scheme); var entry = memberDeparted(core, "SUB-DEMO", plan, Duration.ofHours(2));
+        var core = initializeMembers(scheme); var entry = memberDeparted(core, "DEMO-SUBSCRIBER", plan, Duration.ofHours(2));
         var recovered = EntryParkingService.recover(store, clock);
         assertEquals(new BigDecimal(due), recovered.findSession(entry.sessionId()).orElseThrow().amountDue());
         assertEquals(4, store.load().orElseThrow().snapshot().members().size());
@@ -709,11 +709,11 @@ class MySqlRecoveryTest {
         var later = EntryParkingService.recover(store, clock);
         assertEquals(result, later.pay(request)); assertEquals(new BigDecimal(due), later.chargeDetails(entry.sessionId()).total());
         assertEquals(new BigDecimal("0.00"), later.findSession(entry.sessionId()).orElseThrow().amountDue());
-        assertThrows(mia.parking.service.ParkingException.class, () -> later.enter(memberRequest("SUB-DEMO", plan)));
+        assertThrows(mia.parking.service.ParkingException.class, () -> later.enter(memberRequest("DEMO-SUBSCRIBER", plan)));
     }
 
     @Test void aCoveredMonthlyVisitCanExitWithoutManufacturingAPayment() throws Exception {
-        var core = initializeMembers("standard"); var entry = memberDeparted(core, "TRANSPORT-DEMO", "DAY_1", Duration.ofDays(1));
+        var core = initializeMembers("standard"); var entry = memberDeparted(core, "DEMO-PROFESSIONAL_TRANSPORT", "DAY_1", Duration.ofDays(1));
         var recovered = EntryParkingService.recover(store, clock);
         try (var devices = bind(recovered)) {
             recovered.readExitPlate("EAST", recovered.findSession(entry.sessionId()).orElseThrow().plateNumber(), "US");
@@ -728,7 +728,7 @@ class MySqlRecoveryTest {
     @Test void failedMemberEvidenceWriteRollsBackReservationAndEntryReplayTogether() throws Exception {
         initializeMembers("standard");
         var failing = EntryParkingService.recover(new JdbcCoreStore(() -> failInsert(connection(), "visit_memberships"), prefix), clock);
-        assertThrows(PersistenceException.class, () -> failing.enter(memberRequest("SUB-DEMO", "H2")));
+        assertThrows(PersistenceException.class, () -> failing.enter(memberRequest("DEMO-SUBSCRIBER", "H2")));
         var stored = store.load().orElseThrow();
         assertEquals(0, stored.revision()); assertTrue(stored.snapshot().sessions().isEmpty());
         assertTrue(stored.snapshot().entries().isEmpty()); assertTrue(stored.snapshot().sessionEligibility().isEmpty());
@@ -737,7 +737,7 @@ class MySqlRecoveryTest {
     }
 
     @Test void missingMemberEvidenceCannotSilentlyTurnAVisitIntoVisitorBilling() throws Exception {
-        var core = initializeMembers("standard"); var entry = core.enter(memberRequest("SUB-DEMO", "H2"));
+        var core = initializeMembers("standard"); var entry = core.enter(memberRequest("DEMO-SUBSCRIBER", "H2"));
         try (Connection c = connection(); Statement s = c.createStatement()) { s.executeUpdate("DELETE FROM " + prefix + "visit_memberships"); }
         assertThrows(PersistenceException.class, () -> EntryParkingService.recover(store, clock));
         assertEquals(OccupancyStatus.RESERVED, store.load().orElseThrow().snapshot().spaces().stream()
@@ -761,10 +761,10 @@ class MySqlRecoveryTest {
     }
 
     @Test void archiveRestoresMembersActiveBaysAndPaymentHistoryAfterSourceDataLoss(@TempDir Path temp) throws Exception {
-        var core = initializeMembers("standard"); var settled = memberDeparted(core, "SUB-DEMO", "H2", Duration.ofHours(2));
+        var core = initializeMembers("standard"); var settled = memberDeparted(core, "DEMO-SUBSCRIBER", "H2", Duration.ofHours(2));
         var paymentRequest = payment(core, settled); var paid = core.pay(paymentRequest);
         try (var ignored = bind(core)) { core.onDeviceEvent(exitEvent(settled)); }
-        var parked = core.enter(memberRequest("AIRPORT-DEMO", "H2")); register(core, parked);
+        var parked = core.enter(memberRequest("DEMO-AIRPORT_EMPLOYEE", "H2")); register(core, parked);
         core.onDeviceEvent(event(parked, DeviceEventType.SPACE_ARRIVED));
         var reservedRequest = request(); var reserved = core.enter(reservedRequest);
         Path file = temp.resolve("deployment.json");
@@ -782,7 +782,7 @@ class MySqlRecoveryTest {
         var before = target.store().load().orElseThrow();
         assertThrows(PersistenceException.class, () -> CoreBackup.restoreInto(target.store(), file, clock));
         assertEquals(before, target.store().load().orElseThrow());
-        assertDoesNotThrow(() -> restored.enter(memberRequest("SUB-DEMO", "H2"))); // Restored directory works for new visits too.
+        assertDoesNotThrow(() -> restored.enter(memberRequest("DEMO-SUBSCRIBER", "H2"))); // Restored directory works for new visits too.
     }
 
     @Test void corruptBackupIsRejectedBeforeAnyDestinationDataIsInserted(@TempDir Path temp) throws Exception {
@@ -905,7 +905,7 @@ class MySqlRecoveryTest {
             for (String table : List.of("alerts", "member_accounts", "member_updates", "subscription_purchases")) s.executeUpdate("DROP TABLE " + prefix + table);
         }
         store.createSchema(); var core = EntryParkingService.recover(store, clock);
-        var before = store.load().orElseThrow().snapshot(); var member = core.findMember("TRANSPORT-DEMO").orElseThrow();
+        var before = store.load().orElseThrow().snapshot(); var member = core.findMember("DEMO-PROFESSIONAL_TRANSPORT").orElseThrow();
         var plan = core.monthlyPlans().getFirst();
         var request = new SubscriptionPurchaseRequest(UUID.randomUUID(), member.membershipNumber(), plan.id(), member.version(), plan.price(), plan.currency(), PaymentMethod.CARD);
         var renewal = core.purchaseOrRenew(request); assertEquals(member.monthlyEnd(), renewal.periodStart());
@@ -950,7 +950,7 @@ class MySqlRecoveryTest {
         Files.writeString(file, archive.toString()); assertEquals(3, CoreBackup.verify(file).snapshot().formatVersion());
         var target = destination(); var restored = CoreBackup.restoreInto(target.store(), file, clock);
         assertEquals(4, restored.getMembers().size()); assertTrue(restored.getAlerts().isEmpty());
-        assertTrue(restored.getSubscriptionPurchases("TRANSPORT-DEMO").isEmpty());
+        assertTrue(restored.getSubscriptionPurchases("DEMO-PROFESSIONAL_TRANSPORT").isEmpty());
     }
 
     EntryParkingService initializeComplete() throws Exception {
@@ -1325,7 +1325,7 @@ class MySqlRecoveryTest {
     }
 
     @Test void failedRestoreRollsBackAllInsertedTablesAndCanBeRetried(@TempDir Path temp) throws Exception {
-        var core = initializeMembers("standard"); memberDeparted(core, "SUB-DEMO", "H2", Duration.ofHours(2));
+        var core = initializeMembers("standard"); memberDeparted(core, "DEMO-SUBSCRIBER", "H2", Duration.ofHours(2));
         Path file = temp.resolve("backup.json"); CoreBackup.exportTo(store, file, clock);
         var target = destination();
         var failing = new JdbcCoreStore(() -> failInsertIn(connection(), target.prefix(), "members"), target.prefix());

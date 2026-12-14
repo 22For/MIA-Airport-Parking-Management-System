@@ -26,11 +26,19 @@ Open a terminal in the folder containing project.jar and files/.
 In a new terminal with no MIA_DB_URL environment variable, run:
   java -jar project.jar
 The GUI loads files/config/airport-10000.json (10,000 actual configured bays),
-pricing-operations.json and traffic-showcase.json. There is no database recovery
-in this mode. Data lasts only until the application closes.
-With no file arguments, the sample timetable starts one hour after the
-simulation clock at launch and preserves the intervals between flights.
-Optional file arguments, in order:
+pricing-operations.json, initial-operations.json and traffic-operations.json.
+The clock anchors a fresh in-memory installation on every launch. Closing
+the GUI discards changes. No manual data entry is needed to start.
+To choose an isolated memory profile even when MIA_DB_URL is set, run one of:
+  java -jar project.jar --load=normal
+  java -jar project.jar --load=busy
+  java -jar project.jar --load=peak
+  java -jar project.jar --load=congestion
+These start with 120, 1,200, 5,000 or 2,483 occupied spaces respectively.
+Allow extra startup time on large installations. The operating profile and
+traffic scenario are distinct. Importing a traffic file changes future
+arrivals and departures only, leaving existing records intact.
+For an empty in-memory lot, unset MIA_DB_URL and pass explicit file arguments:
   java -jar project.jar files/config/airport-10000.json files/config/pricing-operations.json files/config/traffic-scenario.json
 Default geographic zones: A = 4,000 bays on floor 0; B = 3,000 on floor 1;
 C = 3,000 on floor -1. The grid pages through actual spaces; it does not create
@@ -74,12 +82,25 @@ After Java exits, clear credentials from this terminal if it is no longer needed
 To return to memory mode in a later run, remove MIA_DB_URL or use a fresh terminal.
 
 6. DEMONSTRATION DATA AND GUI CHECKLIST
-The supplied SQL was generated through the real Core API and simulated devices.
-It contains four CLOSED visits (ordinary cars in A and B, a subscriber in C,
-and a transport vehicle in C), payment/exit audit, four member accounts and a
-paid rolling-month transport plan. No bank details or real customer records are
-included. All space states start free. Member validity and monthly-plan dates
-are stored facts: a plan may need renewal if demonstrated after its expiry.
+The SQL installation and default memory setup use the same synthetic data
+recipe. Times are relative to SQL import or memory startup. For a fresh DB,
+import once into a NEW empty schema. Never import over existing records.
+A deployment recovered from MySQL keeps its own data, dates and configuration.
+It does not receive automatic top-ups on restart.
+
+Check the following before starting traffic:
+  Members & Plans: 40 subscribers, 25 airport employees, 25 airline staff
+  and 10 professional operators with a paid rolling month each. Visitors
+  need no account. Higher loads add staff accounts for reserved spaces.
+  Flight Timetable: 60 flights across six halls, first flight one hour ahead.
+  Sessions & Billing: 1,000 completed visitor stays with paid card receipts
+  and physical exits. HIST- plates identify historical visits. Use blank
+  date filters to include all visits. Prior overtime alerts are resolved.
+  Active Parking: 120 LOT- plates parked in A/B/C (48/36/36) by default.
+  Check Parking Spaces and Statistics against the same Core records.
+All identities, plates, receipts and observations are synthetic. The generator
+uses Core pricing and recovery checks. No real card data is used.
+Dates in a saved deployment advance normally. Renew expired plans as needed.
 
 Dashboard: verify 10,000 spaces, A/B/C floor/group filters and compact paging.
 Start simulation: devices connect; the configured scenario exercises a small
@@ -146,11 +167,19 @@ Timing is relative to the last checkpoint. Previously admitted vehicles
 stay under operator control. Stop & drain discards pending admissions.
 
 Start simulation runs the loaded plan. On the standard six-hall installation
-the no-argument GUI uses traffic-showcase.json with 24 visits (15 cars,
+the no-argument GUI uses traffic-operations.json with 24 new visits (15 cars,
 4 motorcycles, 5 commercial vehicles), up to 20 concurrent journeys.
+This covers all five identities and three vehicle kinds. Up to eight
+eligible pre-existing LOT- stays also leave at 90-second intervals. Their
+payments and exits appear in Visits, separately from the 24 new arrivals.
+This continuation requires a matching initial record and never selects
+operator-created sessions by plate. Older installations missing any of the
+four standard account IDs use traffic-showcase.json without membership data.
 Look across A, B and C after two simulated minutes. Some drivers are still
 travelling or waiting. The run includes charging, accessibility, a long-stay
 allocation, wrong parking, late arrival, overtime, late exit and two faults.
+The sensor and camera faults target NEAR-099 to keep the first subscriber
+arrival independent of fault timing at accelerated speeds.
 A fresh run expects 21 closures and three cases for review. Use 60x to see
 the overtime case near the end. Allow about 75 real seconds at that speed.
 The compact traffic-scenario.json is for the CLI and two-hall demo. It has
@@ -165,11 +194,21 @@ While idle, Settings > System & Simulation > Traffic configuration allows
 Import JSON, Export JSON and Apply scenario. Apply lasts until restart.
 The GUI speed control takes precedence over the standalone playback speed.
 Additional scenarios in files/config include:
+  traffic-eligibility.json: five identities x three vehicle types in waves.
+  On a fresh standard installation, 13 close and 2 commercial vehicles are
+  refused (airport and airline employee groups allow cars and motorcycles).
+  Check NO_SPACE_AVAILABLE in the outcomes. Compare subscriber discounts,
+  employee discounts and transport coverage in Sessions & Billing > Visits.
+  traffic-congestion.json: automatically selected by --load=congestion.
+  Zone B starts at 2,399/3,000. At 2,400 occupied it warns, at 2,700 it
+  suspends admission. FLOW-5-1 is redirected outside B. After departures
+  the zone returns to warning at 2,699 and normal at 2,399. Check the
+  Activity log. No manual interventions are needed. Use a fresh profile
+  for reproducible thresholds. Peak is a separate 50% facility-wide load.
   traffic-mixed.json: car, motorcycle, commercial, charging and accessible.
   traffic-members.json: visitor plus DEMO-SUBSCRIBER, DEMO-AIRPORT_EMPLOYEE,
-  DEMO-AIRLINE_STAFF and DEMO-PROFESSIONAL_TRANSPORT. Use the supplied SQL
-  deployment with valid accounts and a paid transport plan, or register
-  matching accounts in Members & Plans. The empty memory setup has none.
+  DEMO-AIRLINE_STAFF and DEMO-PROFESSIONAL_TRANSPORT. The standard memory and SQL setups
+  include these accounts. For custom deployments use Members & Plans.
   Review any preflight warning. Cancel to correct the setup or Run anyway
   to see the normal Core decisions. Renew expired plans before a pricing demo.
 
@@ -244,8 +283,12 @@ JSON is initialization/input data; MySQL holds the deployed configuration and
 runtime state. Editing airport/pricing JSON does NOT replace an existing DB.
 For a different installation, use a NEW empty database and initialize it once:
   java -cp project.jar mia.parking.demo.RecoveryDemo init files/config/airport-10000.json files/config/pricing-operations.json
-For the same layout plus four fresh sample visits and relative-date members:
+For the same layout with initial operations, choose ONE command on a new DB:
   java -cp project.jar mia.parking.demo.SubmissionDataDemo init
+  java -cp project.jar mia.parking.demo.SubmissionDataDemo init peak
+The optional profile is normal, busy, peak or congestion. When using a
+congestion DB, apply traffic-congestion.json in Traffic configuration
+after connecting. A recovered DB carries operating data, not a traffic plan.
 Do not run either initialization after importing db.sql. Existing deployments
 are rejected, never silently overwritten. Traffic scenario inputs must refer
 to gates, halls and space IDs that exist in the selected deployment.
@@ -299,10 +342,11 @@ and deletion privileges. Do not point these at a valuable deployment.
 After package, test production classes loaded from the JAR:
   mvn test -Ppackaged-acceptance "-Dtest=mia.parking.gui.*Test"
 To repackage from a Git checkout (PowerShell; Git available):
-  ./package-submission.ps1 -OutputDirectory C:/new/submission -SampleDbSql C:/exports/db.sql
+  ./package-submission.ps1 -OutputDirectory C:/new/submission -DbSql C:/exports/db.sql
 The destination must not exist. The script builds, copies the JAR/README and
-creates sources.zip/files.zip. SampleDbSql takes a fresh SubmissionDataDemo
-export and adds the timetable initialization used on import. For a regular SQL
-export, use DbSql to keep its SQL statements and add the team header.
+creates sources.zip/files.zip. DbSql preserves the supplied SQL including any
+relative timestamps and adds the team header if needed. A plain dump has
+fixed dates. SampleDbSql is for legacy timetable-only adjustments. Never
+append it to the supplied relative-date db.sql.
 The team must still complete project-report.pdf and its 15-18 minute Youku
 video (each member 5-6 minutes). Packaging does not invent a final report.

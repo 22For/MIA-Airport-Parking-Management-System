@@ -67,7 +67,7 @@ final class TrafficRun implements AutoCloseable {
             if (flows.isEmpty()) return null;
             return new TrafficScenario(scenario.speed(), scenario.entranceGateId(), scenario.exitGateId(),
                     flows, scenario.faults(), scenario.maxConcurrentVehicles(), scenario.selfTestIntervalSeconds(),
-                    scenario.guidedToBaySeconds(), scenario.guidedToExitSeconds(), scenario.gatePassageSeconds());
+                    scenario.guidedToBaySeconds(), scenario.guidedToExitSeconds(), scenario.gatePassageSeconds(), 0);
         }
     }
 
@@ -109,7 +109,7 @@ final class TrafficRun implements AutoCloseable {
                             Math.max(0, f.atSeconds() - elapsed), f.repairAfterSeconds())).toList();
             var pending = new TrafficScenario(scenario.speed(), scenario.entranceGateId(),
                     scenario.exitGateId(), flows, faults, scenario.maxConcurrentVehicles(),
-                    scenario.selfTestIntervalSeconds(), scenario.guidedToBaySeconds(), scenario.guidedToExitSeconds(), scenario.gatePassageSeconds());
+                    scenario.selfTestIntervalSeconds(), scenario.guidedToBaySeconds(), scenario.guidedToExitSeconds(), scenario.gatePassageSeconds(), 0);
             JourneyTrace.write(pendingFile, new Pending(pending, claiming == null ? null : claiming.plate(), claimIndex));
         } catch (java.io.IOException ex) {
             log("Pending arrivals checkpoint failed: " + ex.getMessage());
@@ -259,8 +259,24 @@ final class TrafficRun implements AutoCloseable {
         attempted = new int[scenario.flows().size()];
         savePending();
         plan(start, prefix);
+        if (scenario.initialDepartures() > 0) scheduleDepartures(start);
         log("Traffic started at " + scenario.entranceGateId() + " / " + scenario.exitGateId());
         return start;
+    }
+
+    // Continue only the imported, explicitly marked visits. Ordinary operator-created visits stay manual.
+    private void scheduleDepartures(Instant start) {
+        int n = 0;
+        for (var row : core.getVisitHistory(Instant.EPOCH, start.plusNanos(1))) {
+            var s = row.session();
+            if (s.status() != SessionStatus.PARKED || !InitialOperations.imported(s.sessionId(), row.originalRequest())
+                    || s.plannedDuration().compareTo(java.time.Duration.ofDays(3)) > 0) continue;
+            var entry = new EntryResult(s.sessionId(), s.spaceId(), "Zone parking", s.arrivalDeadline(), s.plannedDuration());
+            var visit = new Visit(s.vehicle(), entry, null, 40, s.hall().id());
+            scenarioVisits.add(s.sessionId());
+            schedule.at(start.plusSeconds(90L * ++n), VEHICLE, () -> leaveBay(visit));
+            if (n == scenario.initialDepartures()) break;
+        }
     }
 
     private void startDevices() {

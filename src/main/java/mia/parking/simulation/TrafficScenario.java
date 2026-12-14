@@ -15,10 +15,10 @@ import mia.parking.contract.Nullable;
 import mia.parking.domain.VehicleKind;
 
 record TrafficScenario(double speed, String entranceGateId, String exitGateId, List<Flow> flows, List<BayFault> faults,
-        int maxConcurrentVehicles, long selfTestIntervalSeconds, Long guidedToBaySeconds, Long guidedToExitSeconds, long gatePassageSeconds) {
+        int maxConcurrentVehicles, long selfTestIntervalSeconds, Long guidedToBaySeconds, Long guidedToExitSeconds, long gatePassageSeconds, int initialDepartures) {
     TrafficScenario(double speed, String entrance, String exit, List<Flow> flows, List<BayFault> faults,
                     int limit, long interval) {
-        this(speed, entrance, exit, flows, faults, limit, interval, null, null, 0);
+        this(speed, entrance, exit, flows, faults, limit, interval, null, null, 0, 0);
     }
     int planned() { return flows.stream().mapToInt(Flow::count).sum(); }
 
@@ -34,6 +34,8 @@ record TrafficScenario(double speed, String entranceGateId, String exitGateId, L
         if (flows == null || flows.isEmpty()) throw new IllegalArgumentException("At least one traffic flow is required");
         guidedToBaySeconds = guidedToBaySeconds == null ? 12L : guidedToBaySeconds;
         guidedToExitSeconds = guidedToExitSeconds == null ? 8L : guidedToExitSeconds;
+        if (initialDepartures < 0 || initialDepartures > 10000)
+            throw new IllegalArgumentException("Initial departures must be between 0 and 10000");
         if (gatePassageSeconds < 0) throw new IllegalArgumentException("Negative gate passage duration");
         if (guidedToBaySeconds < 1 || guidedToExitSeconds < 1)
             throw new IllegalArgumentException("Guided drive times must be positive");

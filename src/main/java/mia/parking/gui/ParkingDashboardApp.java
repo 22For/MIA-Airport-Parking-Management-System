@@ -24,7 +24,7 @@ public final class ParkingDashboardApp {
             var clock = new SimulationClock(Clock.systemUTC(), Instant.now(), 10);
             String url = System.getenv("MIA_DB_URL");
             JdbcCoreStore store = null;
-            if (url != null && !url.isBlank()) {
+            if (files.profile() == null && url != null && !url.isBlank()) {
                 store = JdbcCoreStore.fromEnvironment();
                 store.createSchema();
             }

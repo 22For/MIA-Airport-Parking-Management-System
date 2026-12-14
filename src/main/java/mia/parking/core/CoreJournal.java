@@ -15,10 +15,14 @@ public final class CoreJournal {
     private final Map<UUID, CoreRecord> records = new LinkedHashMap<>();
     private final Map<Class<?>, List<CoreRecord>> byType = new HashMap<>();
     private final Map<String, Set<UUID>> intrusions = new HashMap<>();
+    private final Map<UUID, CoreRecord.Traffic> crossings = new HashMap<>();
+    public CoreRecord.Traffic crossing(UUID session) { return crossings.get(session); }
     public CoreJournal() {}
     public CoreJournal(List<CoreRecord> saved) { saved.stream().sorted(Comparator.comparingLong(CoreRecord::sequence)).forEach(this::add); }
     public void add(CoreRecord record) {
         if (records.putIfAbsent(record.id(), record) != null) throw new IllegalArgumentException("Duplicate operational record");
+        if (record instanceof CoreRecord.Traffic traffic && traffic.passed() && traffic.sessionId() != null)
+            crossings.putIfAbsent(traffic.sessionId(), traffic);
         byType.computeIfAbsent(record.getClass(), ignored -> new ArrayList<>()).add(record);
         if (record instanceof CoreRecord.Incident i && physical(i.type())) intrusions.computeIfAbsent(i.spaceId(), ignored -> new HashSet<>()).add(i.id());
         if (record instanceof CoreRecord.Decision d && d.action() == CoreRecord.Action.CLEAR

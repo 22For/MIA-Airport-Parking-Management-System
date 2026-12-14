@@ -623,12 +623,12 @@ class GuiWorkflowTest {
                 Optional.of(MemberDirectory.load(Path.of("files/config/members-demo.json"), clock)));
         core.setMemberSettlementSimulator(invoice -> false);
         var entry = core.enter(new EntryRequest(UUID.randomUUID(), new Vehicle("GUI-MEMBER", "US"), null,
-                new Hall("H1"), null, null, "SUB-DEMO", false, false));
+                new Hall("H1"), null, null, "DEMO-SUBSCRIBER", false, false));
         var sensor = new SimulatedSpaceSensor("invoice-sensor", entry.spaceId(), clock, core);
         sensor.subscribe(core::onDeviceEvent); sensor.start();
         sensor.simulatePresence(entry.sessionId(), true);
         source.advance(20); sensor.simulatePresence(entry.sessionId(), false);
-        assertFalse(core.getInvoices("SUB-DEMO").getFirst().paid());
+        assertFalse(core.getInvoices("DEMO-SUBSCRIBER").getFirst().paid());
         var frame = edt(() -> new DashboardFrame(core, clock));
         try {
             var history = history(frame);
@@ -641,7 +641,7 @@ class GuiWorkflowTest {
             }));
             core.setMemberSettlementSimulator(invoice -> true);
             click(history, "settleButton");
-            await(() -> core.getInvoices("SUB-DEMO").getFirst().paid());
+            await(() -> core.getInvoices("DEMO-SUBSCRIBER").getFirst().paid());
             await(() -> edt(() -> "PAID".equals(((JTable) field(history, "invoicesTable")).getValueAt(0, 4))));
         } finally { close(frame); sensor.stop(); }
     }

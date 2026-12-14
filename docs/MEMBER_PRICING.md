@@ -138,11 +138,11 @@ data, not a form on which a customer may choose an employee discount. The root h
   "user": {
     "userId": "20262480-0000-4000-8000-000000000001",
     "displayName": "Demo Subscriber",
-    "membershipNumber": "SUB-DEMO"
+    "membershipNumber": "DEMO-SUBSCRIBER"
   },
   "eligibility": {
     "userId": "20262480-0000-4000-8000-000000000001",
-    "membershipNumber": "SUB-DEMO",
+    "membershipNumber": "DEMO-SUBSCRIBER",
     "category": "SUBSCRIBER",
     "validFrom": "2026-01-01T00:00:00Z",
     "validUntil": "2028-01-01T00:00:00Z",
@@ -162,7 +162,7 @@ For a **new, separate empty database**, run RecoveryDemo with:
 
 ```text
 init files/config/airport-config.json files/config/pricing-standard-v2.json files/config/members-demo.json
-park SUB-DEMO
+park DEMO-SUBSCRIBER
 resume
 leave
 pay

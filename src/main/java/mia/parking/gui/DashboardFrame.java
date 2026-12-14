@@ -95,9 +95,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     private JButton trafficStartButton;
     private JButton trafficStopButton;
     private JComboBox<String> trafficSpeedChoice;
-    private final DefaultTableModel parkingModel = new DefaultTableModel(new String[]{"License plate", "Space", "Destination", "Status", "Entry time"}, 0) {
-        @Override public boolean isCellEditable(int row, int column) { return false; }
-    };
+    private final ReadOnlyRows parkingModel = new ReadOnlyRows("License plate", "Space", "Destination", "Status", "Entry time");
     private final List<LiveEvent> recentEvents = new ArrayList<>();
     private long gateEventCount;
     private long sensorEventCount;
@@ -106,28 +104,12 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     private final DefaultListModel<LiveEvent> alertFeedModel = new DefaultListModel<>();
     private final Map<String, DeviceView> knownDevices = new LinkedHashMap<>();
     private final Set<String> activeDeviceAlerts = new HashSet<>();
-    private final DefaultTableModel activeVehicleModel = new DefaultTableModel(
-            new String[]{"License plate", "Assigned bay / zone", "Hall", "Status", "Registered (UTC)", "Parking timing"}, 0) {
-        @Override public boolean isCellEditable(int row, int column) { return false; }
-    };
+    private final ReadOnlyRows activeVehicleModel = new ReadOnlyRows("License plate", "Assigned bay / zone", "Hall", "Status", "Registered (UTC)", "Parking timing");
     private final DefaultTableModel deviceModel = new DefaultTableModel(
             new String[]{"Device", "Location", "Status"}, 0) {
         @Override public boolean isCellEditable(int row, int column) { return false; }
     };
-    private static final class DeviceRows extends DefaultTableModel {
-        DeviceRows() {
-            super(new String[]{"Device ID / type", "Location", "Status", "Last self-test", "Last result"}, 0);
-        }
-        @Override public boolean isCellEditable(int row, int column) { return false; }
-
-        // Reapply the operator's filter once per snapshot, not once per sensor.
-        void replace(List<Object[]> rows) {
-            dataVector.clear();
-            for (var row : rows) dataVector.add(convertToVector(row));
-            fireTableDataChanged();
-        }
-    }
-    private final DeviceRows securityDeviceModel = new DeviceRows();
+    private final ReadOnlyRows securityDeviceModel = new ReadOnlyRows("Device ID / type", "Location", "Status", "Last self-test", "Last result");
     private final DefaultTableModel incidentModel = new DefaultTableModel(
             new String[]{"Time", "Severity", "Source", "Message"}, 0) {
         @Override public boolean isCellEditable(int row, int column) { return false; }
@@ -272,7 +254,8 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         updateClockLabel();
         demoClockTimer = new javax.swing.Timer(1000, e -> {
             updateClockLabel();
-            historyBilling.refreshData();
+            if (activePage.equals("Sessions & Billing") || latestSnapshot == null
+                    || latestSnapshot.activeSessions().size() < 100) historyBilling.refreshData();
             storedAlerts.refreshData();
             refresh();
             if (activePage.equals("Traffic")) trafficPanel.refresh();
@@ -542,6 +525,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
             center.update(latestSnapshot, currentAlerts, currentIncidents);
         if (pageGroups.containsKey(activePage)) expandedGroup = pageGroups.get(activePage);
         if (activePage.equals("Traffic")) trafficPanel.refresh();
+        if (activePage.equals("Sessions & Billing")) historyBilling.refreshData();
         if (activePage.equals("Statistics")) statisticsPanel.refreshData();
         if (activePage.equals("Activity log")) auditPanel.refreshData();
         if (activePage.equals("Patrol Reports")) {
@@ -1478,12 +1462,14 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
                     && s.operation() == OperationalStatus.ENABLED).count();
             totalValue.setText(Integer.toString(snapshot.spaces().size())); reservedValue.setText(Long.toString(reserved));
             occupiedValue.setText(Long.toString(occupied)); availableValue.setText(Long.toString(available));
-            parkingModel.setRowCount(0);
+            var parkingRows = new ArrayList<Object[]>(snapshot.activeSessions().size());
+            var stamp = DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneOffset.UTC);
             for (SessionView s : snapshot.activeSessions()) {
                 String destination = sessionDestinations.getOrDefault(s.sessionId(), "—");
-                parkingModel.addRow(new Object[]{s.plateNumber(), s.spaceId(), destination, s.status(),
-                        DateTimeFormatter.ofPattern("MM-dd HH:mm").withZone(ZoneOffset.UTC).format(s.entryTime())});
+                parkingRows.add(new Object[]{s.plateNumber(), s.spaceId(), destination, s.status(),
+                        stamp.format(s.entryTime())});
             }
+            parkingModel.replace(parkingRows);
             refreshActiveVehicles(snapshot);
             refreshDevices();
             refreshTraffic(snapshot);
@@ -1493,14 +1479,14 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
             String updated = DateTimeFormatter.ofPattern("HH:mm:ss").withZone(ZoneOffset.UTC).format(snapshot.generatedAt());
             dashboardUpdatedLabel.setText("Updated " + updated + " UTC");
             pageSnapshotLabels.forEach(label -> label.setText(source + " · Updated " + updated));
-            historyBilling.refreshData();
+            if (activePage.equals("Sessions & Billing") || snapshot.activeSessions().size() < 100) historyBilling.refreshData();
             storedAlerts.refreshData();
     }
 
     private void refreshActiveVehicles(DashboardView snapshot) {
         SessionView selected = selectedActiveSession();
         rebuildingVehicles = true;
-        activeVehicleModel.setRowCount(0);
+        var rows = new ArrayList<Object[]>(snapshot.activeSessions().size());
         activeVehicleRows = List.copyOf(snapshot.activeSessions());
         Map<String, SpaceView> spaces = new HashMap<>();
         snapshot.spaces().forEach(space -> spaces.put(space.spaceId(), space));
@@ -1512,9 +1498,10 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
             String hall = sessionDestinations.getOrDefault(session.sessionId(), "—");
             String timing = session.status() == SessionStatus.AWAITING_EXIT ? "Bay released " + time.format(session.leaveSpaceTime()) : session.status() == SessionStatus.ASSIGNED ? "Assigned " + time.format(session.entryTime())
                     : session.parkingStartTime() == null ? "—" : "Since " + time.format(session.parkingStartTime());
-            activeVehicleModel.addRow(new Object[]{session.plateNumber(), location, hall,
+            rows.add(new Object[]{session.plateNumber(), location, hall,
                     session.status().name().replace('_', ' '), time.format(session.entryTime()), timing});
         }
+        activeVehicleModel.replace(rows);
         long parked = snapshot.activeSessions().stream().filter(session -> session.status() == SessionStatus.PARKED).count();
         long reserved = snapshot.activeSessions().stream().filter(session -> session.status() == SessionStatus.ASSIGNED).count();
         long awaitingExit = snapshot.activeSessions().stream().filter(session -> session.status() == SessionStatus.AWAITING_EXIT).count();

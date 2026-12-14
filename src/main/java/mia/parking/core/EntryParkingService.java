@@ -54,7 +54,8 @@ public final class EntryParkingService implements ParkingService, MembershipMana
                 });
             if (device.operationalStatus() == DeviceView.Status.OFFLINE || device.operationalStatus() == DeviceView.Status.FAULT)
                 entranceBindings.forEach((id, binding) -> { if (binding.gate().deviceId().equals(device.deviceId())) entrancePassages.remove(id); });
-            notify = true; // C refreshes live status from the same shared Core snapshot notification.
+            // Device health has its own callback. Only faults and alert resolution
+            // change the parking snapshot during a device status report.
             observers = List.copyOf(listeners);
         }
         if (notify) publish();
@@ -85,6 +86,8 @@ public final class EntryParkingService implements ParkingService, MembershipMana
     private final Map<String,ParkingSpaceState> states = new LinkedHashMap<>();
     private final Map<UUID,ParkingSession> sessions = new LinkedHashMap<>();
     private final Map<UUID, MembershipEligibility> sessionEligibility = new LinkedHashMap<>();
+    private final Map<UUID,EntryRequest> entryBySession = new HashMap<>();
+    private final Map<UUID,List<ParkingSnapshot.AcceptedPayment>> paymentsBySession = new HashMap<>();
     private final Map<UUID,Accepted> accepted = new HashMap<>();
     private final Map<UUID, DeviceEvent> processedEvents = new HashMap<>();
     private final Map<UUID, ParkingSnapshot.AcceptedPayment> payments = new LinkedHashMap<>();
@@ -172,6 +175,15 @@ public final class EntryParkingService implements ParkingService, MembershipMana
     public static EntryParkingService recover(CoreStore store, Clock clock) {
         var saved = Objects.requireNonNull(store).load().orElseThrow(() ->
                 new PersistenceException("No deployment exists; initialize it explicitly first"));
+        return restore(store, saved, clock);
+    }
+
+    /** Reuse the validated recovery path for a standalone, nonpersistent installation. */
+    public static EntryParkingService fromSnapshot(ParkingSnapshot snapshot, Clock clock) {
+        return restore(null, new CoreStore.Stored(0, snapshot), clock);
+    }
+
+    private static EntryParkingService restore(CoreStore store, CoreStore.Stored saved, Clock clock) {
         ParkingSnapshot snapshot = saved.snapshot();
         try {
             AirportLayout layout = AirportLayout.fromJson(snapshot.airportJson());
@@ -183,6 +195,8 @@ public final class EntryParkingService implements ParkingService, MembershipMana
             snapshot.spaces().forEach(s -> core.states.put(s.spaceId(), s));
             snapshot.sessions().forEach(s -> core.sessions.put(s.sessionId(), s));
             snapshot.sessionEligibility().forEach(e -> core.sessionEligibility.put(e.sessionId(), e.eligibility()));
+            snapshot.entries().forEach(e -> core.entryBySession.put(e.result().sessionId(), e.request()));
+            snapshot.payments().forEach(p -> core.paymentsBySession.computeIfAbsent(p.payment().sessionId(), k -> new ArrayList<>()).add(p));
             snapshot.entries().forEach(e -> core.accepted.put(e.request().requestId(), new Accepted(e.request(), e.result())));
             snapshot.events().forEach(e -> core.processedEvents.put(e.eventId(), e));
             snapshot.payments().forEach(p -> core.payments.put(p.request().requestId(), p));
@@ -349,6 +363,7 @@ public final class EntryParkingService implements ParkingService, MembershipMana
             states.put(id, reserved);
             sessions.put(visit, session);
             if (eligibility != null) sessionEligibility.put(visit, eligibility);
+            entryBySession.put(visit, request);
             accepted.put(request.requestId(), new Accepted(request, result));
         }
         publish();
@@ -581,6 +596,7 @@ public final class EntryParkingService implements ParkingService, MembershipMana
             var acceptedPayment = new ParkingSnapshot.AcceptedPayment(request, payment, result, now, Math.incrementExact(financialSequence));
             persist(new CoreStore.Change(null, null, null, null, acceptedPayment, null));
             payments.put(request.requestId(), acceptedPayment);
+            paymentsBySession.computeIfAbsent(payment.sessionId(), k -> new ArrayList<>()).add(acceptedPayment);
             financialSequence = acceptedPayment.sequence();
         }
         publish();
@@ -595,7 +611,7 @@ public final class EntryParkingService implements ParkingService, MembershipMana
 
     @Override public synchronized List<Payment> getPayments(UUID sessionId) {
         ensureUsable(); requireSession(sessionId);
-        return payments.values().stream().filter(p -> p.payment().sessionId().equals(sessionId))
+        return paymentsBySession.getOrDefault(sessionId, List.of()).stream()
                 .sorted(Comparator.comparingLong(ParkingSnapshot.AcceptedPayment::sequence))
                 .map(ParkingSnapshot.AcceptedPayment::payment).toList();
     }
@@ -728,7 +744,7 @@ public final class EntryParkingService implements ParkingService, MembershipMana
     }
 
     private BigDecimal directPayments(UUID sessionId) {
-        return payments.values().stream().map(ParkingSnapshot.AcceptedPayment::payment)
+        return paymentsBySession.getOrDefault(sessionId, List.of()).stream().map(ParkingSnapshot.AcceptedPayment::payment)
                 .filter(p -> p.sessionId().equals(sessionId) && p.status() == PaymentStatus.PAID)
                 .map(Payment::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
     }
@@ -1142,12 +1158,12 @@ public final class EntryParkingService implements ParkingService, MembershipMana
                 .map(s -> visitDetails(s, now)).toList();
     }
     private CoreOperationsView.VisitDetails visitDetails(ParkingSession s, Instant asOf) {
-        var entry = accepted.values().stream().filter(a -> a.result().sessionId().equals(s.sessionId())).findFirst().orElseThrow();
-        var crossing = journal.of(CoreRecord.Traffic.class).stream().filter(t -> t.passed() && s.sessionId().equals(t.sessionId())).findFirst().orElse(null);
+        var entry = entryBySession.get(s.sessionId());
+        var crossing = journal.crossing(s.sessionId());
         BigDecimal deferred = journal.of(CoreRecord.Accrual.class).stream().filter(a -> a.sessionId().equals(s.sessionId()) && a.category() != MemberCategory.SUBSCRIBER
                 && journal.of(CoreRecord.Invoice.class).stream().noneMatch(i -> i.accrualIds().contains(a.id()) && journal.paid(i.id())))
                 .map(CoreRecord.Accrual::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
-        return new CoreOperationsView.VisitDetails(s, entry.request(), crossing == null ? null : crossing.gateId(), crossing == null ? null : crossing.occurredAt(),
+        return new CoreOperationsView.VisitDetails(s, entry, crossing == null ? null : crossing.gateId(), crossing == null ? null : crossing.occurredAt(),
                 exits.containsKey(s.sessionId()) ? exits.get(s.sessionId()).gateId() : null, journal.fines(s.sessionId(), Long.MAX_VALUE, asOf), deferred);
     }
     @Override public synchronized OperationsDetailsView.SessionDetails getSessionDetails(UUID sessionId) {

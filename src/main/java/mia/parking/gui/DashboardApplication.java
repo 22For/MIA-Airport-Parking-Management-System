@@ -11,23 +11,27 @@ import java.util.function.Supplier;
 import mia.parking.core.*;
 import mia.parking.core.persistence.*;
 import mia.parking.core.pricing.PricingConfig;
-import mia.parking.demo.FlightScheduleDemo;
+import mia.parking.simulation.InitialOperations;
 import mia.parking.simulation.TrafficSimulationRuntime;
 
 /** GUI composition only. Core and Devices keep their existing shared contracts. */
 final class DashboardApplication implements AutoCloseable {
-    record Files(Path airport, Path pricing, Path scenario, boolean builtInDemo) {
+    record Files(Path airport, Path pricing, Path scenario, boolean builtInDemo, String profile) {
         Files(Path airport, Path pricing, Path scenario) {
-            this(airport, pricing, scenario, false);
+            this(airport, pricing, scenario, false, null);
         }
 
         static Files parse(String[] args) {
+            if (args.length == 1 && args[0].startsWith("--load=")) {
+                var defaults = parse(new String[0]);
+                return new Files(defaults.airport(), defaults.pricing(), defaults.scenario(), true, args[0].substring(7));
+            }
             if (args.length > 3) throw new IllegalArgumentException(
                     "Usage: ParkingDashboardApp [airport-json] [pricing-json] [traffic-json]");
             return new Files(
                     Path.of(args.length > 0 ? args[0] : "files/config/airport-10000.json"),
                     Path.of(args.length > 1 ? args[1] : "files/config/pricing-operations.json"),
-                    Path.of(args.length > 2 ? args[2] : "files/config/traffic-scenario.json"), args.length == 0);
+                    Path.of(args.length > 2 ? args[2] : "files/config/traffic-scenario.json"), args.length == 0, null);
         }
     }
 
@@ -50,16 +54,21 @@ final class DashboardApplication implements AutoCloseable {
         try {
             Supplier<Optional<RuntimeException>> failure;
             List<mia.parking.domain.ParkingSession> sessions = List.of();
+            String profile = files.profile();
             if (store == null) {
-                var layout = AirportLayout.load(files.airport());
-                if (files.builtInDemo() && !layout.operations().flights().isEmpty())
-                    layout = layout.withInitialFlights(FlightScheduleDemo.upcomingSample(layout.operations().flights(), clock.instant()));
-                core = new EntryParkingService(layout, clock,
-                        PricingConfig.load(files.pricing()), Duration.ofMinutes(10), Duration.ofMinutes(15), Optional.empty());
+                if (files.builtInDemo()) {
+                    var fresh = InitialOperations.load(files.airport().getParent(), clock.instant(), profile);
+                    profile = fresh.profile();
+                    core = EntryParkingService.fromSnapshot(fresh.snapshot(), clock);
+                } else {
+                    core = new EntryParkingService(AirportLayout.load(files.airport()), clock,
+                            PricingConfig.load(files.pricing()), Duration.ofMinutes(10), Duration.ofMinutes(15), Optional.empty());
+                }
                 CoreMonitor memoryMonitor = new CoreMonitor(core, Duration.ofMillis(250));
                 monitor = memoryMonitor;
                 failure = memoryMonitor::failure;
             } else {
+                if (profile != null) throw new IllegalArgumentException("Load profiles require memory mode or a fresh database installation.");
                 ParkingSnapshot snapshot = store.load().orElseThrow(() ->
                         new PersistenceException("No deployment exists. Initialize the database with RecoveryDemo first.")).snapshot();
                 // Accelerated demos can contain observations later than wall time after a restart.
@@ -76,11 +85,13 @@ final class DashboardApplication implements AutoCloseable {
             Path scenario = files.scenario();
             if (files.builtInDemo() && core.halls().stream().map(h -> h.id()).toList()
                     .containsAll(List.of("H1", "H2", "H3", "H4", "H5", "H6")))
-                scenario = scenario.resolveSibling("traffic-showcase.json");
+                scenario = scenario.resolveSibling("congestion".equals(profile) ? "traffic-congestion.json"
+                        : Arrays.stream(mia.parking.domain.MemberCategory.values()).allMatch(c -> core.findMember("DEMO-" + c).isPresent())
+                        ? "traffic-operations.json" : "traffic-showcase.json");
             traffic = new TrafficSimulationRuntime(core, clock, scenario, failure, System.out::println,
                     store == null ? null : backups.resolve("journeys").resolve(deployment.toString()), sessions);
             return new DashboardApplication(core, clock, traffic, monitor,
-                    store == null ? "In memory · configuration files" : "MySQL · recovered deployment");
+                    store == null ? "In memory · " + Objects.toString(profile, "configuration files") : "MySQL · recovered deployment");
         } catch (Exception ex) {
             if (traffic != null) try { traffic.close(); } catch (Exception close) { ex.addSuppressed(close); }
             if (monitor != null) try { monitor.close(); } catch (Exception close) { ex.addSuppressed(close); }
