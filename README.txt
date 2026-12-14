@@ -367,12 +367,15 @@ an old run. Automatic snapshots are written to files/backups in persistent mode.
 Settings > Airport Information or Pricing Plans > Import JSON opens a
 configuration dialog. The other fields start at bundled defaults. Verify
 all three paths. For example, use airport-geographic.json together with
-pricing-operations.json and traffic-single.json. Open in memory starts a
+pricing-operations.json and traffic-single.json. Choose Import & open in the
+fixed bottom action bar to validate the selection and start a
 separate empty deployment, leaving the original window, in-progress bills
 and database unchanged. Match all gate, hall and bay identifiers. If the
 airport uses different gates, select a matching traffic file before opening.
 These files are reusable at startup via the three positional arguments.
 A persistent replacement installation needs a new database.
+Import errors stay in the dialog so you can correct a selection and retry.
+For airport-multigate.json, select traffic-multigate.json as its traffic file.
 
 In Flight Timetable, Import JSON accepts an array in the format used in
 files/config/flights-example.json. Replace the sample UTC timestamps with
