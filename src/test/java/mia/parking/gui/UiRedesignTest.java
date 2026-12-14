@@ -26,6 +26,36 @@ class UiRedesignTest {
     @BeforeAll static void nativeTheme() throws Exception { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()); UiTheme.install(); }
     @BeforeEach void display() { assumeFalse(GraphicsEnvironment.isHeadless()); }
 
+    @Test void englishDialogsOverrideChineseDesktopDefaults() throws Exception {
+        edt(() -> {
+            var original = Locale.getDefault();
+            var display = Locale.getDefault(Locale.Category.DISPLAY);
+            var format = Locale.getDefault(Locale.Category.FORMAT);
+            var components = JComponent.getDefaultLocale();
+            var defaults = UIManager.getDefaults().getDefaultLocale();
+            try {
+                Locale.setDefault(Locale.CHINA);
+                JComponent.setDefaultLocale(Locale.CHINA);
+                UIManager.getDefaults().setDefaultLocale(Locale.CHINA);
+                ParkingDashboardApp.useEnglishInterface();
+                var locale = new JOptionPane().getLocale();
+                assertEquals(Locale.US, locale);
+                for (String label : List.of("OK", "Yes", "No", "Cancel"))
+                    assertEquals(label, UIManager.getString("OptionPane." + label.toLowerCase(Locale.ROOT)
+                            + "ButtonText", locale));
+                assertEquals("Open", UIManager.getString("FileChooser.openButtonText", locale));
+                assertEquals("Save", UIManager.getString("FileChooser.saveButtonText", locale));
+            } finally {
+                Locale.setDefault(original);
+                Locale.setDefault(Locale.Category.DISPLAY, display);
+                Locale.setDefault(Locale.Category.FORMAT, format);
+                JComponent.setDefaultLocale(components);
+                UIManager.getDefaults().setDefaultLocale(defaults);
+            }
+            return null;
+        });
+    }
+
     @Test void bayDetailsStaysClickableDuringRefreshAndShowsTheChosenBay() throws Exception {
         var source = new TestClock();
         try (var app = DashboardApplication.open(new DashboardApplication.Files(AIRPORT, PRICE,
@@ -131,6 +161,16 @@ class UiRedesignTest {
                             JLabel reserved=(JLabel)field(frame,"reservedValue");
                             Rectangle metric=SwingUtilities.convertRectangle(reserved.getParent(),reserved.getBounds(),frame.getRootPane());
                             assertTrue(metric.x+metric.width<=frame.getRootPane().getWidth(),"Reserved metric clipped");
+                            var occupancy = (JPanel) field(frame, "occupancyBody");
+                            assertTrue(occupancy.getComponentCount() > 0);
+                            for (var item : occupancy.getComponents()) if (item instanceof JPanel row) {
+                                var lower = (JPanel) ((BorderLayout) row.getLayout()).getLayoutComponent(BorderLayout.CENTER);
+                                var layout = (BorderLayout) lower.getLayout();
+                                var bar = layout.getLayoutComponent(BorderLayout.NORTH);
+                                var count = layout.getLayoutComponent(BorderLayout.CENTER);
+                                assertTrue(count.getY() - bar.getY() - bar.getHeight() >= 8);
+                                assertTrue(count.getHeight() >= count.getPreferredSize().height);
+                            }
                             var bayGrid = (ParkingGridPanel)field(frame, "grid");
                             JPanel slots = (JPanel)field(bayGrid, "slots");
                             Rectangle visible = ((JViewport)slots.getParent()).getViewRect();

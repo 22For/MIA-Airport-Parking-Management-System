@@ -16,6 +16,8 @@ public final class ParkingDashboardApp {
     private ParkingDashboardApp() {}
 
     public static void main(String[] args) {
+        // Set the application language before Swing loads dialog and file chooser resources.
+        useEnglishInterface();
         final DashboardApplication application;
         try {
             var files = DashboardApplication.Files.parse(args);
@@ -36,6 +38,12 @@ public final class ParkingDashboardApp {
             return;
         }
         SwingUtilities.invokeLater(() -> show(application));
+    }
+
+    static void useEnglishInterface() {
+        java.util.Locale.setDefault(java.util.Locale.US);
+        JComponent.setDefaultLocale(java.util.Locale.US);
+        UIManager.getDefaults().setDefaultLocale(java.util.Locale.US);
     }
 
     static void show(DashboardApplication application) {

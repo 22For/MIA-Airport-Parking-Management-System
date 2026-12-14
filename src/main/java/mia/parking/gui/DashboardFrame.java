@@ -1851,13 +1851,19 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         bar.setPreferredSize(new Dimension(0, 9)); bar.setMaximumSize(new Dimension(Integer.MAX_VALUE, 9)); bar.setBackground(new Color(235, 239, 245));
         bar.setForeground(capacity == CoreRecord.Capacity.SUSPENDED ? new Color(216, 65, 75) : capacity == CoreRecord.Capacity.WARNING ? ORANGE : GREEN);
         JPanel row = new JPanel(new BorderLayout(0, 6)); row.setOpaque(false); row.setBorder(new EmptyBorder(2, 0, 4, 0));
-        JPanel progress = new JPanel(new BorderLayout()); progress.setOpaque(false); progress.add(bar, BorderLayout.CENTER);
         JLabel count = new JLabel(occupied + " occupied / " + spaces.size() + " · " + reserved + " reserved" + (disabled == 0 ? "" : " · " + disabled + " disabled"));
         count.setForeground(MUTED); count.setFont(count.getFont().deriveFont(12f));
-        JPanel lower = new JPanel(new BorderLayout(0, 3)); lower.setOpaque(false); lower.add(progress, BorderLayout.NORTH); lower.add(count, BorderLayout.SOUTH);
-        row.add(top, BorderLayout.NORTH); row.add(lower, BorderLayout.CENTER);
-        row.setAlignmentX(Component.LEFT_ALIGNMENT); row.setPreferredSize(new Dimension(0, 70));
-        row.setMaximumSize(new Dimension(Integer.MAX_VALUE, 70)); return row;
+        JPanel lower = new JPanel(new BorderLayout(0, 8));
+        lower.setOpaque(false);
+        lower.add(bar, BorderLayout.NORTH);
+        lower.add(count, BorderLayout.CENTER);
+        row.add(top, BorderLayout.NORTH);
+        row.add(lower, BorderLayout.CENTER);
+        row.setAlignmentX(Component.LEFT_ALIGNMENT);
+        int height = row.getPreferredSize().height;
+        row.setMinimumSize(new Dimension(0, height));
+        row.setMaximumSize(new Dimension(Integer.MAX_VALUE, height));
+        return row;
     }
 
     private void entryMessage(String text, Color color) {
