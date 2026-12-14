@@ -33,7 +33,8 @@ public final class JourneyTrace {
             case EXIT, EXIT_OPEN -> .90;
             case PASSED -> 1;
         };
-        return start + .40 * progress(step, now);
+        double distance = step.stage() == Stage.OPEN || step.stage() == Stage.EXIT_OPEN ? .10 : .40;
+        return start + distance * progress(step, now);
     }
 
     public static double progress(Step step, Instant now) {

@@ -39,7 +39,8 @@ final class ScenarioEditor {
         text.setCaretPosition(0);
         panel.add(new JScrollPane(text));
         panel.add(new JLabel("<html><b>Automatic traffic</b> · Each flow creates count vehicles. All times use simulation seconds.<br>"
-                + "Use hallId, flightNumber or airline. Optional membershipNumber uses an existing account.<br>"
+                + "Use hallId, flightNumber or airline. membershipNumber refers to a registered badge.<br>"
+                + "gatePassageSeconds is the time from gate opening to sensor confirmation.<br>"
                 + "Choose vehicleKind (CAR, MOTORCYCLE, COMMERCIAL) or dimensions, never both.<br>"
                 + "<b>Guided visits</b> · guidedToBaySeconds and guidedToExitSeconds control driving time.<br>"
                 + "The top bar controls GUI speed. Apply lasts until restart. Export saves a reusable file.</html>"), BorderLayout.NORTH);

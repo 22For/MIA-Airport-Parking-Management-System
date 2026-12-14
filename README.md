@@ -10,7 +10,9 @@ Open **Active Parking → New Parking Session** to assign a vehicle. Follow the 
 
 The default desktop scenario `files/config/traffic-showcase.json` schedules 24 visits across all six halls with at most 20 concurrent journeys. The compact command-line example uses `traffic-scenario.json`. The mixed and member scenarios are optional. Review membership warnings before running and inspect the results for refusals or outstanding cases. See [README.txt](README.txt) for setup and controls.
 
-For a recorded comparison, choose **Simulation Center → Five users demo** or run `java -jar project.jar --members`. The separate in-memory window has four sample accounts, a purchased transport plan and one visitor. Start at 60×, then select **Compare fees** after all five visits close. The live lanes briefly illustrate confirmed gate crossings at a readable speed, even after the active count changes.
+The entrance camera reads plate and dimensions. An optional badge or barcode provides the membership number. The recorded eligibility at entry determines the category displayed in **Sessions & Billing → Visits**. Compare the base fee, discount, plan credit, parking total and unpaid balance in the same table. Select existing accounts in **New parking session** or supply their numbers in traffic flows. Importing a plan never creates accounts.
+
+In the supplied six-hall scenario, a gate crossing takes four simulation seconds. At 1× this takes about four real seconds, at 10× about 0.4 seconds. Use 1× to observe the physical sequence. Replay steps is a separate review of recorded events.
 
 The same team authored the strict JSON fixtures in `src/test/resources` and the
 configuration files listed under `files/config`. The resource archive includes

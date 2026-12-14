@@ -1,5 +1,6 @@
 {
   "speed": 0,
+  "gatePassageSeconds": 4,
   "maxConcurrentVehicles": 20,
   "selfTestIntervalSeconds": 120,
   "entranceGateId": "IN",

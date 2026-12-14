@@ -95,6 +95,11 @@ class TrafficSimulationDemoTest {
                 plan, ignored -> {});
         var rows = visits(core);
         assertEquals(24, rows.size());
+        for (var row : rows) {
+            assertEquals(row.session().entryTime().plusSeconds(4), row.entrancePassedAt());
+            if (row.session().status() == SessionStatus.CLOSED)
+                assertTrue(Duration.between(row.session().leaveSpaceTime(), row.session().exitTime()).toSeconds() >= 44);
+        }
         assertEquals(21, rows.stream().filter(v -> v.session().status() == SessionStatus.CLOSED).count());
         assertEquals(3, rows.stream().map(v -> v.session().vehicle().kind()).distinct().count());
         assertEquals(3, rows.stream().map(v -> core.getBayDetails(v.session().spaceId()).space().zone()).distinct().count());
@@ -102,7 +107,8 @@ class TrafficSimulationDemoTest {
         assertTrue(rows.stream().anyMatch(v -> v.session().accessibilityRequired()));
         assertTrue(rows.stream().anyMatch(v -> v.session().spaceId().contains("LONG")));
         var at = rows.getFirst().session().entryTime().plusSeconds(120);
-        assertEquals(19, rows.stream().map(VisitDetails::session)
+        // Four seconds of exclusive passage at the shared gate stagger the arrivals.
+        assertEquals(17, rows.stream().map(VisitDetails::session)
                 .filter(s -> s.parkingStartTime() != null && !s.parkingStartTime().isAfter(at)
                         && (s.leaveSpaceTime() == null || s.leaveSpaceTime().isAfter(at))).count());
         for (var type : List.of(AlertView.Type.DEVICE_FAULT, AlertView.Type.ARRIVAL_TIMEOUT,

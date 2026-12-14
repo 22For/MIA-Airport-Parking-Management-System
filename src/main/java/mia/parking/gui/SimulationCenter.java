@@ -48,18 +48,6 @@ final class SimulationCenter extends JPanel {
     private final JLabel plan = new JLabel();
     private final JButton report = UiTheme.button("Run results", false);
 
-    private final JButton demo = UiTheme.button("Five users demo", false);
-    private final JLabel legend = new JLabel("  Entrance → Bay → Exit");
-    private DashboardApplication memberApp;
-
-    void memberDemo(DashboardApplication app) {
-        memberApp = app;
-        demo.setText("Compare fees");
-        demo.setToolTipText("Compare the actual charges for every visit in this isolated demo");
-        legend.setText("  Five users · In memory");
-        plan.setText("Five users · Start simulation");
-    }
-
     void refreshRun() {
         var state = runtime.status().state();
         boolean running = state == TrafficSimulationRuntime.State.RUNNING;
@@ -96,8 +84,6 @@ final class SimulationCenter extends JPanel {
     private UUID latest;
     private boolean loading, pending;
     private List<JourneyTrace.Step> displayed = List.of();
-    private final GateMotion motion = new GateMotion();
-    private static long wallMillis() { return System.nanoTime() / 1_000_000; }
     private List<SessionView> vehicles = List.of();
     private final Map<UUID, String> warnings = new HashMap<>();
     private Map<UUID, VehicleKind> kinds = Map.of();
@@ -140,16 +126,9 @@ final class SimulationCenter extends JPanel {
         add(toolbar, BorderLayout.NORTH);
 
         JPanel map = new JPanel(new BorderLayout(0, 6));
-        var laneHeader = new JPanel(new BorderLayout());
-        demo.setToolTipText("Open a separate in-memory window with four members, one visitor and a paid monthly plan");
-        demo.addActionListener(e -> {
-            if (memberApp == null) MemberShowcase.launch(demo);
-            else MemberShowcase.compare(this, memberApp, tasks);
-        });
-        laneHeader.add(legend);
-        laneHeader.add(demo, BorderLayout.EAST);
+        var legend = new JLabel("  Entrance → Bay → Exit  ·  Live simulation time");
         legend.setForeground(UiTheme.NAVY);
-        map.add(laneHeader, BorderLayout.NORTH);
+        map.add(legend, BorderLayout.NORTH);
         var scroll = new JScrollPane(lanes);
         scroll.getVerticalScrollBar().setUnitIncrement(40);
         map.add(scroll);
@@ -325,7 +304,6 @@ final class SimulationCenter extends JPanel {
         alerts.setText(faults.isEmpty() && warnings.isEmpty() ? " " :
                 "Attention   ·   " + warnings.size() + " affected visits   ·   " + faults.size() + " bays with device faults");
         var recent = vehicles.stream().max(Comparator.comparing(SessionView::entryTime)).orElse(null);
-        vehicles = motion.rows(vehicles, runtime::journeySteps, kinds, wallMillis());
         lanes.repaint();
         if (!replaySteps.isEmpty() && current != null && vehicles.stream().noneMatch(v -> v.sessionId().equals(selected))) {
             vehicles = new ArrayList<>(vehicles);
@@ -508,7 +486,7 @@ final class SimulationCenter extends JPanel {
                 }
                 var row = (Graphics2D) g.create(0, i * HEIGHT, getWidth(), HEIGHT);
                 var motionFrame = visit.sessionId().equals(selected) && !replaySteps.isEmpty()
-                        ? null : motion.frame(visit.sessionId(), wallMillis());
+                        ? null : GateMotion.frame(step, clock.instant());
                 String scenario = trace.stream().map(JourneyTrace.Step::scenarioLabel)
                         .filter(Objects::nonNull).findFirst().orElse("Guided / recovered visit");
                 drawLane(row, visit, position, label, note != null, motionFrame, scenario,
@@ -577,7 +555,7 @@ final class SimulationCenter extends JPanel {
                 g.fillRoundRect(x - 5, 26, 10, 9, 3, 3);
             }
             int x = 26 + (int) Math.round((width - 52) * position);
-            var kind = motion.kind(visit.sessionId(), kinds.getOrDefault(visit.sessionId(), VehicleKind.CAR));
+            var kind = kinds.getOrDefault(visit.sessionId(), VehicleKind.CAR);
             int half = kind == VehicleKind.COMMERCIAL ? 21 : kind == VehicleKind.MOTORCYCLE ? 10 : 15;
             boolean playback = visit.sessionId().equals(selected) && !replaySteps.isEmpty();
             if (!playback && visit.status() == SessionStatus.AWAITING_EXIT)
@@ -587,8 +565,7 @@ final class SimulationCenter extends JPanel {
             if (frame != null) {
                 int gate = frame.exit() ? width - 45 : 45;
                 int radius = half + 5;
-                int crossing = gate - radius + (int) Math.round(2 * radius * frame.progress());
-                x = crossing + (int) Math.round(frame.catchUp() * Math.max(0, x - crossing));
+                x = gate - radius + (int) Math.round(2 * radius * frame.progress());
             }
             int h = kind == VehicleKind.MOTORCYCLE ? 5 : 9;
             g.setColor(new Color(0x18283D));
@@ -606,6 +583,11 @@ final class SimulationCenter extends JPanel {
             g.drawString(label, 14, 85);
             g.setColor(UiTheme.MUTED);
             g.setFont(getFont().deriveFont(Font.PLAIN, 12f));
+            if (g.getFontMetrics().stringWidth(scenario) > width - 28) {
+                int end = scenario.length();
+                while (end > 0 && g.getFontMetrics().stringWidth(scenario.substring(0, end)) > width - 44) end--;
+                scenario = scenario.substring(0, end) + "…";
+            }
             g.drawString(scenario, 14, 102);
         }
     }

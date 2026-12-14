@@ -23,7 +23,8 @@ import mia.parking.service.*;
 
 /** Operator history and billing views, backed by the existing Core query/command interfaces. */
 final class HistoryBillingPanel extends JPanel {
-    private record VisitRow(CoreOperationsView.VisitDetails details, SessionView view, List<Payment> payments) {}
+    private record VisitRow(CoreOperationsView.VisitDetails details, SessionView view, List<Payment> payments,
+                            String user, OperationsDetailsView.ChargeDetails fee) {}
     private record Data(List<VisitRow> visits, List<CoreOperationsView.InvoiceStatus> invoices, List<String> exitGates) {}
     private final ParkingService service;
     private final CoreOperationsService operations;
@@ -36,7 +37,8 @@ final class HistoryBillingPanel extends JPanel {
     private final JTextField fromDate = new JTextField(9), toDate = new JTextField(9), search = new JTextField(12);
     private final JLabel message = new JLabel(" ");
     private final DefaultTableModel visitsModel = model("Plate", "Bay", "Status", "Balance", "Card paid",
-            "Deferred", "Plan", "Registered (UTC)", "Parked (UTC)", "Left bay (UTC)", "Exit (UTC)");
+            "Deferred", "Plan", "Registered (UTC)", "Parked (UTC)", "Left bay (UTC)", "Exit (UTC)",
+            "User at entry", "Base fee", "Discount", "Plan credit", "Parking total", "Overtime", "Member no.");
     private final JTable visitsTable = table(visitsModel);
     private final JCheckBox showAllColumns = new JCheckBox("Show all columns");
     private List<TableColumn> visitColumns = List.of();
@@ -99,7 +101,7 @@ final class HistoryBillingPanel extends JPanel {
         });
         if (operations != null) searchRow.add(journey);
         filters.add(searchRow);
-        widths(visitsTable, 165, 100, 125, 105, 105, 105, 75, 165, 165, 165, 155);
+        widths(visitsTable, 165, 100, 125, 105, 105, 105, 75, 165, 165, 165, 155, 172, 95, 95, 105, 115, 100, 200);
         visitColumns = List.copyOf(Collections.list(visitsTable.getColumnModel().getColumns()));
         updateVisibleColumns();
         widths(paymentsTable, 280, 105, 90, 165, 290);
@@ -174,8 +176,10 @@ final class HistoryBillingPanel extends JPanel {
         UUID selected = selectedVisit() == null ? null : selectedVisit().view().sessionId();
         TableColumnModel columns = visitsTable.getColumnModel();
         while (columns.getColumnCount() > 0) columns.removeColumn(columns.getColumn(0));
-        for (TableColumn column : visitColumns)
-            if (showAllColumns.isSelected() || Set.of(0, 1, 2, 3, 10).contains(column.getModelIndex())) columns.addColumn(column);
+        int[] order = showAllColumns.isSelected()
+                ? new int[]{0,11,17,1,2,12,13,14,16,15,3,4,5,6,7,8,9,10}
+                : new int[]{0,11,1,2,12,13,14,15,3,10};
+        for (int index : order) columns.addColumn(visitColumns.get(index));
         UiTheme.fitTableColumns(visitsTable);
         if (selected != null) for (int i = 0; i < visits.size(); i++) if (visits.get(i).view().sessionId().equals(selected)) {
             int row = visitsTable.convertRowIndexToView(i);
@@ -198,7 +202,12 @@ final class HistoryBillingPanel extends JPanel {
             List<VisitRow> rows = new ArrayList<>();
             for (var visit : operations.getVisitHistory(from, to)) {
                 UUID id = visit.session().sessionId();
-                rows.add(new VisitRow(visit, service.findSession(id).orElseThrow(), service.getPayments(id)));
+                var detail = operations.getSessionDetails(id);
+                var eligibility = detail.membershipAtEntry();
+                String user = eligibility != null ? UiTheme.human(eligibility.category())
+                        : visit.session().membershipNumber() == null ? "Visitor" : "Member";
+                rows.add(new VisitRow(visit, detail.balance(), service.getPayments(id), user,
+                        detail.balance().leaveSpaceTime() == null ? null : detail.charge()));
             }
             List<CoreOperationsView.InvoiceStatus> bills = new ArrayList<>();
             var members = new TreeSet<String>();
@@ -220,10 +229,17 @@ final class HistoryBillingPanel extends JPanel {
                 var session = row.details().session(); var view = row.view();
                 BigDecimal paid = row.payments().stream().filter(p -> p.status() == PaymentStatus.PAID)
                         .map(Payment::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
+                var fee = row.fee();
                 visitsModel.addRow(new Object[]{view.plateNumber(), view.spaceId(), view.status(),
                         money(view.currency(), view.amountDue()), money(view.currency(), paid),
                         money(view.currency(), row.details().deferredAmount()), Objects.toString(session.selectedTariffOptionId(), "—"),
-                        time(view.entryTime()), time(view.parkingStartTime()), time(view.leaveSpaceTime()), time(view.exitTime())});
+                        time(view.entryTime()), time(view.parkingStartTime()), time(view.leaveSpaceTime()), time(view.exitTime()),
+                        row.user(), fee == null ? "—" : money(fee.currency(), fee.parkingFee()),
+                        fee == null ? "—" : money(fee.currency(), fee.discount()),
+                        fee == null ? "—" : money(fee.currency(), fee.monthlyCoverage()),
+                        fee == null ? "—" : money(fee.currency(), fee.parkingTotal()),
+                        fee == null ? "—" : money(fee.currency(), fee.overtimePenalty()),
+                        Objects.toString(session.membershipNumber(), "—")});
                 if (view.sessionId().equals(authorizedSession) && view.status() == SessionStatus.CLOSED) {
                     message.setText("Physical exit confirmed for " + view.plateNumber() + " at " + time(view.exitTime()) + " UTC.");
                     authorizedSession = null;

@@ -18,11 +18,6 @@ public final class ParkingDashboardApp {
     public static void main(String[] args) {
         final DashboardApplication application;
         try {
-            if (args.length == 1 && args[0].equals("--members")) {
-                var demo = MemberShowcase.open();
-                SwingUtilities.invokeLater(() -> show(demo, true));
-                return;
-            }
             var files = DashboardApplication.Files.parse(args);
             // Leave headroom for 20,004 device reports during the default 10,000-bay startup.
             // Operators can still select 1x or 60x while the simulation is idle.
@@ -40,20 +35,15 @@ public final class ParkingDashboardApp {
                     "MIA Airport Parking", JOptionPane.ERROR_MESSAGE));
             return;
         }
-        SwingUtilities.invokeLater(() -> show(application, false));
+        SwingUtilities.invokeLater(() -> show(application));
     }
 
-    static void show(DashboardApplication application, boolean demo) {
+    private static void show(DashboardApplication application) {
         try {
             try { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()); }
             catch (Exception ignored) { }
             UiTheme.install();
             var frame = new DashboardFrame(application.core, application.clock, application.traffic, application);
-            if (demo) {
-                frame.setTitle("Five users demo · In memory only");
-                frame.memberDemo(application);
-                frame.navigateTo("Simulation Center");
-            }
             frame.setExtendedState(JFrame.MAXIMIZED_BOTH);
             frame.setVisible(true);
         } catch (RuntimeException ex) {

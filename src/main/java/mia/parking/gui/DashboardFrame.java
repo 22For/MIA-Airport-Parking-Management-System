@@ -520,10 +520,6 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         });
     }
 
-    void memberDemo(DashboardApplication app) {
-        center.memberDemo(app);
-    }
-
     void navigateTo(String page) {
         returnFromBay.setVisible(false);
         activePage = switch (page) {
@@ -1262,7 +1258,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         durationInput.add(durationField);
         durationInput.add(new JLabel("e.g. 1h or 2d · match package"), BorderLayout.EAST);
         addField(form, c, row++, "Planned stay (optional)", durationInput);
-        addField(form, c, row++, "Member number (optional)", lookupField(membershipField, false));
+        addField(form, c, row++, "Member no. (optional badge)", lookupField(membershipField, false));
         if (center != null) {
             driveOptions = new DriveOptionsPanel(trafficRuntime);
             addField(form, c, row++, "Vehicle journey", driveOptions);
@@ -1406,7 +1402,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
             int arc = getHeight();
             g.setColor(getBackground()); g.fillRoundRect(0, 0, getWidth(), getHeight(), arc, arc);
-            int filled = (int) Math.round(getWidth() * getPercentComplete());
+            int filled = getValue() == 0 ? 0 : Math.max(2, (int) Math.round(getWidth() * getPercentComplete()));
             if (filled > 0) { g.setColor(getForeground()); g.fillRoundRect(0, 0, filled, getHeight(), arc, arc); }
             g.dispose();
         }
@@ -1822,11 +1818,18 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         occupancyBody.revalidate(); occupancyBody.repaint();
     }
 
+    static String occupancyPercent(long count, int total) {
+        if (count == 0 || total == 0) return "0";
+        if (count * 100L % total == 0) return Long.toString(count * 100L / total);
+        double pct = count * 100.0 / total;
+        return pct < .01 ? "<0.01" : pct > 99.99 ? ">99.99" : String.format(java.util.Locale.ROOT, "%.2f", pct);
+    }
+
     private JPanel occupancyRow(String title, List<SpaceView> spaces) {
         long disabled = spaces.stream().filter(s -> s.operation() == OperationalStatus.DISABLED).count();
         long occupied = spaces.stream().filter(grid::occupied).count();
         long reserved = spaces.stream().filter(s -> s.occupancy() == OccupancyStatus.RESERVED && !grid.occupied(s)).count();
-        int pct = spaces.isEmpty() ? 0 : (int) Math.round(occupied * 100.0 / spaces.size());
+        String pct = occupancyPercent(occupied, spaces.size());
         Set<String> zones = new HashSet<>(); spaces.forEach(s -> zones.add(s.zone()));
         CoreRecord.Capacity capacity = zones.stream().map(zoneCapacityStates::get).filter(Objects::nonNull)
                 .max(Comparator.naturalOrder()).orElse(null);
@@ -1837,12 +1840,12 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         JLabel rate = new JLabel(pct + "% occupied  ·  " + state); rate.setForeground(capacity == CoreRecord.Capacity.SUSPENDED ? new Color(195, 59, 68)
                 : capacity == CoreRecord.Capacity.WARNING ? ORANGE : MUTED); rate.setFont(rate.getFont().deriveFont(11f));
         JPanel top = new JPanel(new BorderLayout(8, 0)); top.setOpaque(false); top.add(heading, BorderLayout.WEST); top.add(rate, BorderLayout.SOUTH);
-        JProgressBar bar = new RoundedProgressBar(); bar.setValue(pct);
+        JProgressBar bar = new RoundedProgressBar(); bar.setMaximum(Math.max(1, spaces.size())); bar.setValue((int) occupied);
         bar.setPreferredSize(new Dimension(0, 9)); bar.setMaximumSize(new Dimension(Integer.MAX_VALUE, 9)); bar.setBackground(new Color(235, 239, 245));
         bar.setForeground(capacity == CoreRecord.Capacity.SUSPENDED ? new Color(216, 65, 75) : capacity == CoreRecord.Capacity.WARNING ? ORANGE : GREEN);
         JPanel row = new JPanel(new BorderLayout(0, 6)); row.setOpaque(false); row.setBorder(new EmptyBorder(2, 0, 4, 0));
         JPanel progress = new JPanel(new BorderLayout()); progress.setOpaque(false); progress.add(bar, BorderLayout.CENTER);
-        JLabel count = new JLabel(occupied + " occupied · " + reserved + " reserved" + (disabled == 0 ? "" : " · " + disabled + " disabled"));
+        JLabel count = new JLabel(occupied + " occupied / " + spaces.size() + " · " + reserved + " reserved" + (disabled == 0 ? "" : " · " + disabled + " disabled"));
         count.setForeground(MUTED); count.setFont(count.getFont().deriveFont(10f));
         JPanel lower = new JPanel(new BorderLayout(0, 3)); lower.setOpaque(false); lower.add(progress, BorderLayout.NORTH); lower.add(count, BorderLayout.SOUTH);
         row.add(top, BorderLayout.NORTH); row.add(lower, BorderLayout.CENTER);

@@ -187,6 +187,8 @@ class TrafficSimulationRuntimeTest {
             assertEquals(SessionStatus.PARKED, service.findSession(id).orElseThrow().status());
             var late = awaitResult(runtime.guide(manualEntry("NO-SHOW"),
                     new TrafficSimulationRuntime.DriveOptions(null, 650, null, 0, 5)));
+            clock.advance(Duration.ofSeconds(4));
+            await(() -> service.getSessionDetails(late.sessionId()).visit().entrancePassedAt() != null);
             clock.advance(Duration.ofSeconds(660));
             service.checkTimeouts();
             await(() -> runtime.status().state() == State.IDLE);

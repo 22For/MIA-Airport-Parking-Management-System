@@ -93,21 +93,28 @@ The camera classifies it as commercial and Core selects a suitable bay.
 Simulation Center: watch the scenario label under each lane. Custom traffic
 flows may set scenarioName (1 to 42 printable characters). Labels describe
 the plan. The timeline and Core records show what actually happened.
-A confirmed crossing is shown over about four real seconds at any speed.
-A "Closed" lane briefly finishes its exit animation after leaving the active
-count. This does not delay other cars, payment, sensors or deadlines.
+gatePassageSeconds defines the delay between opening and confirmed passage
+on automatic journeys and guided entrances. A value of 0, also the fallback
+for older files, means immediate confirmation. The supplied six-hall scenario
+uses 4 simulation seconds per crossing. At 1x this takes about 4 seconds,
+at 10x about 0.4 seconds and at 60x about 0.067 seconds. Use 1x for ordinary
+traffic. Pausing freezes simulated progress. Manual passage is triggered by
+the operator. Replay steps uses its own reading pace and never changes fees.
 
-Five users demo: click Five users demo above the lanes or run
-  java -jar project.jar --members
-This opens a separate memory-only deployment even if MySQL is configured.
-It creates four simulated accounts and buys a transport plan using the
-normal Core operations. Choose Start simulation at 60x. After 5/5 close,
-click Compare fees. Compare Base, Discount, Plan credit and Parking total.
-With the supplied pricing, the visitor pays 4.00, subscriber 3.20, airport
-employee and airline staff 2.00 each, and transport uses 4.00 of coverage.
-The plan purchase is separate. Check Members & Plans for account details.
-The table includes all runs in that window. Close and reopen for a clean take.
-Importing traffic-members.json alone never creates or changes accounts.
+The entrance camera reads the plate and dimensions. The optional badge or
+barcode supplies a membership number. Use Find in New parking session or
+specify membershipNumber in an automatic flow. Core validates the account
+at entry. With no number the driver is a visitor. No account is created
+and no category is inferred from the plate, scenario name or vehicle type.
+In Sessions & Billing > Visits compare User at entry, Base fee, Discount,
+Plan credit, Parking total and Balance. Dashes indicate no final fee yet.
+Show all columns includes member number and overtime. Plan purchases are
+separate. Use Members & Plans to register accounts or renew coverage.
+
+Statistics uses actual observations. Blank dates default to a rolling hour.
+Choose 15 minutes for short trips or 24 hours for a broader view. Dates are
+UTC. Hall counts use confirmed entrances and travel averages require both
+endpoints. The chart scales to the observed range of occupancy percentages.
 
 Simulation Center: choose Guided visit (or Active Parking > New parking
 session). Use a unique plate and country, select a hall such as H1 or

@@ -224,12 +224,15 @@ class UiRedesignTest {
                 selectVisit(history, "RELEASED-2");
                 edt(() -> {
                     JTable table = (JTable)field(history, "visitsTable");
-                    assertEquals(5, table.getColumnCount());
+                    assertEquals(10, table.getColumnCount());
                     assertEquals("RELEASED-2", table.getValueAt(table.getSelectedRow(), 0));
+                    assertEquals("User at entry", table.getColumnName(1));
+                    assertEquals("Visitor", table.getValueAt(table.getSelectedRow(), 1));
+                    assertEquals("Parking total", table.getColumnName(7));
                     JCheckBox columns = (JCheckBox)field(history, "showAllColumns");
-                    columns.doClick(); assertEquals(11, table.getColumnCount());
+                    columns.doClick(); assertEquals(18, table.getColumnCount());
                     assertEquals("RELEASED-2", table.getValueAt(table.getSelectedRow(), 0));
-                    columns.doClick(); assertEquals(5, table.getColumnCount());
+                    columns.doClick(); assertEquals(10, table.getColumnCount());
                     assertEquals("RELEASED-2", table.getValueAt(table.getSelectedRow(), 0));
                     return null;
                 });

@@ -15,10 +15,10 @@ import mia.parking.contract.Nullable;
 import mia.parking.domain.VehicleKind;
 
 record TrafficScenario(double speed, String entranceGateId, String exitGateId, List<Flow> flows, List<BayFault> faults,
-        int maxConcurrentVehicles, long selfTestIntervalSeconds, Long guidedToBaySeconds, Long guidedToExitSeconds) {
+        int maxConcurrentVehicles, long selfTestIntervalSeconds, Long guidedToBaySeconds, Long guidedToExitSeconds, long gatePassageSeconds) {
     TrafficScenario(double speed, String entrance, String exit, List<Flow> flows, List<BayFault> faults,
                     int limit, long interval) {
-        this(speed, entrance, exit, flows, faults, limit, interval, null, null);
+        this(speed, entrance, exit, flows, faults, limit, interval, null, null, 0);
     }
     int planned() { return flows.stream().mapToInt(Flow::count).sum(); }
 
@@ -34,11 +34,12 @@ record TrafficScenario(double speed, String entranceGateId, String exitGateId, L
         if (flows == null || flows.isEmpty()) throw new IllegalArgumentException("At least one traffic flow is required");
         guidedToBaySeconds = guidedToBaySeconds == null ? 12L : guidedToBaySeconds;
         guidedToExitSeconds = guidedToExitSeconds == null ? 8L : guidedToExitSeconds;
+        if (gatePassageSeconds < 0) throw new IllegalArgumentException("Negative gate passage duration");
         if (guidedToBaySeconds < 1 || guidedToExitSeconds < 1)
             throw new IllegalArgumentException("Guided drive times must be positive");
         for (var flow : flows) {
             long last = Math.addExact(flow.startSeconds(), Math.multiplyExact(flow.arrivalIntervalSeconds(), flow.count() - 1L));
-            checkTime(last, flow.toBaySeconds(), flow.wrongBaySeconds(), flow.parkingSeconds(), flow.toExitSeconds());
+            checkTime(last, gatePassageSeconds, flow.toBaySeconds(), flow.wrongBaySeconds(), flow.parkingSeconds(), flow.toExitSeconds(), gatePassageSeconds);
         }
         checkTime(selfTestIntervalSeconds, guidedToBaySeconds, guidedToExitSeconds);
         if (faults != null) for (var fault : faults) checkTime(fault.atSeconds(), fault.repairAfterSeconds());

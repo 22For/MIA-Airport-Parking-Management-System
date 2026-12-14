@@ -1,5 +1,6 @@
 {
   "speed": 0,
+  "gatePassageSeconds": 4,
   "entranceGateId": "IN",
   "exitGateId": "OUT",
   "maxConcurrentVehicles": 5,
@@ -11,8 +12,7 @@
       "vehicleKind": "CAR",
       "toBaySeconds": 15,
       "parkingSeconds": 1800,
-      "toExitSeconds": 20,
-      "scenarioName": "Visitor"
+      "toExitSeconds": 20
     },
     {
       "count": 1,
@@ -22,8 +22,7 @@
       "membershipNumber": "DEMO-SUBSCRIBER",
       "toBaySeconds": 15,
       "parkingSeconds": 1800,
-      "toExitSeconds": 20,
-      "scenarioName": "Subscriber"
+      "toExitSeconds": 20
     },
     {
       "count": 1,
@@ -33,8 +32,7 @@
       "membershipNumber": "DEMO-AIRPORT_EMPLOYEE",
       "toBaySeconds": 15,
       "parkingSeconds": 1800,
-      "toExitSeconds": 20,
-      "scenarioName": "Airport employee"
+      "toExitSeconds": 20
     },
     {
       "count": 1,
@@ -44,8 +42,7 @@
       "membershipNumber": "DEMO-AIRLINE_STAFF",
       "toBaySeconds": 15,
       "parkingSeconds": 1800,
-      "toExitSeconds": 20,
-      "scenarioName": "Airline staff"
+      "toExitSeconds": 20
     },
     {
       "count": 1,
@@ -55,8 +52,7 @@
       "membershipNumber": "DEMO-PROFESSIONAL_TRANSPORT",
       "toBaySeconds": 15,
       "parkingSeconds": 1800,
-      "toExitSeconds": 20,
-      "scenarioName": "Transport · monthly plan"
+      "toExitSeconds": 20
     }
   ]
 }
