@@ -2,9 +2,10 @@ MIA AIRPORT PARKING MANAGEMENT SYSTEM - INSTALLATION AND DEMONSTRATION
 Team: Yanli Zhang (2026248006), Zhuoyan Zhu (2026248025), Meizhu Pan (2026248067)
 
 1. REQUIREMENTS
-Java 25 or newer, with a graphical desktop (Swing). Tested with JDK 25 on
+Java 25 or newer, with a graphical desktop (Swing). Built and checked with OpenJDK 27 (Java 25 bytecode) on
 Windows. Check: java -version. Maven and IntelliJ are NOT required to run.
-Persistent mode uses MySQL 8. Tested with MySQL 8.0.35. Java dependencies,
+Persistent mode uses MySQL 8.x; this package was verified with MySQL 8.4.13.
+Java dependencies,
 including Jackson and the MySQL JDBC driver, are bundled inside project.jar.
 All cards, payments, gates, sensors and vehicle journeys are simulations.
 
@@ -14,11 +15,15 @@ Keep these items together in one writable folder:
   README.txt
   db.sql
   files/
-    config/  (airport, pricing, traffic, membership and binding examples)
-    backups/ (created at runtime; do not import someone else's private backups)
-sources.zip contains src/main/java and src/test/java with their package paths,
-pom.xml and the packaging script. If rebuilding in a separate source folder,
-also extract files.zip there so the tests can read their configuration examples.
+    config/    (airport, pricing, traffic, membership and binding examples)
+    resources/ (supporting SQL, documentation and optional build resources)
+      source-support/ (pom.xml, test fixtures, developer docs and build script)
+    backups/   (created at runtime; no private backups are supplied)
+sources.zip contains only Java source files under src/main/java and
+src/test/java, with their original package directory structure.
+The Maven build file, test fixtures, developer documentation and packaging
+script are in files/resources/source-support/. They are optional for
+running the JAR. See section 9 to rebuild from the two archives.
 project-report.pdf is the separate final report, including the Youku video URL.
 Open a terminal in the folder containing project.jar and files/.
 
@@ -392,14 +397,17 @@ airport-10000.json shows zones, floors, groups, quantities, halls, gates,
 distances and operations rules. Quantities generate unique spaces dynamically.
 pricing-standard.json and pricing-flexible.json demonstrate the same schema
 with different tariffs. pricing-operations.json includes the full member rules.
-Detailed field/validation examples are in the source README.md and docs/ files.
+Detailed field/validation examples are in docs/DEVELOPER_GUIDE.md,
+FIELD_REFERENCE.md and the other docs/ files in the repository. In the
+submission archive, these are under files/resources/source-support/.
 After the sample flights in an already installed demo database have passed,
 close the GUI and refresh the timetable before the next demonstration:
   java -cp project.jar mia.parking.demo.FlightScheduleDemo demo-now
 Use 'show' instead of 'demo-now' to inspect it. This shifts sample flights into
 the future without changing recorded parking times or charges. For an explicit
 replacement, use the Flight Timetable page or 'apply timetable-update.json'.
-The request fields are documented in docs/A_SECURITY_FLIGHTS_HANDOFF.md.
+The request fields are documented in docs/A_SECURITY_FLIGHTS_HANDOFF.md
+(under files/resources/source-support/ in the submission archive).
 This Core upgrades storage to version 8 on the first successful write. Keep a
 backup and use the new application version consistently; old JARs cannot read
 the upgraded deployment. No database reinitialization is needed.
@@ -428,10 +436,18 @@ first one before opening another; revision checks reject stale writers.
 Use a local writable folder so automatic backups can be created.
 
 9. REBUILD AND REPACKAGE (DEVELOPERS ONLY)
-With JDK 25+ and Maven installed, from the extracted source root:
+Running project.jar requires neither Maven nor an IDE. To rebuild, install
+JDK 25+ and Maven. Extract sources.zip and files.zip into the SAME new, empty
+folder. Open PowerShell there and restore the supporting build files:
+  Copy-Item -Path .\files\resources\source-support\* -Destination . -Recurse -Force
+This puts pom.xml beside src/ and restores src/test/resources/. In a Git
+checkout these files are already in place, so skip the copy command.
+From that source root, run (first-time dependency downloads need internet):
   mvn test
   mvn package
 The executable artifact is target/project.jar. Runtime dependencies are bundled.
+From the source root, run it with:
+  java -jar target/project.jar
 MySQL integration tests additionally use MIA_TEST_DB_URL, MIA_TEST_DB_USER and
 MIA_TEST_DB_PASSWORD pointing at a separate test database with table creation
 and deletion privileges. Do not point these at a valuable deployment.
@@ -440,9 +456,8 @@ After package, test production classes loaded from the JAR:
 To repackage from a Git checkout (PowerShell; Git available):
   ./package-submission.ps1 -OutputDirectory C:/new/submission -DbSql C:/exports/db.sql
 The destination must not exist. The script builds, copies the JAR/README and
-creates sources.zip/files.zip. DbSql preserves the supplied SQL including any
+creates a Java-only sources.zip and files.zip with runtime and build resources.
+DbSql preserves the supplied SQL including any
 relative timestamps and adds the team header if needed. A plain dump has
 fixed dates. SampleDbSql is for legacy timetable-only adjustments. Never
 append it to the supplied relative-date db.sql.
-The team must still complete project-report.pdf and its 15-18 minute Youku
-video (each member 5-6 minutes). Packaging does not invent a final report.
