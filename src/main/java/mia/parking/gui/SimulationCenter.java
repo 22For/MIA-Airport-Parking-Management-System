@@ -424,7 +424,7 @@ final class SimulationCenter extends JPanel {
         String label = current == null ? null : switch (current.status()) {
             case ASSIGNED -> "Simulate arrival";
             case PARKED -> "Leave bay";
-            case AWAITING_EXIT -> !runtime.hasExitPlateMatch(runtime.exitGateId(), current.sessionId()) ? "Read exit plate"
+            case AWAITING_EXIT -> !runtime.hasExitPlateMatch(runtime.exitGateId(current.sessionId()), current.sessionId()) ? "Read exit plate"
                     : current.amountDue().signum() > 0 ? "Pay " + current.currency() + " " + current.amountDue() : "Authorize & pass exit";
             default -> null;
         };
@@ -452,13 +452,14 @@ final class SimulationCenter extends JPanel {
         buttons();
         hint.setText("Waiting for device confirmation…");
         String region = country;
-        if (visit.status() == SessionStatus.AWAITING_EXIT && !runtime.hasExitPlateMatch(runtime.exitGateId(), id)) {
-            tasks.submitAsync(() -> runtime.scanExit(visit.plateNumber(), region), match -> {
+        String gateId = runtime.exitGateId(id);
+        if (visit.status() == SessionStatus.AWAITING_EXIT && !runtime.hasExitPlateMatch(gateId, id)) {
+            tasks.submitAsync(() -> runtime.scanExit(gateId, visit.plateNumber(), region), match -> {
                 finish(id, "Plate read · check the balance before passage.");
             }, ex -> finish(id, ex.getMessage()));
         } else if (visit.status() == SessionStatus.AWAITING_EXIT && visit.amountDue().signum() > 0) {
             tasks.submit(() -> service.payAtExit(new PaymentRequest(UUID.randomUUID(), id, visit.amountDue(),
-                    visit.currency(), PaymentMethod.CARD), runtime.exitGateId()),
+                    visit.currency(), PaymentMethod.CARD), gateId),
                     result -> finish(id, "Card payment · " + result.status()), ex -> finish(id, ex.getMessage()));
         } else {
             tasks.submitAsync(() -> runtime.advanceVisit(id, visit.status()),
@@ -569,8 +570,8 @@ final class SimulationCenter extends JPanel {
             g.fillRect(width - 78, 30, 10, 2);
             for (int x : new int[]{45, width - 45}) {
                 boolean open = frame == null && (x == 45
-                        ? liveStage == JourneyTrace.Stage.OPEN && runtime.entranceOpen()
-                        : liveStage == JourneyTrace.Stage.EXIT_OPEN && runtime.exitOpen());
+                        ? liveStage == JourneyTrace.Stage.OPEN && runtime.entranceOpen(visit.sessionId())
+                        : liveStage == JourneyTrace.Stage.EXIT_OPEN && runtime.exitOpen(visit.sessionId()));
                 if (visit.sessionId().equals(selected) && !replaySteps.isEmpty()) {
                     var stage = replaySteps.get(replayIndex).stage();
                     open = x == 45 ? stage == JourneyTrace.Stage.OPEN || stage == JourneyTrace.Stage.CROSSING

@@ -67,7 +67,7 @@ final class TrafficRun implements AutoCloseable {
             if (flows.isEmpty()) return null;
             return new TrafficScenario(scenario.speed(), scenario.entranceGateId(), scenario.exitGateId(),
                     flows, scenario.faults(), scenario.maxConcurrentVehicles(), scenario.selfTestIntervalSeconds(),
-                    scenario.guidedToBaySeconds(), scenario.guidedToExitSeconds(), scenario.gatePassageSeconds(), 0, scenario.simulatePatrol());
+                    scenario.guidedToBaySeconds(), scenario.guidedToExitSeconds(), scenario.gatePassageSeconds(), 0, scenario.simulatePatrol(), scenario.entranceGateIds(), scenario.exitGateIds());
         }
     }
 
@@ -109,7 +109,7 @@ final class TrafficRun implements AutoCloseable {
                             Math.max(0, f.atSeconds() - elapsed), f.repairAfterSeconds())).toList();
             var pending = new TrafficScenario(scenario.speed(), scenario.entranceGateId(),
                     scenario.exitGateId(), flows, faults, scenario.maxConcurrentVehicles(),
-                    scenario.selfTestIntervalSeconds(), scenario.guidedToBaySeconds(), scenario.guidedToExitSeconds(), scenario.gatePassageSeconds(), 0, scenario.simulatePatrol());
+                    scenario.selfTestIntervalSeconds(), scenario.guidedToBaySeconds(), scenario.guidedToExitSeconds(), scenario.gatePassageSeconds(), 0, scenario.simulatePatrol(), scenario.entranceGateIds(), scenario.exitGateIds());
             JourneyTrace.write(pendingFile, new Pending(pending, claiming == null ? null : claiming.plate(), claimIndex));
         } catch (java.io.IOException ex) {
             log("Pending arrivals checkpoint failed: " + ex.getMessage());
@@ -119,21 +119,34 @@ final class TrafficRun implements AutoCloseable {
     private final Map<String, BayDevices> bays = new HashMap<>();
     private final Map<String, Instant> repairTimes = new HashMap<>();
     private final Deque<Arrival> waiting = new ArrayDeque<>();
-    private final Set<UUID> scenarioVisits = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final Map<UUID, Vehicle> scenarioVisits = new java.util.concurrent.ConcurrentHashMap<>();
 
     private final Map<UUID, Runnable> approachingExit = new java.util.concurrent.ConcurrentHashMap<>();
 
-    boolean driving(UUID id) { return scenarioVisits.contains(id) || approachingExit.containsKey(id); }
-    boolean entranceOpen() { return entranceGate.isOpen(); }
-    boolean exitOpen() { return exitGate.isOpen(); }
+    boolean driving(UUID id) { return scenarioVisits.containsKey(id) || approachingExit.containsKey(id); }
+    boolean entranceOpen() { return entrances.get(scenario.entranceGateId()).gate().isOpen(); }
+    boolean exitOpen() { return exits.get(scenario.exitGateId()).gate().isOpen(); }
+    boolean entranceOpen(UUID id) { return entrances.get(entranceFor(id)).gate().isOpen(); }
+    boolean exitOpen(UUID id) { return exits.get(exitFor(id)).gate().isOpen(); }
+    String exitFor(UUID id) { return exitRoutes.getOrDefault(id, scenario.exitGateId()); }
+    private String entranceFor(UUID id) { return entranceRoutes.getOrDefault(id, scenario.entranceGateId()); }
+    List<String> entranceGateIds() { return List.copyOf(entrances.keySet()); }
+    List<String> exitGateIds() { return List.copyOf(exits.keySet()); }
+    private String entranceFor(TrafficScenario.Flow flow) {
+        return flow.entranceGateId() == null ? scenario.entranceGateId() : flow.entranceGateId();
+    }
+    private String exitFor(TrafficScenario.Flow flow) {
+        return flow.exitGateId() == null ? scenario.exitGateId() : flow.exitGateId();
+    }
     private final EntryParkingService core;
     private final TrafficSchedule schedule = new TrafficSchedule();
     private volatile TrafficScenario scenario;
     TrafficScenario scenario() { return scenario; }
 
     void checkScenario(TrafficScenario next) {
-        if (!next.entranceGateId().equals(scenario.entranceGateId()) || !next.exitGateId().equals(scenario.exitGateId()))
-            throw new IllegalArgumentException("Use the connected gates " + scenario.entranceGateId() + " / " + scenario.exitGateId());
+        if (!Set.copyOf(next.entranceGateIds()).equals(entrances.keySet())
+                || !Set.copyOf(next.exitGateIds()).equals(exits.keySet()))
+            throw new IllegalArgumentException("Gate roles changed. Restart with this scenario to reconnect devices.");
         validate(bays.keySet(), next);
     }
 
@@ -214,10 +227,14 @@ final class TrafficRun implements AutoCloseable {
     }
     private final Consumer<String> output;
     private final BooleanSupplier closing;
-    private final SimulatedGateDevice entranceGate;
-    private final SimulatedEntryTerminal entryTerminal;
-    private final SimulatedGateDevice exitGate;
-    private final SimulatedExitSensor exitSensor;
+    private record EntranceLane(SimulatedGateDevice gate, SimulatedEntryTerminal terminal) {}
+    private record ExitLane(SimulatedGateDevice gate, SimulatedExitSensor sensor) {}
+    private final Map<String, EntranceLane> entrances = new java.util.LinkedHashMap<>();
+    private final Map<String, ExitLane> exits = new java.util.LinkedHashMap<>();
+    private final Map<UUID, String> entranceRoutes = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<UUID, String> exitRoutes = new java.util.concurrent.ConcurrentHashMap<>();
+    private volatile List<TrafficSimulationRuntime.AdmissionQueue> admissionQueues = List.of();
+    List<TrafficSimulationRuntime.AdmissionQueue> admissionQueues() { return admissionQueues; }
     private final DeviceSimulation simulation;
     private final List<SimulatedDevice> devices;
     private RuntimeException deviceFailure;
@@ -238,12 +255,26 @@ final class TrafficRun implements AutoCloseable {
                 recordFailure("Core rejected the status of " + status.deviceId(), failure);
             }
         };
-        entranceGate = new SimulatedGateDevice("traffic-in-gate", scenario.entranceGateId(), clock, reporter);
-        entryTerminal = new SimulatedEntryTerminal("traffic-in-terminal", scenario.entranceGateId(), clock, reporter);
-        exitGate = new SimulatedGateDevice("traffic-out-gate", scenario.exitGateId(), clock, reporter);
-        exitSensor = new SimulatedExitSensor("traffic-out-sensor", scenario.exitGateId(), clock, reporter);
-        core.bindEntranceGate(scenario.entranceGateId(), entranceGate, entryTerminal.deviceId());
-        core.bindExitGate(scenario.exitGateId(), exitGate, exitSensor);
+        var registered = new ArrayList<SimulatedDevice>();
+        boolean legacyPair = scenario.entranceGateIds().size() == 1 && scenario.exitGateIds().size() == 1;
+        for (String id : scenario.entranceGateIds()) {
+            String suffix = legacyPair ? "" : "@" + id;
+            var gate = new SimulatedGateDevice("traffic-in-gate" + suffix, id, clock, reporter);
+            var terminal = new SimulatedEntryTerminal("traffic-in-terminal" + suffix, id, clock, reporter);
+            core.bindEntranceGate(id, gate, terminal.deviceId());
+            entrances.put(id, new EntranceLane(gate, terminal));
+            registered.add(gate); registered.add(terminal);
+        }
+        for (String id : scenario.exitGateIds()) {
+            String suffix = legacyPair ? "" : "@" + id;
+            var gate = new SimulatedGateDevice("traffic-out-gate" + suffix, id, clock, reporter);
+            var sensor = new SimulatedExitSensor("traffic-out-sensor" + suffix, id, clock, reporter);
+            core.bindExitGate(id, gate, sensor);
+            exits.put(id, new ExitLane(gate, sensor));
+            exitQueues.put(id, new ArrayDeque<>());
+            registered.add(gate); registered.add(sensor);
+        }
+        updateAdmissionQueues();
         simulation = new DeviceSimulation(event -> {
             try {
                 core.onDeviceEvent(event);
@@ -252,7 +283,6 @@ final class TrafficRun implements AutoCloseable {
                         + " at " + event.occurredAt(), failure);
             }
         });
-        var registered = new ArrayList<SimulatedDevice>(List.of(entranceGate, entryTerminal, exitGate, exitSensor));
         registered.forEach(simulation::register);
         for (String id : bayIds) {
             var bay = BayDevices.register(simulation, reporter, clock, id);
@@ -265,8 +295,11 @@ final class TrafficRun implements AutoCloseable {
 
     private void validate(java.util.Collection<String> bayIds, TrafficScenario scenario) {
         var gates = core.getGateIds();
-        if (!gates.contains(scenario.entranceGateId()) || !gates.contains(scenario.exitGateId()))
-            throw new IllegalArgumentException("Scenario gates must exist in the airport layout");
+        var routed = new java.util.HashSet<>(scenario.entranceGateIds());
+        routed.addAll(scenario.exitGateIds());
+        if (!routed.equals(Set.copyOf(gates)))
+            throw new IllegalArgumentException("Assign every airport Gate ID once in entranceGateIds or exitGateIds; "
+                    + "the configured airport gates are " + gates);
         for (var fault : scenario.faults()) {
             if (!bayIds.contains(fault.spaceId()))
                 throw new IllegalArgumentException("Unknown fault bay: " + fault.spaceId());
@@ -303,7 +336,7 @@ final class TrafficRun implements AutoCloseable {
                     || s.plannedDuration().compareTo(java.time.Duration.ofDays(3)) > 0) continue;
             var entry = new EntryResult(s.sessionId(), s.spaceId(), "Zone parking", s.arrivalDeadline(), s.plannedDuration());
             var visit = new Visit(s.vehicle(), entry, null, 40, s.hall().id());
-            scenarioVisits.add(s.sessionId());
+            scenarioVisits.put(s.sessionId(), s.vehicle());
             schedule.at(start.plusSeconds(90L * ++n), VEHICLE, () -> leaveBay(visit));
             if (n == scenario.initialDepartures()) break;
         }
@@ -320,6 +353,11 @@ final class TrafficRun implements AutoCloseable {
     }
 
     int waitingVehicles() { return waiting.size(); }
+
+    private void updateAdmissionQueues() {
+        admissionQueues = entrances.keySet().stream().map(id -> new TrafficSimulationRuntime.AdmissionQueue(id,
+                (int) waiting.stream().filter(a -> entranceFor(a.flow()).equals(id)).count())).toList();
+    }
 
     DeviceView.Status setBayDeviceActive(String spaceId, DeviceView.DeviceType type, boolean active) {
         checkClosing();
@@ -356,6 +394,7 @@ final class TrafficRun implements AutoCloseable {
 
     void stopAdmissions() {
         waiting.clear();
+        updateAdmissionQueues();
         schedule.stopAdmissions();
         if (attempted != null) {
             for (int i = 0; i < attempted.length; i++) attempted[i] = scenario.flows().get(i).count();
@@ -384,6 +423,7 @@ final class TrafficRun implements AutoCloseable {
         savePending();
         schedule.clear();
         waiting.clear();
+        updateAdmissionQueues();
         repairTimes.clear();
         simulation.close();
         verifyDevices();
@@ -411,22 +451,26 @@ final class TrafficRun implements AutoCloseable {
 
     private void offer(Arrival arrival) {
         waiting.addLast(arrival);
-        if (!canAdmit()) log(arrival.plate() + " waiting for a traffic slot");
+        updateAdmissionQueues();
+        if (!canAdmit(entranceFor(arrival.flow())))
+            log(arrival.plate() + " at " + entranceFor(arrival.flow()) + " waiting for a traffic slot");
         admitWaiting();
     }
 
-    private boolean entering;
-    private final Deque<Visit> exitQueue = new ArrayDeque<>();
-    private boolean exiting;
+    private final Set<String> entering = new java.util.HashSet<>();
+    private final Map<String, Deque<Visit>> exitQueues = new HashMap<>();
+    private final Set<String> exiting = new java.util.HashSet<>();
 
-    private boolean canAdmit() {
-        if (entering) return false;
+    private boolean canAdmit(String gateId) {
+        if (entering.contains(gateId)) return false;
         return scenario.maxConcurrentVehicles() == 0 || scenarioVisits.size() < scenario.maxConcurrentVehicles();
     }
 
     private void admitWaiting() {
-        if (waiting.isEmpty() || !canAdmit()) return;
-        var arrival = waiting.removeFirst();
+        var arrival = waiting.stream().filter(a -> canAdmit(entranceFor(a.flow()))).findFirst().orElse(null);
+        if (arrival == null) return;
+        waiting.remove(arrival);
+        updateAdmissionQueues();
         // A crash can fall on either side of the Core commit. Keep the plate in the
         // checkpoint until the admission returns and reconcile it against MySQL on startup.
         claiming = arrival;
@@ -435,7 +479,7 @@ final class TrafficRun implements AutoCloseable {
         attempted[arrival.flowIndex()]++;
         claiming = null;
         savePending();
-        if (canAdmit()) resumeWaiting();
+        resumeWaiting();
     }
 
     private void finishVisit(Visit visit) {
@@ -459,35 +503,45 @@ final class TrafficRun implements AutoCloseable {
     }
 
     private void resumeWaiting() {
-        if (!waiting.isEmpty()) schedule.at(clock.instant(), ADMISSION, this::admitWaiting);
+        if (waiting.stream().anyMatch(a -> canAdmit(entranceFor(a.flow()))))
+            schedule.at(clock.instant(), ADMISSION, this::admitWaiting);
     }
 
     /** Run one guided entrance on the device worker. The driver chooses when to leave. */
     EntryResult guide(EntryRequest form, TrafficSimulationRuntime.DriveOptions options) {
+        return guide(form, options, scenario.exitGateId());
+    }
+
+    EntryResult guide(EntryRequest form, TrafficSimulationRuntime.DriveOptions options, String exitId) {
+        String entranceId = form.entranceGateId() == null ? scenario.entranceGateId() : form.entranceGateId();
+        requireLane(entrances, entranceId, "entrance");
+        requireLane(exits, exitId, "exit");
         if (options.wrongBayId() != null && !bays.containsKey(options.wrongBayId()))
             throw new ParkingException(ErrorCode.INVALID_REQUEST, "Unknown bay: " + options.wrongBayId());
-        if (!canAdmit() || !waiting.isEmpty())
+        if (!canAdmit(entranceId) || waiting.stream().anyMatch(a -> entranceFor(a.flow()).equals(entranceId)))
             throw new ParkingException(ErrorCode.INVALID_STATE, "Traffic slots are full. Wait for the next available slot.");
         startDevices();
         Vehicle source = form.vehicle();
         var dimensions = options.dimensions() == null ? VehicleDimensions.sample(source.kind()) : options.dimensions();
-        var visit = admit(source.plateNumber(), source.countryCode(), dimensions, vehicle ->
+        var visit = admit(entranceId, exitId, source.plateNumber(), source.countryCode(), dimensions, vehicle ->
                 new EntryRequest(form.requestId(), vehicle, form.flightNumber(), form.hall(), form.airline(),
                         form.requestedDuration(), form.membershipNumber(), form.chargingRequired(), form.accessibilityRequired(),
-                        form.selectedTariffOptionId(), scenario.entranceGateId()), null, options.toExitSeconds(), "Guided visit");
+                        form.selectedTariffOptionId(), entranceId), null, options.toExitSeconds(), "Guided visit");
         approachBay(visit, options.toBaySeconds(), options.wrongBayId(), options.wrongBaySeconds(), false);
         return visit.entry();
     }
 
-    private Visit admit(String plate, String country, VehicleDimensions dimensions,
+    private Visit admit(String entranceId, String exitId, String plate, String country, VehicleDimensions dimensions,
                         java.util.function.Function<Vehicle, EntryRequest> registration, Long parkingSeconds, long toExitSeconds, String scenarioName) {
         checkClosing();
         var detection = clock.instant();
-        var vehicle = entryTerminal.simulateVehicleDetected(plate, country, dimensions);
+        var vehicle = entrances.get(entranceId).terminal().simulateVehicleDetected(plate, country, dimensions);
         verifyDevices();
         var request = registration.apply(vehicle);
         checkClosing();
         var entry = core.enter(request);
+        entranceRoutes.put(entry.sessionId(), entranceId);
+        exitRoutes.put(entry.sessionId(), exitId);
         recordDetection(detection, request, dimensions, entry, scenarioName);
         log(plate + " driver directions: " + entry.directions());
         return new Visit(vehicle, entry, parkingSeconds, toExitSeconds, request.hall() != null ? request.hall().id()
@@ -501,7 +555,7 @@ final class TrafficRun implements AutoCloseable {
     private Instant approachExit(UUID id, long seconds, Runnable arrived) {
         var now = clock.instant();
         var due = now.plusSeconds(seconds);
-        journey.add(id, new Step(now, Stage.TO_EXIT, "Driving to " + scenario.exitGateId(), due));
+        journey.add(id, new Step(now, Stage.TO_EXIT, "Driving to " + exitFor(id), due));
         Runnable arrival = () -> {
             if (approachingExit.remove(id) != null)
                 journey.add(id, new Step(clock.instant(), Stage.EXIT, "At exit · ready for plate scan"));
@@ -515,7 +569,7 @@ final class TrafficRun implements AutoCloseable {
     private void recordDetection(Instant detection, EntryRequest request, VehicleDimensions size, EntryResult entry, String scenarioName) {
         UUID id = entry.sessionId();
         var car = request.vehicle();
-        journey.add(id, new Step(detection, Stage.DETECTION, "Entrance camera · scan at " + scenario.entranceGateId()));
+        journey.add(id, new Step(detection, Stage.DETECTION, "Entrance camera · scan at " + request.entranceGateId()));
         journey.add(id, new Step(detection, Stage.DETECTION, "Plate captured · " + car.plateNumber() + " / " + car.countryCode()));
         journey.add(id, new Step(detection, Stage.DETECTION, "Dimensions · " + size.lengthMm() + " × "
                 + size.widthMm() + " × " + size.heightMm() + " mm"));
@@ -537,10 +591,10 @@ final class TrafficRun implements AutoCloseable {
     private void enter(TrafficScenario.Flow flow, Hall hall, String plate) {
         Visit visit;
         try {
-            visit = admit(plate, "US", flow.cameraDimensions(), vehicle ->
+            visit = admit(entranceFor(flow), exitFor(flow), plate, "US", flow.cameraDimensions(), vehicle ->
                     new EntryRequest(UUID.randomUUID(), vehicle, flow.flightNumber(), hall, flow.airline(), null,
                             flow.membershipNumber(), flow.chargingRequired(), flow.accessibilityRequired(),
-                            flow.tariffOptionId(), scenario.entranceGateId()), flow.parkingSeconds(), flow.toExitSeconds(), flow.scenarioName());
+                            flow.tariffOptionId(), entranceFor(flow)), flow.parkingSeconds(), flow.toExitSeconds(), flow.scenarioName());
         } catch (ParkingException refusal) {
             if (refusal.code() == ErrorCode.DEVICE_FAILURE) throw refusal;
             synchronized (this) {
@@ -565,10 +619,11 @@ final class TrafficRun implements AutoCloseable {
         var entry = visit.entry();
         long delay = scenario.gatePassageSeconds();
         Instant due = openEntrance(entry.sessionId(), delay);
-        scenarioVisits.add(entry.sessionId());
-        entering = true;
+        scenarioVisits.put(entry.sessionId(), visit.vehicle());
+        String gateId = entranceFor(entry.sessionId());
+        entering.add(gateId);
         Runnable cross = () -> {
-            entering = false;
+            entering.remove(gateId);
             confirmEntrance(entry.sessionId(), visit.vehicle());
             driveToBay(visit, seconds, detour, dwell, patrol);
             resumeWaiting();
@@ -644,28 +699,30 @@ final class TrafficRun implements AutoCloseable {
             return;
         }
         var due = approachExit(visit.entry().sessionId(), visit.toExitSeconds(), () -> {
-            exitQueue.addLast(visit);
-            startNextExit();
+            String gateId = exitFor(visit.entry().sessionId());
+            exitQueues.get(gateId).addLast(visit);
+            startNextExit(gateId);
         });
         checkIfLate(visit, AlertView.Type.EXIT_TIMEOUT, session(visit).exitDeadline(), due);
     }
 
-    // Serialize reads and passage on the shared exit even while draining.
-    private void startNextExit() {
-        if (exiting || exitQueue.isEmpty()) return;
-        var visit = exitQueue.removeFirst();
+    // Serialize each lane independently; one busy or blocked exit must not hold up another.
+    private void startNextExit(String gateId) {
+        var queue = exitQueues.get(gateId);
+        if (exiting.contains(gateId) || queue.isEmpty()) return;
+        var visit = queue.removeFirst();
         try {
             var session = readExit(visit.vehicle(), visit.entry().sessionId());
             if (session.amountDue().signum() > 0) {
                 checkClosing();
                 var payment = core.payAtExit(new PaymentRequest(UUID.randomUUID(), session.sessionId(), session.amountDue(),
-                        session.currency(), PaymentMethod.CARD), scenario.exitGateId());
+                        session.currency(), PaymentMethod.CARD), gateId);
                 if (payment.status() != PaymentStatus.PAID)
                     throw new ParkingException(ErrorCode.PAYMENT_REQUIRED, "Simulated payment declined");
             }
             long delay = scenario.gatePassageSeconds();
             Instant due = openExit(session.sessionId(), delay);
-            exiting = true;
+            exiting.add(gateId);
             Runnable cross = () -> {
                 try {
                     confirmExit(session.sessionId(), visit.vehicle());
@@ -673,7 +730,7 @@ final class TrafficRun implements AutoCloseable {
                     recordBlockedExit(visit, refusal);
                 }
                 // A revoked passage is an unresolved visit, not a failed traffic worker.
-                exiting = false;
+                exiting.remove(gateId);
                 finishExit(visit);
             };
             if (delay == 0) cross.run();
@@ -691,51 +748,63 @@ final class TrafficRun implements AutoCloseable {
 
     private void finishExit(Visit visit) {
         finishVisit(visit);
-        if (!exitQueue.isEmpty()) schedule.at(clock.instant(), VEHICLE, this::startNextExit);
+        String gateId = exitFor(visit.entry().sessionId());
+        if (!exitQueues.get(gateId).isEmpty()) schedule.at(clock.instant(), VEHICLE, () -> startNextExit(gateId));
     }
 
     private Instant openEntrance(UUID sessionId, long delay) {
         checkClosing();
         journey.add(sessionId, new Step(clock.instant(), Stage.ENTRANCE, "Requesting entrance gate opening"));
-        core.requestEntrance(sessionId, scenario.entranceGateId());
-        if (!entranceGate.isOpen()) throw new IllegalStateException("Entrance did not open");
+        String gateId = entranceFor(sessionId);
+        core.requestEntrance(sessionId, gateId);
+        if (!entrances.get(gateId).gate().isOpen()) throw new IllegalStateException("Entrance did not open");
         var now = clock.instant();
         var due = now.plusSeconds(delay);
-        journey.add(sessionId, new Step(now, Stage.OPEN, "Entrance gate opened · " + scenario.entranceGateId(), due));
+        journey.add(sessionId, new Step(now, Stage.OPEN, "Entrance gate opened · " + gateId, due));
         return due;
     }
 
     private void confirmEntrance(UUID sessionId, Vehicle vehicle) {
         checkClosing();
-        entryTerminal.simulateEntrancePassage(sessionId, vehicle);
+        var lane = entrances.get(entranceFor(sessionId));
+        lane.terminal().simulateEntrancePassage(sessionId, vehicle);
         verifyDevices();
         journey.add(sessionId, new Step(clock.instant(), Stage.CROSSING, "Vehicle crossed entrance"));
-        if (entranceGate.isOpen()) throw new IllegalStateException("Entrance stayed open after crossing");
+        if (lane.gate().isOpen()) throw new IllegalStateException("Entrance stayed open after crossing");
         journey.add(sessionId, new Step(clock.instant(), Stage.TO_BAY, "Entrance gate closed after crossing"));
     }
 
-    SessionView scanExit(String plate, String country) {
+    SessionView scanExit(String plate, String country) { return scanExit(scenario.exitGateId(), plate, country); }
+
+    SessionView scanExit(String gateId, String plate, String country) {
         checkClosing();
+        requireLane(exits, gateId, "exit");
         startDevices();
-        if (exiting) throw new ParkingException(ErrorCode.INVALID_STATE, "Exit gate occupied by a crossing vehicle");
-        var match = matchExit(plate, country);
+        if (exiting.contains(gateId)) throw new ParkingException(ErrorCode.INVALID_STATE, "Exit gate occupied by a crossing vehicle");
+        for (var visit : scenarioVisits.entrySet()) {
+            if (visit.getValue().plateNumber().equalsIgnoreCase(plate) && visit.getValue().countryCode().equalsIgnoreCase(country)
+                    && !exitFor(visit.getKey()).equals(gateId))
+                throw new ParkingException(ErrorCode.INVALID_STATE, "Automatic visit is travelling to " + exitFor(visit.getKey()));
+        }
+        var match = matchExit(gateId, plate, country);
+        exitRoutes.put(match.sessionId(), gateId);
         // An observed plate supersedes estimated travel. Automatic trips still need their exit task.
         var arrival = approachingExit.remove(match.sessionId());
-        if (arrival != null && !scenarioVisits.contains(match.sessionId())) schedule.cancelVehicle(arrival);
+        if (arrival != null && !scenarioVisits.containsKey(match.sessionId())) schedule.cancelVehicle(arrival);
         return match;
     }
 
-    private SessionView matchExit(String plate, String country) {
+    private SessionView matchExit(String gateId, String plate, String country) {
         var scan = clock.instant();
-        var match = exitSensor.readApproach(core, plate, country);
-        journey.add(match.sessionId(), new Step(scan, Stage.EXIT, "Exit reader · " + scenario.exitGateId() + " · scanning plate"));
+        var match = exits.get(gateId).sensor().readApproach(core, plate, country);
+        journey.add(match.sessionId(), new Step(scan, Stage.EXIT, "Exit reader · " + gateId + " · scanning plate"));
         journey.add(match.sessionId(), new Step(clock.instant(), Stage.EXIT, "Exit plate matched · " + plate));
         return match;
     }
 
     private SessionView readExit(Vehicle vehicle, UUID expectedSession) {
         checkClosing();
-        var bill = matchExit(vehicle.plateNumber(), vehicle.countryCode());
+        var bill = matchExit(exitFor(expectedSession), vehicle.plateNumber(), vehicle.countryCode());
         if (!bill.sessionId().equals(expectedSession))
             throw new ParkingException(ErrorCode.INVALID_REQUEST, "Exit reader identified a different visit");
         return bill;
@@ -744,11 +813,12 @@ final class TrafficRun implements AutoCloseable {
     private Instant openExit(UUID sessionId, long delay) {
         checkClosing();
         journey.add(sessionId, new Step(clock.instant(), Stage.EXIT, "Checking payment, security and exit deadline"));
-        core.requestExit(sessionId, scenario.exitGateId());
-        if (!exitGate.isOpen()) throw new IllegalStateException("Exit did not open");
+        String gateId = exitFor(sessionId);
+        core.requestExit(sessionId, gateId);
+        if (!exits.get(gateId).gate().isOpen()) throw new IllegalStateException("Exit did not open");
         var now = clock.instant();
         var due = now.plusSeconds(delay);
-        journey.add(sessionId, new Step(now, Stage.EXIT_OPEN, "Exit gate open · passage authorized", due));
+        journey.add(sessionId, new Step(now, Stage.EXIT_OPEN, "Exit gate open · " + gateId + " · passage authorized", due));
         return due;
     }
 
@@ -757,34 +827,52 @@ final class TrafficRun implements AutoCloseable {
         // Core uses this monitor for authorization withdrawal too. Keep the driver's
         // final check and observation together so a concurrent patrol decision cannot
         // close the barrier between them. Real sensor events still go directly to Core.
+        String gateId = exitFor(sessionId);
+        var lane = exits.get(gateId);
         synchronized (core) {
             requireOpenExit(sessionId);
             try {
                 // A previously opened gate may now have an expired deadline or new debt.
-                core.requestExit(sessionId, scenario.exitGateId());
+                core.requestExit(sessionId, gateId);
             } catch (ParkingException refusal) {
-                if (exitGate.operationalStatus() == DeviceView.Status.ONLINE)
-                    exitGate.command(mia.parking.domain.GateCommand.CLOSE);
+                if (lane.gate().operationalStatus() == DeviceView.Status.ONLINE)
+                    lane.gate().command(mia.parking.domain.GateCommand.CLOSE);
                 throw refusal;
             }
             requireOpenExit(sessionId);
-            exitSensor.simulateExit(sessionId, vehicle);
+            lane.sensor().simulateExit(sessionId, vehicle);
             verifyDevices();
-            if (exitGate.isOpen() || session(sessionId).status() != SessionStatus.CLOSED)
+            if (lane.gate().isOpen() || session(sessionId).status() != SessionStatus.CLOSED)
                 throw new IllegalStateException("Physical exit did not close the gate and visit");
         }
         journey.add(sessionId, new Step(clock.instant(), Stage.PASSED, "Exit sensor confirmed passage · gate closed"));
-        log(vehicle.plateNumber() + " closed at " + scenario.exitGateId());
+        log(vehicle.plateNumber() + " closed at " + gateId);
     }
 
     private void requireOpenExit(UUID sessionId) {
-        if (!exitGate.isOpen() || !matched(scenario.exitGateId(), sessionId))
+        if (!exits.get(exitFor(sessionId)).gate().isOpen() || !matched(exitFor(sessionId), sessionId))
             throw new ParkingException(ErrorCode.INVALID_STATE,
                     "Exit authorization changed; read the plate and request release again after review");
     }
 
     SessionView continueSession(UUID sessionId, SessionStatus expected) {
         return continueSession(sessionId, expected, false);
+    }
+
+    SessionView passExit(UUID sessionId, SessionStatus expected, String gateId) {
+        requireLane(exits, gateId, "exit");
+        if (expected != SessionStatus.AWAITING_EXIT && expected != SessionStatus.CANCELLED)
+            throw new ParkingException(ErrorCode.INVALID_STATE, "Select a departing visit");
+        if (!matched(gateId, sessionId))
+            throw new ParkingException(ErrorCode.INVALID_STATE, "Read this vehicle's plate at the selected exit first");
+        if (driving(sessionId))
+            throw new ParkingException(ErrorCode.INVALID_STATE, "Wait for this vehicle's scheduled journey to finish");
+        exitRoutes.put(sessionId, gateId);
+        return continueSession(sessionId, expected, false);
+    }
+
+    private static void requireLane(Map<String, ?> lanes, String id, String role) {
+        if (!lanes.containsKey(id)) throw new ParkingException(ErrorCode.INVALID_REQUEST, "Unknown simulated " + role + ": " + id);
     }
 
     private SessionView continueSession(UUID sessionId, SessionStatus expected, boolean drive) {
@@ -811,6 +899,11 @@ final class TrafficRun implements AutoCloseable {
                         throw new ParkingException(ErrorCode.DEADLINE_EXCEEDED, "The arrival window has closed");
                     requireOnlineBay(current.spaceId());
                     if (details.entrancePassedAt() == null) {
+                        String gateId = details.originalRequest().entranceGateId();
+                        if (gateId != null) {
+                            requireLane(entrances, gateId, "entrance");
+                            entranceRoutes.put(sessionId, gateId);
+                        }
                         openEntrance(sessionId, 0);
                         confirmEntrance(sessionId, vehicle);
                     }

@@ -161,15 +161,15 @@ final class HistoryBillingPanel extends JPanel {
         JPanel reader = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 4));
         reader.add(new JLabel("Exit gate")); reader.add(fixedExitGate); reader.add(exitGate);
         exitGate.setPrototypeDisplayValue("EXIT-0000");
-        updateExitGates(runtime == null ? List.of() : List.of(runtime.exitGateId()));
+        updateExitGates(runtime == null ? List.of() : runtime.exitGateIds());
         reader.add(new JLabel("Observed plate")); reader.add(plate);
         reader.add(new JLabel("Country")); reader.add(country); reader.add(read);
         read.addActionListener(e -> {
             String gate = (String) exitGate.getSelectedItem(), number = plate.getText().strip(), region = country.getText().strip();
             if (gate == null || commandPending) return;
             commandPending = true; updateButtons();
-            tasks.submitAsync(() -> runtime != null && gate.equals(runtime.exitGateId())
-                    ? runtime.scanExit(number, region)
+            tasks.submitAsync(() -> runtime != null && runtime.exitGateIds().contains(gate)
+                    ? runtime.scanExit(gate, number, region)
                     : CompletableFuture.completedFuture(service.readExitPlate(gate, number, region)), bill -> {
                 for (int i = 0; i < visits.size(); i++) {
                     if (visits.get(i).view().sessionId().equals(bill.sessionId())) {
@@ -266,7 +266,7 @@ final class HistoryBillingPanel extends JPanel {
             List<String> gates = service.getDevices().stream().filter(d -> d.deviceType() == DeviceView.DeviceType.EXIT_SENSOR)
                     .map(DeviceView::locationId).filter(service.getGateIds()::contains).distinct().sorted().toList();
             var availableGates = new TreeSet<>(gates);
-            if (runtime != null) availableGates.add(runtime.exitGateId());
+            if (runtime != null) availableGates.addAll(runtime.exitGateIds());
             return new Data(List.copyOf(rows), List.copyOf(bills), List.copyOf(availableGates));
         }, data -> {
             refreshing = false;
@@ -337,7 +337,7 @@ final class HistoryBillingPanel extends JPanel {
     }
     private void updateButtons() {
         VisitRow row = selectedVisit();
-        boolean canSimulateSelectedGate = runtime == null || runtime.exitGateId().equals(exitGate.getSelectedItem());
+        boolean canSimulateSelectedGate = runtime == null || runtime.exitGateIds().contains(exitGate.getSelectedItem());
         boolean canPay = row != null && (row.view().status() == SessionStatus.AWAITING_EXIT
                 || row.view().status() == SessionStatus.CLOSED || row.view().status() == SessionStatus.CANCELLED);
         boolean matching = runtime == null || row != null
@@ -352,7 +352,7 @@ final class HistoryBillingPanel extends JPanel {
                 && canPassExit(row.view(), row.details()));
         passExitButton.setToolTipText(continuation == null ? "Device runtime is not connected."
                 : !canSimulateSelectedGate ? "This lane uses its own passage sensor."
-                : "Checks approval again and records passage at the configured simulation exit.");
+                : "Checks approval again and records passage at the selected exit.");
         var invoice = selectedInvoice();
         settleButton.setEnabled(!commandPending && invoice != null && !invoice.paid());
     }
@@ -382,6 +382,7 @@ final class HistoryBillingPanel extends JPanel {
         UUID id = row.view().sessionId();
         SessionStatus expected = row.view().status();
         String plate = row.view().plateNumber();
+        String gate = (String) exitGate.getSelectedItem();
         commandPending = true; updateButtons();
         message.setText(plate + " · Waiting for device exit confirmation…");
         tasks.submitAsync(() -> {
@@ -389,7 +390,7 @@ final class HistoryBillingPanel extends JPanel {
             var current = operations.getSessionDetails(id);
             if (current.balance().status() != expected || !canPassExit(current.balance(), current.visit()))
                 throw new ParkingException(ErrorCode.INVALID_STATE, "Visit changed or no eligible physical exit remains. Refresh and select it again.");
-            return continuation.apply(id, expected);
+            return runtime == null ? continuation.apply(id, expected) : runtime.passExit(id, expected, gate);
         }, result -> {
             finish(plate + " · Device action completed: " + UiTheme.human(result.status()));
             refreshViews.run();

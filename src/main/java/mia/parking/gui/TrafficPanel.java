@@ -78,6 +78,9 @@ final class TrafficPanel extends JPanel {
 
     private void render() {
         var queue = runtime == null ? null : runtime.admissionQueue();
+        var queues = runtime == null ? java.util.Map.<String, Integer>of() : runtime.admissionQueues().stream()
+                .collect(java.util.stream.Collectors.toMap(TrafficSimulationRuntime.AdmissionQueue::entranceGateId,
+                        TrafficSimulationRuntime.AdmissionQueue::waitingVehicles));
         long in = crossings.stream().mapToLong(GateTraffic::entered).sum();
         long out = crossings.stream().mapToLong(GateTraffic::exited).sum();
         entered.setText(countsAvailable ? Long.toString(in) : "—");
@@ -86,7 +89,7 @@ final class TrafficPanel extends JPanel {
         mode.setText(queue == null ? "—" : queue.waitingVehicles() > 0 ? "Peak" : "Normal");
         mode.setForeground(queue != null && queue.waitingVehicles() > 0 ? new Color(0xA55A10) : UiTheme.INK);
         Object[][] rows = crossings.stream().map(gate -> new Object[]{gate.gateId(), gate.entered(), gate.exited(),
-                queue != null && queue.entranceGateId().equals(gate.gateId()) ? queue.waitingVehicles() : "—"})
+                queues.containsKey(gate.gateId()) ? queues.get(gate.gateId()) : "—"})
                 .toArray(Object[][]::new);
         if (gates.getRowCount() == rows.length) {
             for (int row = 0; row < rows.length; row++)

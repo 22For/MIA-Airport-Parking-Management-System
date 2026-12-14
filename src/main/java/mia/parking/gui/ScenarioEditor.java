@@ -40,6 +40,8 @@ final class ScenarioEditor {
         panel.add(new JScrollPane(text));
         panel.add(new JLabel("<html><b>Automatic traffic</b> · Each flow creates count vehicles. All times use simulation seconds.<br>"
                 + "Use hallId, flightNumber or airline. membershipNumber refers to a registered badge.<br>"
+                + "entranceGateIds / exitGateIds assign each airport gate a role. A flow may select entranceGateId / exitGateId.<br>"
+                + "Changing connected gate roles requires a restart; flow routes and defaults can use any connected lane.<br>"
                 + "gatePassageSeconds is the time from gate opening to sensor confirmation.<br>"
                 + "Choose vehicleKind (CAR, MOTORCYCLE, COMMERCIAL) or dimensions, never both.<br>"
                 + "<b>Guided visits</b> · guidedToBaySeconds and guidedToExitSeconds control driving time.<br>"

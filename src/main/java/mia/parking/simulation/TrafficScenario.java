@@ -15,7 +15,13 @@ import mia.parking.contract.Nullable;
 import mia.parking.domain.VehicleKind;
 
 record TrafficScenario(double speed, String entranceGateId, String exitGateId, List<Flow> flows, List<BayFault> faults,
-        int maxConcurrentVehicles, long selfTestIntervalSeconds, Long guidedToBaySeconds, Long guidedToExitSeconds, long gatePassageSeconds, int initialDepartures, boolean simulatePatrol) {
+        int maxConcurrentVehicles, long selfTestIntervalSeconds, Long guidedToBaySeconds, Long guidedToExitSeconds,
+        long gatePassageSeconds, int initialDepartures, boolean simulatePatrol,
+        List<String> entranceGateIds, List<String> exitGateIds) {
+    TrafficScenario(double speed, String entrance, String exit, List<Flow> flows, List<BayFault> faults,
+            int limit, long interval, Long toBay, Long toExit, long passage, int departures, boolean patrol) {
+        this(speed, entrance, exit, flows, faults, limit, interval, toBay, toExit, passage, departures, patrol, null, null);
+    }
     TrafficScenario(double speed, String entrance, String exit, List<Flow> flows, List<BayFault> faults,
                     int limit, long interval) {
         this(speed, entrance, exit, flows, faults, limit, interval, null, null, 0, 0, false);
@@ -29,6 +35,10 @@ record TrafficScenario(double speed, String entranceGateId, String exitGateId, L
         requireId(exitGateId, "exitGateId");
         if (entranceGateId.equals(exitGateId))
             throw new IllegalArgumentException("The entrance and exit must use different Gate IDs");
+        entranceGateIds = lanes(entranceGateIds, entranceGateId, "entranceGateIds");
+        exitGateIds = lanes(exitGateIds, exitGateId, "exitGateIds");
+        if (entranceGateIds.stream().anyMatch(exitGateIds::contains))
+            throw new IllegalArgumentException("A Gate ID must have exactly one role: entrance or exit");
         if (maxConcurrentVehicles < 0 || selfTestIntervalSeconds < 0)
             throw new IllegalArgumentException("maxConcurrentVehicles and selfTestIntervalSeconds must be nonnegative");
         if (flows == null || flows.isEmpty()) throw new IllegalArgumentException("At least one traffic flow is required");
@@ -40,6 +50,9 @@ record TrafficScenario(double speed, String entranceGateId, String exitGateId, L
         if (guidedToBaySeconds < 1 || guidedToExitSeconds < 1)
             throw new IllegalArgumentException("Guided drive times must be positive");
         for (var flow : flows) {
+            if (flow.entranceGateId() != null && !entranceGateIds.contains(flow.entranceGateId())
+                    || flow.exitGateId() != null && !exitGateIds.contains(flow.exitGateId()))
+                throw new IllegalArgumentException("Flow routes must use a configured entrance and exit");
             long last = Math.addExact(flow.startSeconds(), Math.multiplyExact(flow.arrivalIntervalSeconds(), flow.count() - 1L));
             checkTime(last, gatePassageSeconds, flow.toBaySeconds(), flow.wrongBaySeconds(), flow.parkingSeconds(), flow.toExitSeconds(), gatePassageSeconds);
         }
@@ -54,7 +67,14 @@ record TrafficScenario(double speed, String entranceGateId, String exitGateId, L
     record Flow(int count, long startSeconds, long arrivalIntervalSeconds, String hallId, @Nullable VehicleKind vehicleKind,
             long toBaySeconds, long parkingSeconds, long toExitSeconds, String tariffOptionId,
             String wrongBayId, long wrongBaySeconds, @Nullable VehicleDimensions dimensions,
-            String flightNumber, String airline, String membershipNumber, boolean chargingRequired, boolean accessibilityRequired, @Nullable String scenarioName) {
+            String flightNumber, String airline, String membershipNumber, boolean chargingRequired, boolean accessibilityRequired,
+            @Nullable String scenarioName, @Nullable String entranceGateId, @Nullable String exitGateId) {
+        Flow(int count, long start, long interval, String hall, VehicleKind kind, long toBay, long parking,
+                long toExit, String tariff, String wrongBay, long wrongSeconds, VehicleDimensions dimensions,
+                String flight, String airline, String member, boolean charging, boolean accessible, String name) {
+            this(count, start, interval, hall, kind, toBay, parking, toExit, tariff, wrongBay, wrongSeconds,
+                    dimensions, flight, airline, member, charging, accessible, name, null, null);
+        }
         Flow(int count, long startSeconds, long arrivalIntervalSeconds, String hallId, VehicleKind vehicleKind,
                 long toBaySeconds, long parkingSeconds, long toExitSeconds, String tariffOptionId,
                 String wrongBayId, long wrongBaySeconds) {
@@ -63,6 +83,8 @@ record TrafficScenario(double speed, String entranceGateId, String exitGateId, L
         }
 
         Flow {
+            if (entranceGateId != null) requireId(entranceGateId, "entranceGateId");
+            if (exitGateId != null) requireId(exitGateId, "exitGateId");
             if (scenarioName != null && (scenarioName.isBlank() || scenarioName.length() > 42
                     || scenarioName.chars().anyMatch(Character::isISOControl)))
                 throw new IllegalArgumentException("Use a scenario name of 1–42 printable characters");
@@ -86,7 +108,8 @@ record TrafficScenario(double speed, String entranceGateId, String exitGateId, L
             long next = startSeconds + arrivalIntervalSeconds * attempted;
             return new Flow(count - attempted, Math.max(0, next - elapsed), arrivalIntervalSeconds, hallId,
                     vehicleKind, toBaySeconds, parkingSeconds, toExitSeconds, tariffOptionId, wrongBayId,
-                    wrongBaySeconds, dimensions, flightNumber, airline, membershipNumber, chargingRequired, accessibilityRequired, scenarioName);
+                    wrongBaySeconds, dimensions, flightNumber, airline, membershipNumber, chargingRequired, accessibilityRequired,
+                    scenarioName, entranceGateId, exitGateId);
         }
 
         VehicleDimensions cameraDimensions() {
@@ -131,5 +154,13 @@ record TrafficScenario(double speed, String entranceGateId, String exitGateId, L
 
     private static void requireId(String value, String field) {
         if (value == null || value.isBlank()) throw new IllegalArgumentException(field + " is required");
+    }
+
+    private static List<String> lanes(List<String> ids, String defaultId, String field) {
+        if (ids == null) return List.of(defaultId);
+        for (String id : ids) requireId(id, field);
+        if (!ids.contains(defaultId) || ids.stream().distinct().count() != ids.size())
+            throw new IllegalArgumentException(field + " must contain the default Gate ID and no duplicates");
+        return List.copyOf(ids);
     }
 }

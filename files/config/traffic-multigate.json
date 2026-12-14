@@ -1,0 +1,34 @@
+{
+  "speed": 0,
+  "entranceGateId": "WEST",
+  "exitGateId": "EAST",
+  "entranceGateIds": [
+    "WEST",
+    "NORTH"
+  ],
+  "exitGateIds": [
+    "EAST",
+    "SOUTH"
+  ],
+  "gatePassageSeconds": 4,
+  "flows": [
+    {
+      "count": 2,
+      "hallId": "H1",
+      "vehicleKind": "CAR",
+      "toBaySeconds": 5,
+      "parkingSeconds": 30,
+      "toExitSeconds": 5
+    },
+    {
+      "count": 2,
+      "hallId": "H1",
+      "vehicleKind": "CAR",
+      "toBaySeconds": 5,
+      "parkingSeconds": 30,
+      "toExitSeconds": 5,
+      "entranceGateId": "NORTH",
+      "exitGateId": "SOUTH"
+    }
+  ]
+}

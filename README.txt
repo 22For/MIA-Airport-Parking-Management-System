@@ -238,6 +238,29 @@ Use Review alerts and Sessions & Billing to follow up.
 While idle, Settings > System & Simulation > Traffic configuration allows
 Import JSON, Export JSON and Apply scenario. Apply lasts until restart.
 The GUI speed control takes precedence over the standalone playback speed.
+
+Multiple entrance and exit gates:
+  java -jar project.jar files/config/airport-multigate.json files/config/pricing-operations.json files/config/traffic-multigate.json
+This separate six-bay example has two entrances (WEST, NORTH) and two exits
+(EAST, SOUTH). It does not replace the default 10,000-bay airport.
+Omit MIA_DB_URL from this run configuration for the isolated memory demo;
+otherwise the launcher recovers the existing database's airport layout.
+In the traffic JSON, entranceGateIds and exitGateIds assign every airport
+Gate ID exactly one role. entranceGateId and exitGateId select the defaults
+and must belong to their lists. Each flow may override those two defaults.
+Omitting both lists preserves the existing one-entrance/one-exit setup.
+Unknown, missing, duplicate or conflicting gate roles fail before connection.
+Changing gate roles requires restarting with the revised traffic JSON.
+While idle, the defaults and flow routes can change among connected lanes.
+New parking session offers entrance and guided-exit choices. Sessions &
+Billing reads, pays and confirms passage at the selected exit. Each lane
+queues independently; maxConcurrentVehicles still limits the whole run.
+
+Planned-stay prices in the GUI are reference prices before discounts and
+extra charges. The final bill follows the active pricing rules. With V2
+pricing-operations.json, H4 shows EUR 12 at four hours, while a 30-minute
+visitor stay costs EUR 4. V1 fixed-package charging is unchanged.
+Use Sessions & Billing to inspect actual charges and the remaining balance.
 Additional scenarios in files/config include:
   traffic-eligibility.json: five identities x three vehicle types in waves.
   On a fresh standard installation, 13 close and 2 commercial vehicles are

@@ -113,8 +113,6 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
         if (pending == null) throw new IOException("No pending arrivals for this deployment.");
         return validateScenario(pending.json());
     }
-    private final String entranceGateId;
-    private final String exitGateId;
     private final Thread worker;
     private final Map<UUID, Continuation> continuations = new LinkedHashMap<>();
     private final Deque<DeviceCommand<?>> deviceCommands = new ArrayDeque<>();
@@ -153,8 +151,6 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
         this.clock = Objects.requireNonNull(clock);
         this.monitorFailure = Objects.requireNonNull(monitorFailure);
         selfTestInterval = Duration.ofSeconds(scenario.selfTestIntervalSeconds());
-        entranceGateId = scenario.entranceGateId();
-        exitGateId = scenario.exitGateId();
         traffic = new TrafficRun(core, clock, scenario, output, () -> closing);
         if (directory != null) {
             traffic.journey.restore(directory, sessions);
@@ -261,12 +257,18 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
     }
 
     public CompletionStage<mia.parking.dto.EntryResult> guide(mia.parking.dto.EntryRequest request, DriveOptions options) {
+        return guide(request, options, exitGateId());
+    }
+
+    /** Select a connected exit; the existing entry request carries the entrance Gate ID. */
+    public CompletionStage<mia.parking.dto.EntryResult> guide(mia.parking.dto.EntryRequest request, DriveOptions options, String exitGateId) {
+        Objects.requireNonNull(request); Objects.requireNonNull(options); Objects.requireNonNull(exitGateId);
         synchronized (control) {
             requireLive();
             if (closing || state != State.IDLE && state != State.RUNNING)
                 throw new IllegalStateException("Wait until traffic is ready to accept new vehicles.");
             state = State.RUNNING;
-            return submitDeviceCommand(() -> traffic.guide(request, options));
+            return submitDeviceCommand(() -> traffic.guide(request, options, exitGateId));
         }
     }
 
@@ -288,7 +290,13 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
     public boolean entranceOpen() { return traffic.entranceOpen(); }
     public boolean exitOpen() { return traffic.exitOpen(); }
 
-    public String exitGateId() { return exitGateId; }
+    public boolean entranceOpen(UUID sessionId) { return traffic.entranceOpen(sessionId); }
+    public boolean exitOpen(UUID sessionId) { return traffic.exitOpen(sessionId); }
+    public String entranceGateId() { return traffic.scenario().entranceGateId(); }
+    public String exitGateId() { return traffic.scenario().exitGateId(); }
+    public String exitGateId(UUID sessionId) { return traffic.exitFor(sessionId); }
+    public List<String> entranceGateIds() { return traffic.entranceGateIds(); }
+    public List<String> exitGateIds() { return traffic.exitGateIds(); }
 
     public java.util.List<JourneyTrace.Step> journeySteps(UUID id) {
         return traffic.journey.snapshot(id);
@@ -301,6 +309,14 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
 
     public CompletionStage<SessionView> scanExit(String plate, String country) {
         return submitDeviceCommand(() -> traffic.scanExit(plate, country));
+    }
+
+    public CompletionStage<SessionView> scanExit(String gateId, String plate, String country) {
+        return submitDeviceCommand(() -> traffic.scanExit(gateId, plate, country));
+    }
+
+    public CompletionStage<SessionView> passExit(UUID sessionId, SessionStatus expected, String gateId) {
+        return submitDeviceCommand(() -> traffic.passExit(sessionId, expected, gateId));
     }
 
     private <T> CompletionStage<T> submitDeviceCommand(Supplier<T> action) {
@@ -318,9 +334,12 @@ public final class TrafficSimulationRuntime implements AutoCloseable {
     /** Snapshot of the simulator's admission queue. The traffic worker owns the actual deque. */
     public AdmissionQueue admissionQueue() {
         synchronized (control) {
-            return new AdmissionQueue(entranceGateId, waitingVehicles);
+            return new AdmissionQueue(entranceGateId(), waitingVehicles);
         }
     }
+
+    /** Per-lane snapshots published by the device worker for Swing readers. */
+    public List<AdmissionQueue> admissionQueues() { return traffic.admissionQueues(); }
 
     /** Cancel pending work and let the worker finish its current Core call. Call off the Swing EDT. */
     @Override public void close() {

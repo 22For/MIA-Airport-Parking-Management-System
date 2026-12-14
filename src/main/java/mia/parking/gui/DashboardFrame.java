@@ -76,6 +76,8 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     private boolean bayDialogOpening;
     private final JButton openAssignedBay = UiTheme.button("Show assigned bay", false);
     private final JComboBox<String> tariffChoice = new JComboBox<>();
+    private final JComboBox<String> entranceGateChoice = new JComboBox<>();
+    private final JComboBox<String> journeyExitChoice = new JComboBox<>();
     private final JComboBox<VehicleKind> vehicleKindChoice = new JComboBox<>(VehicleKind.values());
     private final JTextField membershipField = new JTextField(16);
     private final JTextField countryField = new JTextField("US", 5);
@@ -379,7 +381,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
                     var catalog = configuredPricing.get(); String id = Objects.toString(value, "Default");
                     String actual = id.equals("Default") ? catalog.defaultOptionId() : id;
                     catalog.options().stream().filter(o -> o.id().equals(actual)).findFirst().ifPresent(o ->
-                        setText((id.equals("Default") ? "Default: " : "") + o.id() + " / " + UiTheme.duration(o.duration()) + " / " + catalog.currency() + " " + o.price()));
+                        setText((id.equals("Default") ? "Default: " : "") + o.id() + " / " + UiTheme.duration(o.duration()) + " / reference " + catalog.currency() + " " + o.price()));
                 } return this;
             }
         });
@@ -1240,11 +1242,25 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
     private JPanel buildParkingEntryForm() {
         JPanel panel = titled("Arrival information", "Destination required. Choose a hall or enter a flight number or airline. Member details are optional.");
         JPanel body = new JPanel(new BorderLayout()); body.setBorder(new EmptyBorder(8, 14, 6, 14));
-        JPanel form = new JPanel(new GridBagLayout()); form.setOpaque(false);
+        JPanel form = new JPanel(new GridBagLayout()) {
+            @Override public Dimension getMinimumSize() { return new Dimension(0, getPreferredSize().height); }
+        };
+        form.setOpaque(false);
         GridBagConstraints c = new GridBagConstraints(); c.insets = new Insets(3, 4, 3, 8); c.anchor = GridBagConstraints.WEST;
         int row = 0;
         addField(form, c, row++, "* License plate", vehicleField);
         addField(form, c, row++, "* Country", countryField);
+        if (trafficRuntime != null) {
+            trafficRuntime.entranceGateIds().forEach(entranceGateChoice::addItem);
+            entranceGateChoice.setSelectedItem(trafficRuntime.entranceGateId());
+            trafficRuntime.exitGateIds().forEach(journeyExitChoice::addItem);
+            journeyExitChoice.setSelectedItem(trafficRuntime.exitGateId());
+            addField(form, c, row++, "Entrance gate", entranceGateChoice);
+            addField(form, c, row++, "Guided journey exit", journeyExitChoice);
+            journeyExitChoice.setToolTipText("Exit for a guided journey. Other visits choose an exit when their plate is read in Sessions & Billing.");
+            journeyExitChoice.setEnabled(guided.isSelected());
+            guided.addItemListener(e -> journeyExitChoice.setEnabled(guided.isSelected()));
+        }
         JPanel kindAndNeeds = new JPanel(new BorderLayout(6, 0));
         kindAndNeeds.setOpaque(false);
         kindAndNeeds.add(vehicleKindChoice);
@@ -1256,11 +1272,18 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         addField(form, c, row++, "Destination hall", hallChoice);
         addField(form, c, row++, "Flight (optional)", lookupField(flightField, true));
         addField(form, c, row++, "Airline (optional)", airlineField);
-        addField(form, c, row++, "Tariff package", tariffChoice);
+        addField(form, c, row++, "Planned stay option", tariffChoice);
+        tariffChoice.setToolTipText("Reference price at the planned duration, before discounts and extra charges. The final bill follows the active pricing rules.");
+        var priceNote = new JTextArea("Reference price: parking at the planned duration before discounts and extra charges. "
+                + "Final charges use the active pricing rules and actual visit. See Sessions & Billing.");
+        priceNote.setLineWrap(true); priceNote.setWrapStyleWord(true); priceNote.setEditable(false);
+        priceNote.setFocusable(false); priceNote.setOpaque(false); priceNote.setRows(3);
+        priceNote.setForeground(MUTED);
+        addField(form, c, row++, "Price reference", priceNote);
         var durationInput = new JPanel(new BorderLayout(8, 0));
         durationInput.setOpaque(false);
         durationInput.add(durationField);
-        durationInput.add(new JLabel("e.g. 1h or 2d · match package"), BorderLayout.EAST);
+        durationInput.add(new JLabel("e.g. 1h or 2d · match selected option"), BorderLayout.EAST);
         addField(form, c, row++, "Planned stay (optional)", durationInput);
         addField(form, c, row++, "Member no. (optional badge)", lookupField(membershipField, false));
         if (center != null) {
@@ -1662,8 +1685,11 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
             PricingCatalogView value = catalog.get();
             pricingPanel.add(infoLine("Active scheme", value.schemeId()));
             pricingPanel.add(infoLine("Currency", value.currency().getCurrencyCode()));
+            pricingPanel.add(infoLine("Price reference", "<html>Price at the planned duration, before discounts and extra charges.<br>"
+                    + "The active rules determine the final bill: fixed packages or actual elapsed time.<br>"
+                    + "View the calculated charge and remaining balance in Sessions &amp; Billing.</html>"));
             if (!value.rateWindows().isEmpty()) {
-                pricingPanel.add(infoLine("Base prices", "Vehicle factor at bay arrival, then member discount"));
+                pricingPanel.add(infoLine("Adjustments", "Vehicle factor at bay arrival, then member discount"));
                 for (var band : value.rateWindows())
                     pricingPanel.add(infoLine(UiTheme.human(band.vehicle()), String.format(java.util.Locale.ROOT,
                             "%02d:00–%02d:00 UTC · ×%s", band.from(), band.until(), band.factor().toPlainString())));
@@ -1671,7 +1697,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
             for (TariffOptionView option : value.options()) {
                 String duration = UiTheme.duration(option.duration());
                 String defaultMark = option.id().equals(value.defaultOptionId()) ? " · default" : "";
-                pricingPanel.add(infoLine(option.id() + defaultMark, duration + " · "
+                pricingPanel.add(infoLine(option.id() + defaultMark, duration + " · reference "
                         + value.currency().getCurrencyCode() + " " + option.price().toPlainString()));
             }
         }
@@ -1901,13 +1927,15 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
             EntryRequest request = new EntryRequest(UUID.randomUUID(),
                     new Vehicle(plate, country, (VehicleKind) vehicleKindChoice.getSelectedItem()),
                     flight, (Hall) hallChoice.getSelectedItem(), airline, parseDuration(durationField.getText().trim()),
-                    blankToNull(membershipField.getText()), chargingChoice.isSelected(), accessibleChoice.isSelected(), tariff);
+                    blankToNull(membershipField.getText()), chargingChoice.isSelected(), accessibleChoice.isSelected(), tariff,
+                    (String) entranceGateChoice.getSelectedItem());
             entrySaveButton.setEnabled(false);
             entrySaveButton.setText("Assigning…");
             entryMessage("Checking availability for " + plate + "…", UiTheme.NAVY);
             boolean follow = guided.isSelected() && center != null;
             var options = follow ? driveOptions.options() : null;
-            guiTasks.submitAsync(() -> follow ? trafficRuntime.guide(request, options)
+            String exitId = (String) journeyExitChoice.getSelectedItem();
+            guiTasks.submitAsync(() -> follow ? trafficRuntime.guide(request, options, exitId)
                     : java.util.concurrent.CompletableFuture.completedFuture(service.enter(request)), result -> {
                 entrySaveButton.setEnabled(true);
                 entrySaveButton.setText("Assign parking");

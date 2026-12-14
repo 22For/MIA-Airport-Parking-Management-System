@@ -125,6 +125,17 @@ Times in the flow and fault entries are simulated seconds. An omitted first arri
 interval defaults to zero, so a flow can start multiple vehicles at the same logical time.
 Set `tariffOptionId` to select a planned stay, or omit it to use the configured default.
 
+For multiple entrance/exit lanes, set `entranceGateIds` and `exitGateIds` in the scenario.
+Every airport Gate ID must appear exactly once; each flow can override its route using
+`entranceGateId` / `exitGateId`. See [multi-gate configuration and GUI controls](docs/MULTIGATE_TRAFFIC.md)
+and the runnable `airport-multigate.json` / `traffic-multigate.json` examples.
+The old two-gate files keep working without the lists. Each lane has its own queue and devices.
+
+GUI planned-stay prices are labelled **reference prices at the planned duration**, before
+discounts and extra charges. The final bill follows the active pricing rules. For example,
+V2 H4 shows EUR 12 for four hours, but a 30-minute visitor stay costs EUR 4; V1 still uses
+its configured fixed package. Sessions & Billing shows the calculated charge and unpaid balance.
+
 Set `maxConcurrentVehicles` to limit simultaneous simulated journeys across all flows.
 Arrivals beyond that limit wait in order before submitting an entry request. A finished
 journey frees its slot even when Core retains an incident or a visit awaiting intervention.
