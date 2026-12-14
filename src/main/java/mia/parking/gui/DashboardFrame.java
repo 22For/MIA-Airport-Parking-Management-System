@@ -984,7 +984,7 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         text.setFont(text.getFont().deriveFont(Font.BOLD, 14f));
         row.add(key, BorderLayout.WEST);
         row.add(text, BorderLayout.CENTER);
-        row.setMaximumSize(new Dimension(Integer.MAX_VALUE, 38));
+        row.setMaximumSize(new Dimension(Integer.MAX_VALUE, Math.max(38, row.getPreferredSize().height)));
         return row;
     }
 
@@ -1685,9 +1685,9 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
             PricingCatalogView value = catalog.get();
             pricingPanel.add(infoLine("Active scheme", value.schemeId()));
             pricingPanel.add(infoLine("Currency", value.currency().getCurrencyCode()));
-            pricingPanel.add(infoLine("Price reference", "<html>Price at the planned duration, before discounts and extra charges.<br>"
-                    + "The active rules determine the final bill: fixed packages or actual elapsed time.<br>"
-                    + "View the calculated charge and remaining balance in Sessions &amp; Billing.</html>"));
+            pricingPanel.add(infoLine("Price reference", "<html>Planned-stay price, before discounts and extra charges.<br>"
+                    + "Final bill follows the active package or elapsed-time rules.<br>"
+                    + "See Sessions &amp; Billing for charges and balance.</html>"));
             if (!value.rateWindows().isEmpty()) {
                 pricingPanel.add(infoLine("Adjustments", "Vehicle factor at bay arrival, then member discount"));
                 for (var band : value.rateWindows())
