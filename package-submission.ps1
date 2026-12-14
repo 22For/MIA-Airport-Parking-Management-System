@@ -30,24 +30,26 @@ try {
     New-Item -ItemType Directory -Path $miaOutput | Out-Null
     Copy-Item -LiteralPath (Join-Path $miaRoot 'target/project.jar') -Destination (Join-Path $miaOutput 'project.jar')
     Copy-Item -LiteralPath (Join-Path $miaRoot 'README.txt') -Destination (Join-Path $miaOutput 'README.txt')
-    function Write-MiaZip([string]$name, [string[]]$paths) {
+    function Write-MiaZip([string]$name, [string[]]$paths, [string[]]$supportPaths = @()) {
         $stream = [System.IO.File]::Open((Join-Path $miaOutput $name), [System.IO.FileMode]::CreateNew)
         $zip = [System.IO.Compression.ZipArchive]::new($stream, [System.IO.Compression.ZipArchiveMode]::Create)
         try {
-            foreach ($path in $paths) {
-                $entry = $zip.CreateEntry($path.Replace('\','/'), [System.IO.Compression.CompressionLevel]::Optimal)
+            foreach ($path in (@($paths) + @($supportPaths))) {
+                $archivePath = if ($path -in $supportPaths) { "files/resources/source-support/$path" } else { $path }
+                $entry = $zip.CreateEntry($archivePath.Replace('\','/'), [System.IO.Compression.CompressionLevel]::Optimal)
                 $source = [System.IO.File]::OpenRead((Join-Path $miaRoot $path))
                 $destination = $entry.Open()
                 try { $source.CopyTo($destination) } finally { $source.Dispose(); $destination.Dispose() }
             }
         } finally { $zip.Dispose(); $stream.Dispose() }
     }
-    $miaSources = @($miaTracked | Where-Object { $_ -match '^src/(main|test)/java/.+\.java$|^src/(main|test)/resources/|^docs/.+\.(md|patch)$|^(pom.xml|README.md|README.txt|FIELD_REFERENCE.md|package-submission.ps1)$' })
+    $miaSources = @($miaTracked | Where-Object { $_ -match '^src/(main|test)/java/.+\.java$' })
+    $miaSupport = @($miaTracked | Where-Object { $_ -match '^src/(main|test)/resources/|^docs/.+\.(md|patch)$|^(pom.xml|README.md|README.txt|FIELD_REFERENCE.md|package-submission.ps1)$' })
     $miaResources = @($miaTracked | Where-Object { $_ -match '^files/((config|resources)/|TEAM\.txt$)' })
     if (!$miaSources -or !$miaResources) { throw 'No tracked source/configuration files found.' }
     if ($miaSources | Where-Object { $_ -in $miaResources }) { throw 'Archive paths must be disjoint for extraction into one folder.' }
     Write-MiaZip 'sources.zip' $miaSources
-    Write-MiaZip 'files.zip' $miaResources
+    Write-MiaZip 'files.zip' $miaResources $miaSupport
     if ($DbSql) { Copy-Item -LiteralPath $DbSql -Destination (Join-Path $miaOutput 'db.sql') }
     if ($SampleDbSql) {
         $miaSampleOutput = Join-Path $miaOutput 'db.sql'
