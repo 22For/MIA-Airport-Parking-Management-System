@@ -61,38 +61,137 @@ final class DeploymentImport {
         int first = airport ? 0 : 1;
         paths[first] = pick(parent, "Import " + labels[first] + " JSON");
         if (paths[first] == null) return;
+        configurationDialog(parent, paths).setVisible(true);
+    }
+
+    /** Keep the action row outside the scrollable form, including at high display scaling. */
+    static JDialog configurationDialog(Component parent, Path[] initialPaths) {
+        if (initialPaths.length != 3) throw new IllegalArgumentException("Select airport, pricing and traffic files");
+        Path[] paths = initialPaths.clone();
+        String[] labels = {"Airport", "Pricing", "Traffic"};
+        Window owner = parent instanceof Window window ? window
+                : parent == null ? null : SwingUtilities.getWindowAncestor(parent);
+        var dialog = new JDialog(owner, "Import configuration", Dialog.ModalityType.APPLICATION_MODAL);
+        dialog.setDefaultCloseOperation(JDialog.DISPOSE_ON_CLOSE);
         var panel = new JPanel(new BorderLayout(0, 12));
-        panel.add(ScenarioEditor.message("Open an independent empty parking system in memory. Review all three files. "
-                + "The other selections start with bundled defaults. Existing visits, prices and MySQL data stay in the original window."), BorderLayout.NORTH);
-        var rows = new JPanel(new GridLayout(0, 1, 0, 6));
+        panel.setBorder(BorderFactory.createEmptyBorder(14, 16, 14, 16));
+        var form = new UiTheme.VerticalPanel();
+        var explanation = ScenarioEditor.message("Choose three matching JSON files to open a separate in-memory parking system.\n"
+                + "Current visits, prices and MySQL data remain in the original window.");
+        explanation.setRows(3);
+        explanation.setAlignmentX(Component.LEFT_ALIGNMENT);
+        explanation.setMaximumSize(new Dimension(Integer.MAX_VALUE, explanation.getPreferredSize().height));
+        form.add(explanation);
+        form.add(Box.createVerticalStrut(12));
+        var rows = new JPanel(new GridBagLayout());
+        rows.setAlignmentX(Component.LEFT_ALIGNMENT);
+        var browseButtons = new java.util.ArrayList<JButton>();
+        var feedback = ScenarioEditor.message("Ready. Check the airport, pricing and traffic selections before importing.");
+        feedback.setRows(2);
+        feedback.setForeground(UiTheme.MUTED);
         for (int i = 0; i < paths.length; i++) {
             final int index = i;
-            var row = new JPanel(new BorderLayout(12, 0));
             var field = new JTextField(paths[i].toString(), 34);
+            field.setName(labels[i] + " configuration");
             field.setEditable(false);
+            field.setCaretPosition(0);
+            field.setToolTipText(paths[i].toAbsolutePath().toString());
+            var label = new JLabel(labels[i]);
+            label.setLabelFor(field);
             var browse = UiTheme.button("Browse…", false);
+            browseButtons.add(browse);
             browse.addActionListener(e -> {
-                var file = pick(panel, "Choose " + labels[index] + " JSON");
-                if (file != null) { paths[index] = file; field.setText(file.toString()); }
-            });
-            row.add(new JLabel(labels[i]), BorderLayout.WEST);
-            row.add(field);
-            row.add(browse, BorderLayout.EAST);
-            rows.add(row);
-        }
-        panel.add(rows);
-        if (JOptionPane.showOptionDialog(parent, panel, "Import configuration", JOptionPane.OK_CANCEL_OPTION,
-                JOptionPane.PLAIN_MESSAGE, null, new String[]{"Open in memory", "Cancel"}, "Cancel") != 0) return;
-        new SwingWorker<DashboardApplication, Void>() {
-            protected DashboardApplication doInBackground() throws Exception { return open(paths[0], paths[1], paths[2]); }
-            protected void done() {
-                try { ParkingDashboardApp.show(get()); }
-                catch (Exception ex) {
-                    var cause = ex.getCause() == null ? ex : ex.getCause();
-                    JOptionPane.showMessageDialog(parent, ScenarioEditor.message(cause.getMessage()),
-                            "Configuration rejected", JOptionPane.ERROR_MESSAGE);
+                var file = pick(dialog, "Choose " + labels[index] + " JSON");
+                if (file != null) {
+                    paths[index] = file;
+                    field.setText(file.toString());
+                    field.setCaretPosition(0);
+                    field.setToolTipText(file.toAbsolutePath().toString());
+                    feedback.setText("Selection updated. Choose Import & open when all three files match.");
+                    feedback.setForeground(UiTheme.MUTED);
+                    feedback.setCaretPosition(0);
                 }
-            }
-        }.execute();
+            });
+            var c = new GridBagConstraints();
+            c.gridy = i;
+            c.gridx = 0;
+            c.anchor = GridBagConstraints.WEST;
+            c.insets = new Insets(4, 0, 4, 10);
+            rows.add(label, c);
+            c.gridx = 1;
+            c.weightx = 1;
+            c.fill = GridBagConstraints.HORIZONTAL;
+            rows.add(field, c);
+            c.gridx = 2;
+            c.weightx = 0;
+            c.insets = new Insets(4, 0, 4, 0);
+            rows.add(browse, c);
+        }
+        form.add(rows);
+        var formScroll = new JScrollPane(form, ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED,
+                ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
+        formScroll.setBorder(BorderFactory.createEmptyBorder());
+        panel.add(formScroll, BorderLayout.CENTER);
+
+        var confirm = UiTheme.button("Import & open", true);
+        var cancel = UiTheme.button("Cancel", false);
+        var actions = new JPanel(new FlowLayout(FlowLayout.TRAILING, 8, 0));
+        actions.add(cancel);
+        actions.add(confirm);
+        var footer = new JPanel(new BorderLayout(0, 8));
+        var feedbackScroll = new JScrollPane(feedback, ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED,
+                ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
+        feedbackScroll.setBorder(BorderFactory.createEmptyBorder());
+        footer.add(feedbackScroll, BorderLayout.CENTER);
+        footer.add(actions, BorderLayout.SOUTH);
+        panel.add(footer, BorderLayout.SOUTH);
+        cancel.addActionListener(e -> dialog.dispose());
+        java.util.function.Consumer<Boolean> busy = value -> {
+            confirm.setEnabled(!value);
+            cancel.setEnabled(!value);
+            for (JButton browse : browseButtons) browse.setEnabled(!value);
+            dialog.setDefaultCloseOperation(value ? JDialog.DO_NOTHING_ON_CLOSE : JDialog.DISPOSE_ON_CLOSE);
+            dialog.setCursor(Cursor.getPredefinedCursor(value ? Cursor.WAIT_CURSOR : Cursor.DEFAULT_CURSOR));
+        };
+        confirm.addActionListener(event -> {
+            // Capture one reviewed selection. File validation and Core creation run off the EDT.
+            Path[] chosen = paths.clone();
+            busy.accept(true);
+            feedback.setForeground(UiTheme.MUTED);
+            feedback.setText("Validating files and opening the new parking system…");
+            feedback.setCaretPosition(0);
+            new SwingWorker<DashboardApplication, Void>() {
+                protected DashboardApplication doInBackground() throws Exception {
+                    return open(chosen[0], chosen[1], chosen[2]);
+                }
+                protected void done() {
+                    try {
+                        DashboardApplication application = get();
+                        dialog.dispose();
+                        ParkingDashboardApp.show(application);
+                    } catch (Exception ex) {
+                        var cause = ex.getCause() == null ? ex : ex.getCause();
+                        feedback.setForeground(UiTheme.RED);
+                        feedback.setText("Import failed: " + java.util.Objects.toString(cause.getMessage(), cause.toString()));
+                        feedback.setCaretPosition(0);
+                        busy.accept(false);
+                    }
+                }
+            }.execute();
+        });
+        dialog.setContentPane(panel);
+        dialog.getRootPane().setDefaultButton(confirm);
+        dialog.getRootPane().registerKeyboardAction(e -> { if (cancel.isEnabled()) dialog.dispose(); },
+                KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_ESCAPE, 0), JComponent.WHEN_IN_FOCUSED_WINDOW);
+        UiTheme.apply(panel);
+        rows.setMaximumSize(new Dimension(Integer.MAX_VALUE, rows.getPreferredSize().height));
+        dialog.pack();
+        Rectangle screen = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
+        int width = Math.min(Math.max(700, dialog.getWidth()), Math.max(320, screen.width - 32));
+        int height = Math.min(Math.max(370, dialog.getHeight()), Math.max(240, screen.height - 48));
+        dialog.setSize(width, height);
+        dialog.setMinimumSize(new Dimension(Math.min(560, width), Math.min(300, height)));
+        dialog.setLocationRelativeTo(parent);
+        return dialog;
     }
 }
