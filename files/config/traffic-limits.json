@@ -1,0 +1,56 @@
+{
+  "speed": 0,
+  "simulatePatrol": false,
+  "initialDepartures": 0,
+  "gatePassageSeconds": 4,
+  "maxConcurrentVehicles": 20,
+  "selfTestIntervalSeconds": 120,
+  "entranceGateId": "IN",
+  "exitGateId": "OUT",
+  "flows": [
+    {
+      "count": 1,
+      "startSeconds": 0,
+      "arrivalIntervalSeconds": 55,
+      "hallId": "H1",
+      "vehicleKind": "CAR",
+      "toBaySeconds": 45,
+      "parkingSeconds": 90,
+      "toExitSeconds": 60,
+      "scenarioName": "On time"
+    },
+    {
+      "count": 1,
+      "startSeconds": 40,
+      "hallId": "H1",
+      "vehicleKind": "CAR",
+      "toBaySeconds": 300,
+      "parkingSeconds": 900,
+      "toExitSeconds": 60,
+      "scenarioName": "Arrival timeout"
+    },
+    {
+      "count": 1,
+      "startSeconds": 50,
+      "hallId": "H2",
+      "vehicleKind": "CAR",
+      "toBaySeconds": 45,
+      "parkingSeconds": 600,
+      "toExitSeconds": 930,
+      "scenarioName": "Exit timeout"
+    },
+    {
+      "count": 1,
+      "startSeconds": 120,
+      "arrivalIntervalSeconds": 9,
+      "hallId": "H6",
+      "vehicleKind": "CAR",
+      "toBaySeconds": 30,
+      "parkingSeconds": 3670,
+      "toExitSeconds": 40,
+      "tariffOptionId": "H1",
+      "scenarioName": "Overtime · 1 h tariff"
+    }
+  ],
+  "faults": []
+}

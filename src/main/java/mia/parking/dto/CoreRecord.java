@@ -27,14 +27,19 @@ import mia.parking.contract.Nullable;
 public sealed interface CoreRecord {
     UUID id(); Instant at(); long sequence();
     enum IncidentType { WRONG_BAY, ACCESSIBILITY_MISUSE, LATE_EXIT, NO_SHOW, UNAUTHORIZED_ENTRY, ENTRY_GATE_FAILURE, SECURITY_REPORT }
-    enum Action { ACKNOWLEDGE, CONFIRM_FINE, CLEAR, EXTEND_EXIT }
+    enum Action { ACKNOWLEDGE, CONFIRM_FINE, WAIVE_FINE, CLEAR, EXTEND_EXIT }
     enum Capacity { NORMAL, WARNING, SUSPENDED }
     record Traffic(UUID id, Instant at, long sequence, UUID eventId, @Nullable UUID sessionId, String gateId,
             Instant occurredAt, boolean passed, boolean authorized, boolean arrivalDeadlineAdjusted) implements CoreRecord {
         public Traffic { base(id, at, sequence); Objects.requireNonNull(eventId); text(gateId); Objects.requireNonNull(occurredAt); }
     }
     record Incident(UUID id, Instant at, long sequence, IncidentType type, @Nullable UUID eventId, @Nullable UUID sessionId,
-            @Nullable String spaceId, @Nullable String deviceId, @Nullable Vehicle vehicle, String detail) implements CoreRecord {
+            @Nullable String spaceId, @Nullable String deviceId, @Nullable Vehicle vehicle, String detail,
+            @Nullable UUID reviewId) implements CoreRecord {
+        public Incident(UUID id, Instant at, long sequence, IncidentType type, UUID eventId, UUID sessionId,
+                String spaceId, String deviceId, Vehicle vehicle, String detail) {
+            this(id, at, sequence, type, eventId, sessionId, spaceId, deviceId, vehicle, detail, null);
+        }
         public Incident { base(id, at, sequence); Objects.requireNonNull(type); text(detail); }
     }
     record Decision(UUID id, Instant at, long sequence, UUID incidentId, int expectedVersion, Action action,

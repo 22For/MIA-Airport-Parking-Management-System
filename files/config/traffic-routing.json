@@ -1,0 +1,80 @@
+{
+  "speed": 0,
+  "simulatePatrol": false,
+  "initialDepartures": 0,
+  "gatePassageSeconds": 4,
+  "maxConcurrentVehicles": 20,
+  "selfTestIntervalSeconds": 120,
+  "entranceGateId": "IN",
+  "exitGateId": "OUT",
+  "flows": [
+    {
+      "count": 1,
+      "startSeconds": 0,
+      "arrivalIntervalSeconds": 55,
+      "vehicleKind": "CAR",
+      "toBaySeconds": 45,
+      "parkingSeconds": 90,
+      "toExitSeconds": 60,
+      "scenarioName": "Hall H1",
+      "hallId": "H1"
+    },
+    {
+      "count": 1,
+      "startSeconds": 10,
+      "arrivalIntervalSeconds": 55,
+      "vehicleKind": "CAR",
+      "toBaySeconds": 45,
+      "parkingSeconds": 90,
+      "toExitSeconds": 60,
+      "scenarioName": "Departure",
+      "flightNumber": "MIA101"
+    },
+    {
+      "count": 1,
+      "startSeconds": 20,
+      "arrivalIntervalSeconds": 55,
+      "vehicleKind": "CAR",
+      "toBaySeconds": 45,
+      "parkingSeconds": 90,
+      "toExitSeconds": 60,
+      "scenarioName": "Arrival",
+      "flightNumber": "MIA105"
+    },
+    {
+      "count": 1,
+      "startSeconds": 30,
+      "arrivalIntervalSeconds": 55,
+      "vehicleKind": "CAR",
+      "toBaySeconds": 45,
+      "parkingSeconds": 90,
+      "toExitSeconds": 60,
+      "scenarioName": "Airline",
+      "airline": "Demo Air"
+    },
+    {
+      "count": 1,
+      "startSeconds": 40,
+      "arrivalIntervalSeconds": 55,
+      "vehicleKind": "CAR",
+      "toBaySeconds": 45,
+      "parkingSeconds": 90,
+      "toExitSeconds": 60,
+      "scenarioName": "Unknown flight",
+      "flightNumber": "NONE999"
+    },
+    {
+      "count": 1,
+      "startSeconds": 50,
+      "arrivalIntervalSeconds": 55,
+      "vehicleKind": "CAR",
+      "toBaySeconds": 45,
+      "parkingSeconds": 90,
+      "toExitSeconds": 60,
+      "scenarioName": "Invalid badge",
+      "hallId": "H1",
+      "membershipNumber": "UNKNOWN"
+    }
+  ],
+  "faults": []
+}

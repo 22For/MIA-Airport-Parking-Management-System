@@ -16,6 +16,20 @@ public final class SimulationClock extends Clock {
     private Instant virtualAnchor;
     private Instant realAnchor;
     private double speedFactor;
+    private boolean paused;
+
+    public synchronized boolean isPaused() { return paused; }
+
+    public synchronized void pause() {
+        virtualAnchor = instant();
+        paused = true;
+    }
+
+    public synchronized void resume() {
+        if (!paused) return;
+        realAnchor = source.instant();
+        paused = false;
+    }
 
     public SimulationClock(Clock source, Instant virtualStart, double speedFactor) {
         this.source = Objects.requireNonNull(source, "source");
@@ -25,6 +39,7 @@ public final class SimulationClock extends Clock {
     }
 
     @Override public synchronized Instant instant() {
+        if (paused) return virtualAnchor;
         long elapsedMillis = Duration.between(realAnchor, source.instant()).toMillis();
         double scaledMillis = elapsedMillis * speedFactor;
         if (scaledMillis >= Long.MAX_VALUE || scaledMillis <= Long.MIN_VALUE)
@@ -36,7 +51,9 @@ public final class SimulationClock extends Clock {
 
     @Override public synchronized SimulationClock withZone(ZoneId zone) {
         if (getZone().equals(zone)) return this;
-        return new SimulationClock(source.withZone(zone), instant(), speedFactor);
+        var copy = new SimulationClock(source.withZone(zone), instant(), speedFactor);
+        if (paused) copy.pause();
+        return copy;
     }
 
     public synchronized void setVirtualStart(Instant virtualStart) {

@@ -1,0 +1,56 @@
+[
+  {
+    "flightNumber": "MIA701",
+    "airline": "Coastal",
+    "hall": {
+      "id": "H1"
+    },
+    "scheduledAt": "2027-01-31T12:00:00Z",
+    "departure": true
+  },
+  {
+    "flightNumber": "MIA702",
+    "airline": "Coastal",
+    "hall": {
+      "id": "H2"
+    },
+    "scheduledAt": "2027-01-31T13:00:00Z",
+    "departure": false
+  },
+  {
+    "flightNumber": "MIA703",
+    "airline": "Coastal",
+    "hall": {
+      "id": "H3"
+    },
+    "scheduledAt": "2027-01-31T14:00:00Z",
+    "departure": true
+  },
+  {
+    "flightNumber": "MIA704",
+    "airline": "Coastal",
+    "hall": {
+      "id": "H4"
+    },
+    "scheduledAt": "2027-01-31T15:00:00Z",
+    "departure": false
+  },
+  {
+    "flightNumber": "MIA705",
+    "airline": "Coastal",
+    "hall": {
+      "id": "H5"
+    },
+    "scheduledAt": "2027-01-31T16:00:00Z",
+    "departure": true
+  },
+  {
+    "flightNumber": "MIA706",
+    "airline": "Coastal",
+    "hall": {
+      "id": "H6"
+    },
+    "scheduledAt": "2027-01-31T17:00:00Z",
+    "departure": false
+  }
+]

@@ -11,12 +11,20 @@ import java.util.Objects;
 
 /** Immutable pricing selector snapshot for the GUI. */
 public record PricingCatalogView(String schemeId, Currency currency, String defaultOptionId,
-                                 List<TariffOptionView> options) {
+                                 List<TariffOptionView> options, List<RateWindow> rateWindows) {
+    public record RateWindow(mia.parking.domain.VehicleKind vehicle, int from, int until,
+                             java.math.BigDecimal factor) {}
+
+    public PricingCatalogView(String schemeId, Currency currency, String defaultOptionId,
+                              List<TariffOptionView> options) {
+        this(schemeId, currency, defaultOptionId, options, List.of());
+    }
     public PricingCatalogView {
         Objects.requireNonNull(schemeId, "schemeId");
         Objects.requireNonNull(currency, "currency");
         Objects.requireNonNull(defaultOptionId, "defaultOptionId");
         options = List.copyOf(options);
+        rateWindows = List.copyOf(rateWindows);
         var ids = new HashSet<String>();
         for (var option : options) {
             if (!ids.add(option.id())) throw new IllegalArgumentException("Duplicate tariff option");

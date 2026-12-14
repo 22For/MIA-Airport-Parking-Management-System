@@ -1,0 +1,24 @@
+{
+  "speed": 0,
+  "simulatePatrol": false,
+  "initialDepartures": 0,
+  "gatePassageSeconds": 4,
+  "maxConcurrentVehicles": 20,
+  "selfTestIntervalSeconds": 120,
+  "entranceGateId": "IN",
+  "exitGateId": "OUT",
+  "flows": [
+    {
+      "count": 1,
+      "startSeconds": 0,
+      "arrivalIntervalSeconds": 55,
+      "hallId": "H1",
+      "vehicleKind": "CAR",
+      "toBaySeconds": 20,
+      "parkingSeconds": 75,
+      "toExitSeconds": 22,
+      "scenarioName": "Visitor parking"
+    }
+  ],
+  "faults": []
+}

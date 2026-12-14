@@ -1,3 +1,5 @@
+<!-- Team members: Yanli Zhang (2026248006), Zhuoyan Zhu (2026248025), Meizhu Pan (2026248067) -->
+
 # Geographic parking configuration
 
 The official project description (Parking Zones, page 2) describes geographical areas near halls. Each area contains the different parking categories in the same proportions. A Zone is not a synonym for an employee, commercial or long-stay category.
@@ -25,7 +27,7 @@ Core first filters out unavailable, disabled, unsuitable or capacity-suspended c
 - The old 62-bay `airport-operations.json` remains a focused policy-test/demo fixture; it is not the geographical showcase. Its IDs and the original 7-bay personal configuration are unchanged.
 - Zone A retains `NEAR-001` and `ACCESS-001`, and the new layout retains H1/H2 and IN/OUT. B's existing `traffic-scenario.json` therefore remains valid without modifications. Its H1/H2 flows chiefly exercise Zone A; use C's manual entry form with H3/H4 or H5/H6 to demonstrate B/C zones. A map change must not invent simulator traffic.
 - The existing scenario deliberately includes no-show, wrong-bay, late-exit and device-fault cases. A retained cancelled or awaiting-exit visit is not necessarily a UI failure.
-- The sample flight schedule is fixed configuration data for 2026-12-11 UTC. To demonstrate an imminent flight on another date, update the schedule in a fresh deployment's configuration or use a matching virtual demonstration time. Do not imply that the timetable automatically follows the wall clock.
+- The checked-in flight times are sample data. The default memory launcher shifts the timetable to launch time and db.sql shifts it on first import. Existing databases retain their published schedule. Use Settings > Flight Timetable or FlightScheduleDemo demo-now to refresh an expired demo timetable.
 - New deployments may load this JSON. Existing MySQL deployments recover their saved layout and must not be reset or silently replaced merely because the GUI default changes. No data migration is introduced.
 
 `GeographicAirportTest` checks equal category mixtures, all six hall destinations, early-flight and long-stay locality, dispersion without duplicate allocation, fallback when a nearby area is disabled, and employee/airline/commercial/accessibility rules. It reproduces the previous cross-zone far-bay/dispersion problem and verifies its correction.

@@ -39,7 +39,13 @@ public interface ParkingService {
  Optional<SessionView> findSession(UUID sessionId);
  DashboardView dashboard();
  PaymentResult pay(PaymentRequest request);
- /** Check settlement/deadline and command the explicitly bound exit gate. Does not close the visit. */
+ /** Charge the visit identified by this lane's latest plate reading. Opening the gate requires a separate requestExit. */
+ default PaymentResult payAtExit(PaymentRequest request, String gateId) {
+     throw new ParkingException(ErrorCode.INVALID_STATE, "Exit payment is unavailable");
+ }
+ default SessionView readExitPlate(String gateId, String plate, String country) {
+     throw new ParkingException(ErrorCode.INVALID_STATE, "Exit reader is unavailable");
+ }
  default void requestExit(UUID sessionId, String gateId) {
      throw new ParkingException(ErrorCode.INVALID_STATE, "Exit authorization is unavailable in this implementation");
  }

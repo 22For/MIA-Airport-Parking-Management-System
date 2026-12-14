@@ -10,7 +10,16 @@ import java.util.*;
 import mia.parking.domain.*;
 import mia.parking.contract.*;
 /** Core snapshot; lifecycle and timestamp consistency validated by Core. */
-public record ParkingSession(UUID sessionId, Vehicle vehicle, @Nullable UUID registeredUserId, @Nullable String membershipNumber, @Nullable String flightNumber, Hall hall, @Nullable String airline, Duration plannedDuration, boolean chargingRequired, boolean accessibilityRequired, String spaceId, SessionStatus status, Instant entryTime, Instant arrivalDeadline, @Nullable Instant parkingStartTime, @Nullable Instant leaveSpaceTime, @Nullable Instant exitDeadline, @Nullable Instant exitTime, @Nullable String pricingSchemeId, @Nullable String selectedTariffOptionId) {
+public record ParkingSession(UUID sessionId, Vehicle vehicle, @Nullable UUID registeredUserId, @Nullable String membershipNumber, @Nullable String flightNumber, Hall hall, @Nullable String airline, Duration plannedDuration, boolean chargingRequired, boolean accessibilityRequired, String spaceId, SessionStatus status, Instant entryTime, Instant arrivalDeadline, @Nullable Instant parkingStartTime, @Nullable Instant leaveSpaceTime, @Nullable Instant exitDeadline, @Nullable Instant exitTime, @Nullable String pricingSchemeId, @Nullable String selectedTariffOptionId, @Nullable String exitRouteGate) {
+ public ParkingSession(UUID sessionId, Vehicle vehicle, UUID registeredUserId, String membershipNumber,
+         String flightNumber, Hall hall, String airline, Duration plannedDuration, boolean chargingRequired,
+         boolean accessibilityRequired, String spaceId, SessionStatus status, Instant entryTime, Instant arrivalDeadline,
+         Instant parkingStartTime, Instant leaveSpaceTime, Instant exitDeadline, Instant exitTime,
+         String pricingSchemeId, String selectedTariffOptionId) {
+  this(sessionId, vehicle, registeredUserId, membershipNumber, flightNumber, hall, airline, plannedDuration,
+          chargingRequired, accessibilityRequired, spaceId, status, entryTime, arrivalDeadline, parkingStartTime,
+          leaveSpaceTime, exitDeadline, exitTime, pricingSchemeId, selectedTariffOptionId, null);
+ }
  /** Older fixtures have no tariff binding; configured pricing requires both IDs. */
  public ParkingSession(UUID sessionId, Vehicle vehicle, UUID registeredUserId, String membershipNumber,
          String flightNumber, Hall hall, String airline, Duration plannedDuration, boolean chargingRequired,

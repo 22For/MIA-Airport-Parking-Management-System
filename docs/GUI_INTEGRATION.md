@@ -12,7 +12,14 @@ Windows 也可运行 `./run-demo.ps1`，需已配置 Maven 和 JDK。脚本由 M
 
 - `files/config/airport-10000.json`：10,000 个车位，A 区 4,000、B/C 区各 3,000，共 39 个组；各区车位类型比例相同。
 - `files/config/pricing-operations.json`：运营收费规则。
-- `files/config/traffic-scenario.json`：B 的车辆与故障模拟场景。
+- `files/config/initial-operations.json` 生成合成的初始运营记录。默认有 120 辆在场车辆、1,000 笔已出场历史、100 个账户、10 份已付月包和 60 个航班。
+- `files/config/traffic-operations.json` 在启动模拟后增加 24 次到访，另让最多 8 辆已有车辆陆续离场。只有带初始导入标记的在场车辆可被自动接续。
+
+运行 `./run-demo.ps1 -Load peak` 或在 IntelliJ 填 `--load=peak` 可用内存独立检查 50% 占用。可选值有 normal、busy、peak、congestion。指定负载时即使已设置数据库环境变量也只访问内存。要查看个人数据库请清空参数。
+
+使用 `--load=congestion` 时 B 区从 2,399 辆起步。开始模拟后检查 2,400 辆触发预警、2,700 辆暂停、FLOW-5-1 分流至其他分区、2,699 辆恢复至预警、2,399 辆恢复正常。不同区按各自物理占用数判断。
+
+在普通配置的 Traffic configuration 中导入 `traffic-eligibility.json` 后应用，可核对 15 个身份与车型组合。13 辆应结清出场。机场员工和航司员工的商业车各 1 辆会因员工区不接收该车型而被拒绝。
 
 GUI 的可选参数顺序为：`[airport-json] [pricing-json] [traffic-json]`。这与独立 `TrafficSimulationDemo` 的参数顺序不同。示例：
 
@@ -24,7 +31,7 @@ files/config/airport-10000.json files/config/pricing-operations.json files/confi
 
 Parking zone 是地理区域；Floor 是区域的只读楼层（A=地面、B=1 层、C=地下 1 层）；Bay group 是附近的一组车位，选中后会显示 Core 给出的用途、允许车型及无障碍/充电属性。楼层和名称都是示例配置值。原 96 车位 `airport-geographic.json`、62 车位 `airport-operations.json` 及个人 7 车位配置均保留；要运行小样例，将第一个参数换成对应文件。
 
-B 的模拟代码及 `traffic-scenario.json` 保持不变，新机场保留它引用的 IN/OUT、H1/H2、NEAR-001、ACCESS-001。原场景主要进入靠近 H1/H2 的 A 区；演示 B/C 区时，可在 New parking session 手动选择 H3/H4 或 H5/H6，再使用现有继续停车操作。不要把未配置的跨区流量当作已经完成的模拟。
+显式传入三个文件将使用自定义配置。小场景 `traffic-scenario.json` 主要进入靠近 H1/H2 的 A 区。默认运营场景覆盖六个大厅和三个分区。加载车流只会更换后续行程安排，不会清空已存在的会话。
 
 未设置 `MIA_DB_URL` 时运行内存演示：每次启动读取 JSON，关闭后不保留记录。价格计算始终由 Core 完成。
 
@@ -46,7 +53,7 @@ B 的模拟代码及 `traffic-scenario.json` 保持不变，新机场保留它�
 - **Visits** 包含活跃、关闭和取消的停车记录；**Selected card receipts** 显示在 Visits 中选定会话的成功及失败付款尝试。按登记日期筛选，日期为 UTC；结束日期包含整天。Search 支持车牌、车位、状态等文本搜索。Visit details 可查看实际入出口、资格快照、费用组成和延长后的出场期限。
 - **Balance** 为当前未付余额，**Card paid** 只累计成功刷卡金额，**Deferred** 为会员递延费用。界面不重新计算价格、不把失败付款当作收入。
 - **Member invoices**：显示 Core 产生的会员账单、结算状态和尝试次数。未结清账单可按 `Retry invoice settlement` 重试模拟结算；成功后更新为 PAID。
-- 会员资料和账单必须实际存在于 Core 中。默认内存启动器不预建会员；MySQL 演示可在首次初始化时导入 `members-demo.json`，或使用已有会员管理流程。这里的重试按钮并不购买月包。
+- 会员资料和账单必须实际存在于 Core 中。默认内存启动和新版 db.sql 包含会员；自定义空场或旧库可以使用已有会员管理流程。这里的重试按钮并不购买月包。
 
 ## 4. MySQL 首次部署与恢复
 

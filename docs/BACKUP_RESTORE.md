@@ -1,3 +1,5 @@
+<!-- Team members: Yanli Zhang (2026248006), Zhuoyan Zhu (2026248025), Meizhu Pan (2026248067) -->
+
 # Application backup and restore
 
 Normal restart reads the existing database using `RecoveryDemo resume`. Backup recovery is a
@@ -91,7 +93,7 @@ reject corrupted backups and occupied destinations, and inject restore-insert fa
 rollback and successful retry. These tests never delete the user's existing application tables.
 
 A separate ten-JVM smoke demonstration also initializes seven bays with V2 member data, parks
-SUB-DEMO, resumes, leaves, pays EUR 3.20, confirms exit, exports and verifies the file, deletes only
+DEMO-SUBSCRIBER, resumes, leaves, pays EUR 3.20, confirms exit, exports and verifies the file, deletes only
 its own temporary source database, restores into another empty temporary database, and resumes
 the same CLOSED visit. Both temporary databases are cleaned up afterward. The archived data and
 the source's EUR 3.20 simulated payment survive independently of the original database.

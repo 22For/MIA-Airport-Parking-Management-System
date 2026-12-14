@@ -156,7 +156,8 @@ class AllocationTest {
         assertEquals(7, service.dashboard().spaces().size());
         assertTrue(service.halls().contains(new Hall("NEW-HALL")));
         assertEquals("A-G01-001", service.enter(request("NEW-HALL", false)).spaceId());
-        assertEquals("A-G02-001", service.enter(request("H2", false)).spaceId());
+        assertEquals("A-G02-001", service.enter(new EntryRequest(UUID.randomUUID(),
+                new Vehicle("SECOND", "US"), "T1", new Hall("H2"), null, null, null, false, false)).spaceId());
         Files.writeString(file, changed.replaceFirst("\"NEW-HALL\": 80", "\"TYPO\": 80"));
         assertThrows(IllegalArgumentException.class, () -> load(file));
     }
@@ -182,7 +183,11 @@ class AllocationTest {
         var pool = Executors.newFixedThreadPool(2);
         Callable<Boolean> tryEnter = () -> {
             start.await();
-            try { service.enter(request("H1", false)); return true; }
+            try {
+                service.enter(new EntryRequest(UUID.randomUUID(), new Vehicle(UUID.randomUUID().toString(), "US"),
+                        "T1", new Hall("H1"), null, null, null, false, false));
+                return true;
+            }
             catch (ParkingException ex) { assertEquals(ErrorCode.NO_SPACE_AVAILABLE, ex.code()); return false; }
         };
         try {
@@ -192,5 +197,17 @@ class AllocationTest {
             assertNotEquals(a.get(5, TimeUnit.SECONDS), b.get(5, TimeUnit.SECONDS));
             assertEquals(1, service.dashboard().activeSessions().size());
         } finally { pool.shutdownNow(); }
+    }
+
+    @Test void repeatedRegistrationWithAnotherRequestIdCannotReserveTwoBays() throws Exception {
+        var core = load(config);
+        var first = request("H1", false);
+        var result = core.enter(first);
+        var repeated = new EntryRequest(UUID.randomUUID(), new Vehicle("test", "us", VehicleKind.MOTORCYCLE),
+                "T1", new Hall("H1"), null, null, null, false, false);
+        assertEquals(ErrorCode.DUPLICATE_CONFLICT, assertThrows(ParkingException.class, () -> core.enter(repeated)).code());
+        assertEquals(result, core.enter(first));
+        assertEquals(1, core.dashboard().activeSessions().size());
+        assertEquals(1, core.dashboard().spaces().stream().filter(s -> s.occupancy() == OccupancyStatus.RESERVED).count());
     }
 }

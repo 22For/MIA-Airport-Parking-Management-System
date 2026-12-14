@@ -30,7 +30,8 @@ class OperationsFixture {
                 Duration.ofMinutes(10), Duration.ofMinutes(15), Optional.empty());
     }
     EntryRequest request(String number) {
-        return new EntryRequest(UUID.randomUUID(), new Vehicle("OPS", "US"), "OPS-1", new Hall("H1"), "Air",
+        UUID requestId = UUID.randomUUID();
+        return new EntryRequest(requestId, new Vehicle("OPS-" + requestId, "US"), "OPS-1", new Hall("H1"), "Air",
                 null, number, false, false, "H2");
     }
     DeviceEvent event(EntryResult entry, DeviceEventType type) {

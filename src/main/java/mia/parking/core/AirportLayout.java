@@ -29,7 +29,7 @@ public final class AirportLayout {
             distancesToGates = Map.copyOf(distancesToGates);
         }
     }
-    public record Bay(ParkingSpace space, Group group) {}
+    public record Bay(ParkingSpace space, Group group, int position) {}
 
     private final List<Hall> halls;
     private final List<mia.parking.dto.ZoneView> zoneViews;
@@ -90,7 +90,7 @@ public final class AirportLayout {
                 for (int i = 0; i < group.numberOfSpaces(); i++) {
                     String id = String.format(Locale.ROOT, "%s-%03d", group.groupId(), i + 1);
                     generated.add(new Bay(new ParkingSpace(id, closest, zone.zoneId(), zone.floor(),
-                            group.chargingAvailable(), group.accessible()), group));
+                            group.chargingAvailable(), group.accessible()), group, i + 1));
                 }
             }
         }

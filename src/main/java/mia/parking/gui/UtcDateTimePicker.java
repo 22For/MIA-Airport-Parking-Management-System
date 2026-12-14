@@ -73,6 +73,13 @@ final class UtcDateTimePicker extends JPanel {
         values.setPreferredSize(new Dimension(58, 34)); return values;
     }
 
+    private Runnable edited = () -> {};
+    void onEdit(Runnable listener) {
+        edited = listener;
+        for (var field : java.util.List.of(hour, minute, second))
+            field.addActionListener(event -> edited.run());
+    }
+
     void setInstant(Instant value) {
         var utc = Objects.requireNonNull(value).atOffset(ZoneOffset.UTC);
         selectedDate = utc.toLocalDate(); nanos = utc.getNano();
@@ -114,7 +121,7 @@ final class UtcDateTimePicker extends JPanel {
             choose.getAccessibleContext().setAccessibleName("Choose " + DATE.format(date));
             choose.addActionListener(e -> {
                 selectedDate = date; dateButton.setText(DATE.format(date));
-                popup.setVisible(false); dateButton.requestFocusInWindow();
+                popup.setVisible(false); dateButton.requestFocusInWindow(); edited.run();
             }); days.add(choose);
         }
         days.revalidate(); days.repaint(); popup.pack();

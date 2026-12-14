@@ -1,3 +1,5 @@
+<!-- Team members: Yanli Zhang (2026248006), Zhuoyan Zhu (2026248025), Meizhu Pan (2026248067) -->
+
 # Core configuration and MySQL recovery
 
 This milestone distinguishes first installation from normal/crash restart. It covers the current
@@ -12,7 +14,8 @@ transport are separate deployment concerns.
 
 | Path | Source | Result |
 | --- | --- | --- |
-| First installation | Validated airport/pricing JSON, optional verified member directory and time limits | One atomic database initialization, with FREE bays and no visits |
+| Initial operations | SubmissionDataDemo init or the supplied db.sql in a new schema | Validated synthetic stays, occupied bays, payment history, flights and memberships |
+| Empty installation via RecoveryDemo init | Validated airport/pricing JSON, optional verified member directory and time limits | One atomic database initialization, with FREE bays and no visits |
 | Normal/crash restart | Existing database | Same airport IDs, occupied/reserved bays, visits, deadlines, prices and replay records |
 | Repeated initialization | An already initialized database | Error; existing records are preserved |
 | Invalid stored state | Inconsistent data or unsupported format | Error; never silently reset the car park to FREE |
@@ -110,7 +113,7 @@ init files/config/airport-multi-zone.json files/config/pricing-flexible.json
 
 For V2 membership, use a separate empty database and the arguments
 `init files/config/airport-config.json files/config/pricing-standard-v2.json files/config/members-demo.json`.
-Then `park SUB-DEMO` submits that verified number; bare `park` remains an ordinary visitor.
+Then `park DEMO-SUBSCRIBER` submits that verified number; bare `park` remains an ordinary visitor.
 The initialize overload accepts `MemberDirectory` as its last parameter. Original callers
 continue installing an empty directory. Later starts restore members from the database.
 
@@ -149,8 +152,8 @@ not the final reporting schema.
 | `mia_operations_log` | Append-only traffic, security, fines, accruals, invoices, simulated settlements and zone transition journal |
 
 Stored versions 1 through 6 remain readable after createSchema adds any missing empty tables.
-The first successful mutation upgrades metadata to version 7 in the same transaction.
-Use a JAR that supports version 7 for the upgraded deployment. The archive format version is
+The first successful mutation upgrades metadata to version 8 in the same transaction.
+Use a JAR that supports version 8 for the upgraded deployment. The archive format version is
 separate from this storage version.
 
 Version 7 records the threshold basis of new zone transitions. The application validates earlier

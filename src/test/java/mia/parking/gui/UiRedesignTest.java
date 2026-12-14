@@ -26,6 +26,71 @@ class UiRedesignTest {
     @BeforeAll static void nativeTheme() throws Exception { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()); UiTheme.install(); }
     @BeforeEach void display() { assumeFalse(GraphicsEnvironment.isHeadless()); }
 
+    @Test void englishDialogsOverrideChineseDesktopDefaults() throws Exception {
+        edt(() -> {
+            var original = Locale.getDefault();
+            var display = Locale.getDefault(Locale.Category.DISPLAY);
+            var format = Locale.getDefault(Locale.Category.FORMAT);
+            var components = JComponent.getDefaultLocale();
+            var defaults = UIManager.getDefaults().getDefaultLocale();
+            try {
+                Locale.setDefault(Locale.CHINA);
+                JComponent.setDefaultLocale(Locale.CHINA);
+                UIManager.getDefaults().setDefaultLocale(Locale.CHINA);
+                ParkingDashboardApp.useEnglishInterface();
+                var locale = new JOptionPane().getLocale();
+                assertEquals(Locale.US, locale);
+                for (String label : List.of("OK", "Yes", "No", "Cancel"))
+                    assertEquals(label, UIManager.getString("OptionPane." + label.toLowerCase(Locale.ROOT)
+                            + "ButtonText", locale));
+                assertEquals("Open", UIManager.getString("FileChooser.openButtonText", locale));
+                assertEquals("Save", UIManager.getString("FileChooser.saveButtonText", locale));
+            } finally {
+                Locale.setDefault(original);
+                Locale.setDefault(Locale.Category.DISPLAY, display);
+                Locale.setDefault(Locale.Category.FORMAT, format);
+                JComponent.setDefaultLocale(components);
+                UIManager.getDefaults().setDefaultLocale(defaults);
+            }
+            return null;
+        });
+    }
+
+    @Test void bayDetailsStaysClickableDuringRefreshAndShowsTheChosenBay() throws Exception {
+        var source = new TestClock();
+        try (var app = DashboardApplication.open(new DashboardApplication.Files(AIRPORT, PRICE,
+                scenario(dir, flow(0, 300, 60, 15), "")), clock(source), null, dir.resolve("backups"))) {
+            var frame = frame(app);
+            try {
+                start(frame);
+                await(() -> !app.core.dashboard().activeSessions().isEmpty());
+                var assigned = app.core.dashboard().activeSessions().getFirst();
+                var grid = (ParkingGridPanel) field(frame, "grid");
+                edt(() -> {
+                    grid.setSnapshot(app.core.dashboard());
+                    grid.selectSpace(assigned.spaceId());
+                    var button = (JButton) field(grid, "more");
+                    for (int i = 0; i < 3; i++) {
+                        grid.setSnapshot(app.core.dashboard());
+                        assertTrue(button.isEnabled(), "Refreshing the selected bay must not disable its detail button");
+                    }
+                    button.doClick(0);
+                    return null;
+                });
+                await(() -> edt(() -> Arrays.stream(Window.getWindows()).anyMatch(w -> w instanceof JDialog dialog
+                        && dialog.isShowing() && dialog.getTitle().equals("Parking space details · " + assigned.spaceId()))));
+            } finally {
+                edt(() -> {
+                    for (Window window : Window.getWindows())
+                        if (window instanceof JDialog dialog && dialog.getTitle().startsWith("Parking space details · "))
+                            dialog.dispose();
+                    return null;
+                });
+                close(frame);
+            }
+        }
+    }
+
     @Test void replacementJsonNamesTheWindowAndCommonPagesOpenDirectly() throws Exception {
         String airport = "North Terminal International";
         Path config = dir.resolve("renamed-airport.json");
@@ -78,7 +143,7 @@ class UiRedesignTest {
             var frame=frame(app);
             try {
                 await(()->text(frame,"totalValue").equals("10000"));
-                String[] pages={"Dashboard","Active Parking","Parking Spaces","Sessions & Billing","Alerts & Incidents","Patrol Reports","Members & Plans","Gates & Sensors","Traffic","Statistics","Settings","Pricing Plans","System & Simulation","Flight Timetable","New parking session","Activity log"};
+                String[] pages={"Dashboard","Simulation Center","Active Parking","Parking Spaces","Sessions & Billing","Alerts & Incidents","Patrol Reports","Members & Plans","Gates & Sensors","Traffic","Statistics","Settings","Pricing Plans","System & Simulation","Flight Timetable","New parking session","Activity log"};
                 for(int[] size:new int[][]{{1440,940},{1100,760},{980,640}}) for(String page:pages) {
                     edt(()->{frame.setSize(size[0],size[1]); frame.addNotify();frame.navigateTo(page);frame.validate(); return null;});
                     if(page.equals("Statistics")) await(()->edt(()->!((JLabel)field(field(frame,"statisticsPanel"),"message")).getText().startsWith("Loading")));
@@ -96,6 +161,16 @@ class UiRedesignTest {
                             JLabel reserved=(JLabel)field(frame,"reservedValue");
                             Rectangle metric=SwingUtilities.convertRectangle(reserved.getParent(),reserved.getBounds(),frame.getRootPane());
                             assertTrue(metric.x+metric.width<=frame.getRootPane().getWidth(),"Reserved metric clipped");
+                            var occupancy = (JPanel) field(frame, "occupancyBody");
+                            assertTrue(occupancy.getComponentCount() > 0);
+                            for (var item : occupancy.getComponents()) if (item instanceof JPanel row) {
+                                var lower = (JPanel) ((BorderLayout) row.getLayout()).getLayoutComponent(BorderLayout.CENTER);
+                                var layout = (BorderLayout) lower.getLayout();
+                                var bar = layout.getLayoutComponent(BorderLayout.NORTH);
+                                var count = layout.getLayoutComponent(BorderLayout.CENTER);
+                                assertTrue(count.getY() - bar.getY() - bar.getHeight() >= 8);
+                                assertTrue(count.getHeight() >= count.getPreferredSize().height);
+                            }
                             var bayGrid = (ParkingGridPanel)field(frame, "grid");
                             JPanel slots = (JPanel)field(bayGrid, "slots");
                             Rectangle visible = ((JViewport)slots.getParent()).getViewRect();
@@ -189,12 +264,15 @@ class UiRedesignTest {
                 selectVisit(history, "RELEASED-2");
                 edt(() -> {
                     JTable table = (JTable)field(history, "visitsTable");
-                    assertEquals(5, table.getColumnCount());
+                    assertEquals(10, table.getColumnCount());
                     assertEquals("RELEASED-2", table.getValueAt(table.getSelectedRow(), 0));
+                    assertEquals("User at entry", table.getColumnName(1));
+                    assertEquals("Visitor", table.getValueAt(table.getSelectedRow(), 1));
+                    assertEquals("Parking total", table.getColumnName(7));
                     JCheckBox columns = (JCheckBox)field(history, "showAllColumns");
-                    columns.doClick(); assertEquals(11, table.getColumnCount());
+                    columns.doClick(); assertEquals(18, table.getColumnCount());
                     assertEquals("RELEASED-2", table.getValueAt(table.getSelectedRow(), 0));
-                    columns.doClick(); assertEquals(5, table.getColumnCount());
+                    columns.doClick(); assertEquals(10, table.getColumnCount());
                     assertEquals("RELEASED-2", table.getValueAt(table.getSelectedRow(), 0));
                     return null;
                 });
@@ -210,6 +288,30 @@ class UiRedesignTest {
         }
     }
 
+    @Test void dashboardFilterDoesNotMoveZoneOccupancy() throws Exception {
+        try(var app=DashboardApplication.open(new DashboardApplication.Files(AIRPORT,PRICE,scenario(dir,flow(300,5,10,10),"")),clock(new TestClock()),null,dir.resolve("backups"))) {
+            var frame = frame(app);
+            try {
+                edt(() -> {
+                    var grid = (ParkingGridPanel)field(frame, "grid");
+                    var area = (JPanel)field(frame, "occupancyPanel");
+                    var columns = grid.getParent();
+                    columns.setSize(1100, 460);
+                    grid.setSnapshot(app.core.dashboard());
+                    columns.doLayout();
+                    var bounds = area.getBounds();
+                    assertTrue(bounds.width > 300);
+                    for (int i = 1; i <= 3; i++) {
+                        ((JComboBox<?>)field(grid, "scope")).setSelectedIndex(i);
+                        columns.doLayout();
+                        assertEquals(bounds, area.getBounds());
+                    }
+                    return null;
+                });
+            } finally { close(frame); }
+        }
+    }
+
     @Test void statisticsQueriesScopeAndPartialHourPackagesKeepTheirMeaning() throws Exception {
         assertEquals("30 min",UiTheme.duration(Duration.ofMinutes(30)));
         assertEquals("1 h 30 min",UiTheme.duration(Duration.ofMinutes(90)));
@@ -220,7 +322,15 @@ class UiRedesignTest {
                 var panel=(StatisticsPanel)field(frame,"statisticsPanel");
                 edt(()->{frame.navigateTo("Statistics");return null;});
                 await(()->edt(()->((JLabel)field(panel,"message")).getText().contains("history samples")));
-                edt(()->{((JComboBox<?>)field(panel,"zone")).setSelectedItem("PUBLIC");return null;});
+                edt(()->{
+                    var zone = (JComboBox<?>)field(panel,"zone");
+                    var window = (JComboBox<?>)field(panel,"window");
+                    panel.refreshData();
+                    assertTrue(zone.isEnabled() && window.isEnabled());
+                    window.setSelectedIndex(2);
+                    zone.setSelectedItem("PUBLIC");
+                    return null;
+                });
                 await(()->edt(()->((JLabel)field(panel,"message")).getText().startsWith("Zone PUBLIC")));
                 assertEquals("No completed travel samples",text(panel,"entranceAverage"));
                 edt(()->{((JTextField)field(panel,"from")).setText("wrong date");panel.refreshData();return null;});

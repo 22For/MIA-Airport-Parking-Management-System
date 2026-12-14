@@ -184,7 +184,9 @@ class OperationsReadModelTest extends OperationsFixture {
             var west = core.enter(request(null)); core.requestEntrance(west.sessionId(), "IN");
             time.set(NOW.plusSeconds(5)); core.onDeviceEvent(new DeviceEvent(UUID.randomUUID(), "camera", DeviceEventType.ENTRY_PASSED, time.get(), west.sessionId(), null, core.getSessionDetails(west.sessionId()).visit().session().vehicle(), null));
             register(west); time.set(NOW.plusSeconds(35)); core.onDeviceEvent(event(west, DeviceEventType.SPACE_ARRIVED));
-            time.set(NOW.plusSeconds(95)); core.onDeviceEvent(event(west, DeviceEventType.SPACE_LEFT)); pay(west); core.requestExit(west.sessionId(), "OUT");
+            time.set(NOW.plusSeconds(95)); core.onDeviceEvent(event(west, DeviceEventType.SPACE_LEFT)); pay(west);
+            core.readExitPlate("OUT", core.findSession(west.sessionId()).orElseThrow().plateNumber(), "US");
+            core.requestExit(west.sessionId(), "OUT");
             time.set(NOW.plusSeconds(115)); core.onDeviceEvent(new DeviceEvent(UUID.randomUUID(), "out-sensor", DeviceEventType.EXIT_DETECTED, time.get(), west.sessionId(), null, null, null));
             var east = core.enter(requestIn("H2", null)); core.requestEntrance(east.sessionId(), "IN");
             time.set(NOW.plusSeconds(125)); core.onDeviceEvent(new DeviceEvent(UUID.randomUUID(), "camera", DeviceEventType.ENTRY_PASSED, time.get(), east.sessionId(), null, core.getSessionDetails(east.sessionId()).visit().session().vehicle(), null));

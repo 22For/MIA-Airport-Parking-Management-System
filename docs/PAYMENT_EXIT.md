@@ -1,3 +1,5 @@
+<!-- Team members: Yanli Zhang (2026248006), Zhuoyan Zhu (2026248025), Meizhu Pan (2026248067) -->
+
 # Ordinary-visitor payment and exit
 
 ## Demonstrate in IntelliJ
@@ -10,6 +12,7 @@ layout is supported. No MySQL settings are needed for this isolated demonstratio
 | --- | --- |
 | Start devices | One B sensor per configured bay, plus one explicitly bound exit sensor and gate |
 | Leave bay | Parking ends after 3 h 1 min; the bay is FREE and the visit AWAITING_EXIT |
+| Read exit plate | The observed registration and country identify one departing visit in the chosen lane. A conflicting reading invalidates the previous scan. |
 | Unpaid opening request | Core rejects it with PAYMENT_REQUIRED; the gate remains CLOSED |
 | Declined card | A FAILED attempt is retained; balance remains EUR 15.00 or EUR 12.00; no receipt |
 | Retry with a new request ID | Local simulation approves CARD; balance becomes 0; one simulated receipt |

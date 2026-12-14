@@ -1,3 +1,5 @@
+<!-- Team members: Yanli Zhang (2026248006), Zhuoyan Zhu (2026248025), Meizhu Pan (2026248067) -->
+
 # Core operations, allocation, entrance audit and member settlement
 
 Member A: Yanli Zhang (2026248006). The leader approved these additive contracts and asked that

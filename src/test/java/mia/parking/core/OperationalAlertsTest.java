@@ -95,6 +95,21 @@ class OperationalAlertsTest extends OperationsFixture {
         } finally { subscription.close(); sensor.stop(); }
         assertEquals(1, core.getAlerts().stream().filter(AlertView::active).count());
     }
+    @Test void routineHealthChangesUseTheDeviceStreamWithoutRebuildingEveryBay() throws Exception {
+        setup("standard");
+        var reports = new ArrayList<DeviceView.Status>();
+        var snapshots = new ArrayList<DashboardView>();
+        core.subscribe(new ParkingViewListener() {
+            @Override public void onDashboardChanged(DashboardView view) { snapshots.add(view); }
+            @Override public void onDeviceStatusChanged(DeviceView device) { reports.add(device.operationalStatus()); }
+            @Override public void onError(ErrorCode code, String message) { fail(message); }
+        });
+        var gate = new SimulatedGateDevice("test", "EAST", clock, core);
+        gate.start();
+        gate.stop();
+        assertEquals(List.of(DeviceView.Status.ONLINE, DeviceView.Status.OFFLINE), reports);
+        assertTrue(snapshots.isEmpty());
+    }
     @Test void normalDeviceShutdownDoesNotDisableAllBaysOrCreateFaults() throws Exception {
         setup("standard"); var sensor = new SimulatedSpaceSensor("b", core.dashboard().spaces().getFirst().spaceId(), clock, core);
         sensor.start(); sensor.stop(); assertTrue(core.getAlerts().isEmpty());
@@ -119,12 +134,18 @@ class OperationalAlertsTest extends OperationsFixture {
         core.pay(new PaymentRequest(UUID.randomUUID(), entry.sessionId(), visit(entry).amountDue(), Currency.getInstance("EUR"), PaymentMethod.CARD));
         var gate = new SimulatedGateDevice("g", "EAST", clock, core); var exit = new SimulatedExitSensor("e", "EAST", clock, core);
         try {
-            gate.start(); exit.start(); core.bindExitGate("EAST", gate, exit); core.requestExit(entry.sessionId(), "EAST");
+            gate.start(); exit.start(); core.bindExitGate("EAST", gate, exit);
+            core.readExitPlate("EAST", core.findSession(entry.sessionId()).orElseThrow().plateNumber(), "US");
+            core.requestExit(entry.sessionId(), "EAST");
             time.set(visit(entry).exitDeadline()); core.checkTimeouts(); assertTrue(gate.isOpen());
             time.set(time.get().plusNanos(1)); core.checkTimeouts(); assertFalse(gate.isOpen());
             assertEquals(SessionStatus.AWAITING_EXIT, visit(entry).status()); assertNull(visit(entry).exitTime());
-            var next = parked(null); core.onDeviceEvent(event(next, DeviceEventType.SPACE_LEFT));
+            var next = core.enter(new EntryRequest(UUID.randomUUID(), new Vehicle("NEXT-PLATE", "US"), null,
+                    new Hall("H1"), null, null, null, false, false));
+            register(next); core.onDeviceEvent(event(next, DeviceEventType.SPACE_ARRIVED));
+            core.onDeviceEvent(event(next, DeviceEventType.SPACE_LEFT));
             core.pay(new PaymentRequest(UUID.randomUUID(), next.sessionId(), visit(next).amountDue(), Currency.getInstance("EUR"), PaymentMethod.CARD));
+            core.readExitPlate("EAST", core.findSession(next.sessionId()).orElseThrow().plateNumber(), "US");
             core.requestExit(next.sessionId(), "EAST"); assertTrue(gate.isOpen());
         } finally { gate.stop(); exit.stop(); }
     }

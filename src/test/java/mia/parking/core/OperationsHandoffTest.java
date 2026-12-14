@@ -54,6 +54,61 @@ class OperationsHandoffTest extends OperationsFixture {
         assertEquals(before.spaces(), core.dashboard().spaces());
         assertEquals(SessionStatus.ASSIGNED, visit(entry).status());
     }
+    @Test void observationsBeforeAndAfterClearShareOnePenaltyAndRequireAnExitDecision() {
+        var entry = core.enter(request(null));
+        String bay = "ACCESS-001";
+        String device = "patrol-test-sensor";
+        core.reportDeviceStatus(new DeviceView(device, DeviceView.DeviceType.SPACE_SENSOR, bay, DeviceView.Status.ONLINE, time.get(), null));
+        var seen = time.get();
+        core.onDeviceEvent(new mia.parking.device.DeviceEvent(UUID.randomUUID(), device, DeviceEventType.SPACE_ARRIVED,
+                seen, entry.sessionId(), bay, null, null));
+        var first = core.reportSecurityObservation(report(entry.sessionId(), bay, SecurityReportRequest.Type.ACCESSIBILITY_MISUSE));
+        time.set(seen.plusSeconds(1));
+        core.onDeviceEvent(new mia.parking.device.DeviceEvent(UUID.randomUUID(), device, DeviceEventType.SPACE_LEFT,
+                time.get(), entry.sessionId(), bay, null, null));
+        var later = new SecurityReportRequest(UUID.randomUUID(), seen, "Second officer", entry.sessionId(), bay,
+                SecurityReportRequest.Type.ACCESSIBILITY_MISUSE, "Independent observation");
+        assertEquals(first.incidentId(), core.reportSecurityObservation(later).incidentId());
+        assertEquals(2, core.getSecurityReports().size());
+        register(entry); core.onDeviceEvent(event(entry, DeviceEventType.SPACE_ARRIVED));
+        core.onDeviceEvent(event(entry, DeviceEventType.SPACE_LEFT));
+        var gate = new mia.parking.simulation.SimulatedGateDevice("gate", "OUT", clock, core);
+        var reader = new mia.parking.simulation.SimulatedExitSensor("exit", "OUT", clock, core);
+        core.bindExitGate("OUT", gate, reader); gate.start(); reader.start();
+        var bill = core.readExitPlate("OUT", visit(entry).plateNumber(), "US");
+        core.pay(new PaymentRequest(UUID.randomUUID(), entry.sessionId(), bill.amountDue(), bill.currency(), PaymentMethod.CARD));
+        rejects(ErrorCode.INVALID_STATE, () -> core.requestExit(entry.sessionId(), "OUT"));
+        core.resolveIncident(fine(first.incidentId()));
+        rejects(ErrorCode.INVALID_STATE, () -> core.resolveIncident(fine(first.incidentId())));
+        assertEquals(0, visit(entry).amountDue().compareTo(new java.math.BigDecimal("100")));
+        rejects(ErrorCode.PAYMENT_REQUIRED, () -> core.requestExit(entry.sessionId(), "OUT"));
+        core.pay(new PaymentRequest(UUID.randomUUID(), entry.sessionId(), visit(entry).amountDue(), bill.currency(), PaymentMethod.CARD));
+        core.requestExit(entry.sessionId(), "OUT"); assertTrue(gate.isOpen());
+    }
+
+    @Test void patrolFirstAndSensorFirstProduceIndependentCasesOnlyForSeparateOccurrences() {
+        var entry = core.enter(request(null));
+        String bay = "ACCESS-001", device = "access-sensor";
+        var first = core.reportSecurityObservation(report(entry.sessionId(), bay, SecurityReportRequest.Type.ACCESSIBILITY_MISUSE));
+        core.reportDeviceStatus(new DeviceView(device, DeviceView.DeviceType.SPACE_SENSOR, bay, DeviceView.Status.ONLINE, time.get(), null));
+        time.set(time.get().plusSeconds(1));
+        core.onDeviceEvent(new mia.parking.device.DeviceEvent(UUID.randomUUID(), device, DeviceEventType.SPACE_ARRIVED,
+                time.get(), entry.sessionId(), bay, null, null));
+        var sensorCase = core.getIncidents().stream().filter(i -> first.incidentId().equals(i.incident().reviewId())).findFirst().orElseThrow();
+        rejects(ErrorCode.INVALID_STATE, () -> core.resolveIncident(fine(sensorCase.incident().id())));
+        core.resolveIncident(new IncidentResolutionRequest(UUID.randomUUID(), first.incidentId(), 0, CoreRecord.Action.WAIVE_FINE,
+                "CONTROL", "Corrected on site", null));
+        rejects(ErrorCode.INVALID_STATE, () -> core.resolveIncident(fine(first.incidentId())));
+        core.onDeviceEvent(new mia.parking.device.DeviceEvent(UUID.randomUUID(), device, DeviceEventType.SPACE_LEFT,
+                time.get(), entry.sessionId(), bay, null, null));
+        time.set(time.get().plusSeconds(1));
+        core.onDeviceEvent(new mia.parking.device.DeviceEvent(UUID.randomUUID(), device, DeviceEventType.SPACE_ARRIVED,
+                time.get(), entry.sessionId(), bay, null, null));
+        var second = core.reportSecurityObservation(report(entry.sessionId(), bay, SecurityReportRequest.Type.ACCESSIBILITY_MISUSE));
+        assertNotEquals(first.incidentId(), second.incidentId());
+        assertEquals(0, core.resolveIncident(fine(second.incidentId())).fine().compareTo(new java.math.BigDecimal("100")));
+    }
+
     @Test void officerCanReportFalseAccessibilityClaimInTheAssignedAccessibleBay() {
         var entry = core.enter(new EntryRequest(UUID.randomUUID(), new Vehicle("ACCESS-CLAIM", "US"),
                 null, new Hall("H1"), null, null, null, false, true, "H2"));

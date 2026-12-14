@@ -44,6 +44,7 @@ class DashboardApplicationTest {
         Instant now = Instant.parse("2031-05-06T08:00:00Z");
         try (var app = DashboardApplication.open(DashboardApplication.Files.parse(new String[0]),
                 new SimulationClock(Clock.fixed(now, ZoneOffset.UTC), now, 1), null, dir.resolve("backups"))) {
+            assertEquals(24, app.traffic.plannedVehicles());
             assertEquals(10_000, app.core.dashboard().spaces().size());
             assertEquals(39, app.core.dashboard().spaces().stream().map(s -> s.groupId()).distinct().count());
             assertEquals(java.util.List.of("A", "B", "C"), app.core.getZones().stream().map(z -> z.zoneId()).toList());

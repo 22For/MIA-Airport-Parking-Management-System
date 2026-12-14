@@ -2,9 +2,9 @@ MIA AIRPORT PARKING MANAGEMENT SYSTEM - INSTALLATION AND DEMONSTRATION
 Team: Yanli Zhang (2026248006), Zhuoyan Zhu (2026248025), Meizhu Pan (2026248067)
 
 1. REQUIREMENTS
-Java 25 or newer, with a graphical desktop (Swing). Tested with OpenJDK 27 on
+Java 25 or newer, with a graphical desktop (Swing). Tested with JDK 25 on
 Windows. Check: java -version. Maven and IntelliJ are NOT required to run.
-MySQL 8.4 is used for persistent mode; tested on MySQL 8.4. Java dependencies,
+Persistent mode uses MySQL 8. Tested with MySQL 8.0.35. Java dependencies,
 including Jackson and the MySQL JDBC driver, are bundled inside project.jar.
 All cards, payments, gates, sensors and vehicle journeys are simulations.
 
@@ -26,11 +26,30 @@ Open a terminal in the folder containing project.jar and files/.
 In a new terminal with no MIA_DB_URL environment variable, run:
   java -jar project.jar
 The GUI loads files/config/airport-10000.json (10,000 actual configured bays),
-pricing-operations.json and traffic-scenario.json. There is no database recovery
-in this mode. Data lasts only until the application closes.
-With no file arguments, the sample timetable starts one hour after the
-simulation clock at launch and preserves the intervals between flights.
-Optional file arguments, in order:
+pricing-operations.json, initial-operations.json and traffic-operations.json.
+The clock anchors a fresh in-memory installation on every launch. Closing
+the GUI discards changes. With no database or arguments, the lot starts empty. No manual data entry is needed to start.
+To choose an isolated memory profile even when MIA_DB_URL is set, run one of:
+  java -jar project.jar --load=empty
+  java -jar project.jar --load=normal
+  java -jar project.jar --load=busy
+  java -jar project.jar --load=peak
+  java -jar project.jar --load=congestion
+These start with 0, 120, 1,200, 5,000 or 2,483 occupied spaces respectively.
+Two short threshold profiles are available from New airport or the CLI:
+  java -jar project.jar --load=warning
+  java -jar project.jar --load=suspension
+The GUI and command line load the same profiles and matching traffic files.
+Both include 48 cars in A and 36 in C. Only B counts toward its thresholds.
+Warning starts B at 2,399 of 3,000 (2,483 airport-wide). Suspension starts B
+at 2,699 of 3,000 (2,783 airport-wide). Start each in a separate window.
+Empty keeps accounts, flights and completed visits but starts with no parked
+vehicles. Normal starts mid-operation. Start simulation schedules new events
+against the current state. It never resets parking occupancy.
+Allow extra startup time on large installations. The operating profile and
+traffic scenario are distinct. Importing a traffic file changes future
+arrivals and departures only, leaving existing records intact.
+For an empty in-memory lot, unset MIA_DB_URL and pass explicit file arguments:
   java -jar project.jar files/config/airport-10000.json files/config/pricing-operations.json files/config/traffic-scenario.json
 Default geographic zones: A = 4,000 bays on floor 0; B = 3,000 on floor 1;
 C = 3,000 on floor -1. The grid pages through actual spaces; it does not create
@@ -74,12 +93,27 @@ After Java exits, clear credentials from this terminal if it is no longer needed
 To return to memory mode in a later run, remove MIA_DB_URL or use a fresh terminal.
 
 6. DEMONSTRATION DATA AND GUI CHECKLIST
-The supplied SQL was generated through the real Core API and simulated devices.
-It contains four CLOSED visits (ordinary cars in A and B, a subscriber in C,
-and a transport vehicle in C), payment/exit audit, four member accounts and a
-paid rolling-month transport plan. No bank details or real customer records are
-included. All space states start free. Member validity and monthly-plan dates
-are stored facts: a plan may need renewal if demonstrated after its expiry.
+The SQL installation and --load=normal use the same synthetic data
+recipe. Times are relative to SQL import or memory startup. For a fresh DB,
+import once into a NEW empty schema. Never import over existing records.
+A deployment recovered from MySQL keeps its own data, dates and configuration.
+It does not receive automatic top-ups on restart.
+
+Check the following before starting traffic:
+  Members & Plans: choose New member to open the form or select a row and
+  choose Edit member / plan. Back to directory returns to the full table.
+  The directory includes 40 subscribers, 25 airport employees, 25 airline staff
+  and 10 professional operators with a paid rolling month each. Visitors
+  need no account. Higher loads add staff accounts for reserved spaces.
+  Flight Timetable: 60 flights across six halls, first flight one hour ahead.
+  Sessions & Billing: 1,000 completed visitor stays with paid card receipts
+  and physical exits. HIST- plates identify historical visits. Use blank
+  date filters to include all visits. Prior overtime alerts are resolved.
+  Active Parking: 0 parked in default memory. SQL seed and normal have 120 (48/36/36).
+  Check Parking Spaces and Statistics against the same Core records.
+All identities, plates, receipts and observations are synthetic. The generator
+uses Core pricing and recovery checks. No real card data is used.
+Dates in a saved deployment advance normally. Renew expired plans as needed.
 
 Dashboard: verify 10,000 spaces, A/B/C floor/group filters and compact paging.
 Start simulation: devices connect; the configured scenario exercises a small
@@ -90,41 +124,267 @@ self-test sweep.
 The demo traffic includes a vehicle measured at 6200 x 2280 x 2800 mm.
 See the entrance detection message in Activity log for its measurements.
 The camera classifies it as commercial and Core selects a suitable bay.
-Active Parking: enter a vehicle manually or continue a recovered visit.
-Sessions & Billing: inspect parking/exit evidence, pay a remaining balance,
-request an eligible exit and inspect receipts. Paid does not mean physically
-exited; EXIT_DETECTED closes the visit. Member invoices are distinct from
+Simulation Center: watch the scenario label under each lane. Custom traffic
+flows may set scenarioName (1 to 42 printable characters). Labels describe
+the plan. The timeline and Core records show what actually happened.
+gatePassageSeconds defines the delay between opening and confirmed passage
+on automatic journeys and guided entrances. A value of 0, also the fallback
+for older files, means immediate confirmation. The supplied six-hall scenario
+uses 4 simulation seconds per crossing. At 1x this takes about 4 seconds,
+at 10x about 0.4 seconds and at 60x about 0.067 seconds. Use 1x for ordinary
+traffic. Pausing freezes simulated progress. Manual passage is triggered by
+the operator. Replay steps uses its own reading pace and never changes fees.
+
+The entrance camera reads the plate and dimensions. The optional badge or
+barcode supplies a membership number. Use Find in New parking session or
+specify membershipNumber in an automatic flow. Core validates the account
+at entry. With no number the driver is a visitor. No account is created
+and no category is inferred from the plate, scenario name or vehicle type.
+In Sessions & Billing > Visits compare User at entry, Base fee, Discount,
+Plan credit, Parking total and Balance. Dashes indicate no final fee yet.
+Show all columns includes member number and overtime. Plan purchases are
+separate. Use Members & Plans to register accounts or renew coverage.
+
+Statistics uses actual observations. The solid blue line shows occupied bays.
+The dashed orange line shows pending assignments. Both use the total bay
+count in the selected area as the denominator. Blank dates default to a rolling hour.
+Choose 15 minutes for short trips or 24 hours for a broader view. Dates are
+UTC. Hall counts use confirmed entrances and travel averages require both
+endpoints. The chart scales to the observed range of occupancy percentages.
+
+Simulation Center: choose Guided visit (or Active Parking > New parking
+session). Use a unique plate and country, select a hall such as H1 or
+provide a flight or airline, then select Assign parking. With Guided arrival
+checked, follow entrance detection, gate passage, the drive and sensor
+confirmation automatically. Clear it only for a reservation-only entry
+that you plan to continue using Simulate arrival. Driving options can change
+travel times, a first bay before the assigned one and measured dimensions
+in mm. Measurements override the vehicle type. Use 1x to inspect each step.
+Leave bay releases the space and starts the drive to the reader from either
+page. In Simulation Center select Read exit plate, pay any open balance,
+then Authorize & pass exit. If another vehicle is scanned at that exit,
+read the original plate again. A valid plate observation may replace the
+estimated travel time. Only the exit sensor confirms physical departure.
+Show bay locates the assigned space, even after release. Use Return to
+Simulation Center to follow the same visit. Replay here reviews recent steps.
+Pop out journey keeps a separate window open. Replay does not pause traffic.
+In MySQL mode recent journey steps are also saved locally under
+files/backups/journeys/ for the configured database URL. Keep this folder
+to replay camera and movement steps after a restart. MySQL is authoritative
+for recorded milestones, charges and occupancy. Reconnect using the same
+URL and continue admitted vehicles in Simulation Center. Read exit plates
+again before passage. Device permissions expire when the program closes.
+
+For a run interrupted before all admissions, open Traffic configuration,
+choose Load pending arrivals, review, then Apply scenario and Start simulation.
+This schedules the remaining arrivals as a new run with fresh plate IDs.
+Timing is relative to the last checkpoint. Previously admitted vehicles
+stay under operator control. Stop & drain discards pending admissions.
+
+Simulation Center > Traffic plan lets you choose a preset or import a JSON file
+while idle. Apply scenario, choose the speed and press Start simulation.
+In Simulation Center, New airport opens an independent memory window.
+For a short test select warning or suspension and start the preloaded
+plan at 10x. Changing Traffic plan alone never replaces the initial load.
+Use congestion for the longer stress test with 302 additional arrivals.
+Traffic plan > One journey takes about 125 seconds at 1x. Apply scenario,
+then Start simulation. Compare results shows current fees and outcomes
+only for this automatic batch, plus area transitions during the run and
+linked incidents. Check it before the next Start. Select a row for details.
+Use Eligibility for 15 requests (13 admitted), Space needs for 60 (52
+admitted), Deadlines for four timing cases, Device faults for NEAR-099,
+Routing & refusals for four valid and two rejected entries (Run anyway
+for the deliberately invalid badge). These expectations assume fresh
+standard memory, unmodified configuration and valid flight times.
+Traffic plan > Compare stays runs traffic-durations.json independently
+with a deterministic clock and standard prices. It does not modify or
+replace the active deployment. Sessions & Billing > Visits can combine
+user, status and charge filters within the selected dates.
+
+Single visitor follows one complete stay. Wrong bay & patrol creates a
+simulated officer report and leaves exit review to the operator. Daily
+operations also enables simulatePatrol. When enabled, a recorded wrong-bay
+arrival generates a SIM-PATROL-01 report linked to its incident. This never
+decides a fine. Reports and Patrol inbox carry different directions of
+communication. Existing custom plans default to no simulated officer.
+Use Run vehicles to select any admitted vehicle from this run, even after it
+closes, then Replay here. The list resets at the next start. Earlier visits
+remain in Sessions & Billing. Refusals are listed in Auto closed.
+
+Start simulation runs the loaded plan. On the standard six-hall installation
+the no-argument GUI uses traffic-operations.json with 24 new visits (15 cars,
+4 motorcycles, 5 commercial vehicles), up to 20 concurrent journeys.
+This covers all five identities and three vehicle kinds. Up to eight
+eligible pre-existing LOT- stays also leave at 90-second intervals. Their
+payments and exits appear in Visits, separately from the 24 new arrivals.
+This continuation requires a matching initial record and never selects
+operator-created sessions by plate. Older installations missing any of the
+four standard account IDs use traffic-showcase.json without membership data.
+Look across A, B and C after two simulated minutes. Some drivers are still
+travelling or waiting. The run includes charging, accessibility, a long-stay
+allocation, wrong parking, late arrival, overtime, late exit and two faults.
+The sensor and camera faults target NEAR-099 to keep the first subscriber
+arrival independent of fault timing at accelerated speeds.
+A fresh run expects 21 closures and three cases for review. Use 60x to see
+the overtime case near the end. Allow about 75 real seconds at that speed.
+The compact traffic-scenario.json is for the CLI and two-hall demo. It has
+eight vehicles, six concurrent journeys and five expected closures. Pause / Resume
+freezes or restarts simulated time during a run. Stop & drain stops new
+scheduled arrivals and lets admitted trips finish their scheduled work.
+IDLE means scheduled work has ended. Open visits may still need attention.
+Click Auto closed for outcomes, including vehicle IDs and rejection reasons.
+Use Review alerts and Sessions & Billing to follow up.
+
+While idle, Settings > System & Simulation > Traffic configuration allows
+Import JSON, Export JSON and Apply scenario. Apply lasts until restart.
+The GUI speed control takes precedence over the standalone playback speed.
+
+Multiple entrance and exit gates:
+  java -jar project.jar files/config/airport-multigate.json files/config/pricing-operations.json files/config/traffic-multigate.json
+This separate six-bay example has two entrances (WEST, NORTH) and two exits
+(EAST, SOUTH). It does not replace the default 10,000-bay airport.
+Omit MIA_DB_URL from this run configuration for the isolated memory demo;
+otherwise the launcher recovers the existing database's airport layout.
+In the traffic JSON, entranceGateIds and exitGateIds assign every airport
+Gate ID exactly one role. entranceGateId and exitGateId select the defaults
+and must belong to their lists. Each flow may override those two defaults.
+Omitting both lists preserves the existing one-entrance/one-exit setup.
+Unknown, missing, duplicate or conflicting gate roles fail before connection.
+Changing gate roles requires restarting with the revised traffic JSON.
+While idle, the defaults and flow routes can change among connected lanes.
+New parking session offers entrance and guided-exit choices. Sessions &
+Billing reads, pays and confirms passage at the selected exit. Each lane
+queues independently; maxConcurrentVehicles still limits the whole run.
+
+Planned-stay prices in the GUI are reference prices before discounts and
+extra charges. The final bill follows the active pricing rules. With V2
+pricing-operations.json, H4 shows EUR 12 at four hours, while a 30-minute
+visitor stay costs EUR 4. V1 fixed-package charging is unchanged.
+Use Sessions & Billing to inspect actual charges and the remaining balance.
+Additional scenarios in files/config include:
+  traffic-eligibility.json: five identities x three vehicle types in waves.
+  On a fresh standard installation, 13 close and 2 commercial vehicles are
+  refused (airport and airline employee groups allow cars and motorcycles).
+  This reflects the current layout and staff-only assignment policy.
+  The specification does not explicitly forbid staff driving commercial vehicles.
+  Check NO_SPACE_AVAILABLE in the outcomes. Compare subscriber discounts,
+  employee discounts and transport coverage in Sessions & Billing > Visits.
+  traffic-warning.json: --load=warning adds one vehicle to reach 80%.
+  Check WARNING and then NORMAL in Compare results > Zone changes.
+  traffic-suspension.json: --load=suspension adds one to reach 90%;
+  FLOW-2-1 diverts outside B. After departure B is back in WARNING.
+  Each short plan takes roughly 26-28 seconds at 10x on our test machine.
+  traffic-congestion.json: automatically selected by --load=congestion.
+  The 302 arrivals take about 138 seconds at 60x on our test machine.
+  Actual time and queueing depend on hardware and concurrent activity.
+  Zone B starts at 2,399/3,000. At 2,400 occupied it warns, at 2,700 it
+  suspends admission. FLOW-5-1 is redirected outside B. After departures
+  the zone returns to warning at 2,699 and normal at 2,399. Check the
+  Activity log. No manual interventions are needed. Use a fresh profile
+  for reproducible thresholds. Peak is a separate 50% facility-wide load.
+  traffic-mixed.json: car, motorcycle, commercial, charging and accessible.
+  traffic-members.json: visitor plus DEMO-SUBSCRIBER, DEMO-AIRPORT_EMPLOYEE,
+  DEMO-AIRLINE_STAFF and DEMO-PROFESSIONAL_TRANSPORT. The standard memory and SQL setups
+  include these accounts. For custom deployments use Members & Plans.
+  Review any preflight warning. Cancel to correct the setup or Run anyway
+  to see the normal Core decisions. Renew expired plans before a pricing demo.
+
+Active Parking: enter a vehicle manually or continue a recovered visit. Pick
+Show assigned bay to open the exact bay in Parking Spaces. The bay map is
+paged; its footer shows how many occupied spaces are visible on the current page.
+The same plate and country cannot start a second unfinished visit.
+Sessions & Billing: the bottom reader row shows the exit. Choose a lane there
+when more than one exit is available. Use Read exit plate
+with the observed registration and country. Pay the identified balance, authorize departure and
+inspect the receipts. The scenario reads
+the vehicle at the exit before card payment. A wrong or ambiguous plate cannot
+authorize a gate. A new reading is required after a restart. Paid does not mean physically
+exited; EXIT_DETECTED closes the visit. Passage still uses the effective exit
+deadline shown in Visit details. Member invoices are distinct from
 ordinary parking card receipts.
 Alerts & Incidents: inspect faults, late arrivals and wrong-bay cases; record an
-operator decision where required. Select All records to review cleared incidents
+operator decision where required. REVIEW marks cases that still block exit even
+after the bay is clear. Select All records to review cleared incidents
 and confirm applicable fines. The charge is calculated by Core.
+An officer's report links to the matching occurrence even after the bay clears.
+Each officer's observation remains available in Patrol Reports. For a reported
+violation or suspected accessible-bay misuse, use CONFIRM_FINE or WAIVE_FINE
+with a reason before exit. A sensor clearance only releases the physical bay.
+The scripted wrong-bay visitor waits for this decision before departure.
 Patrol Reports: record an observation with the officer, UTC time and visit or bay.
+Click Use current time for a live report, then Record observation. Reports
+include human submissions and simulated observations from patrol-enabled plans.
 Open the linked incident to decide how to handle it. The Patrol inbox tab shows
 dispatches delivered to the simulated mobile security team after Core commits
-wrong-bay incidents, visit timeouts or zone alerts. Its recent messages are live.
+wrong-bay incidents, visit timeouts or zone alerts. The latest 100 dispatches are reconstructed from committed records after restart.
 Settings > Flight Timetable: stage additions, edits or removals, then publish
 the complete draft. Review the published version if another operator updates it.
-Members & Plans: inspect/update accounts and purchase or renew a transport plan.
-Gates & Sensors: select one bay camera or sensor to activate or deactivate it.
+Members & Plans: subscribers can choose Monthly, Quarterly, Annual or
+Custom dates. Calendar terms run from Valid from (UTC) and set the exclusive
+expiry. Each carries the same configured subscriber discount (20% by default)
+and automatic billing. Purchase / renew is reserved for transport accounts.
+Gates & Sensors: search by device ID, bay, type or status. Select a camera
+or sensor and use Show bay to locate it. Clear removes the filter.
+Select one bay camera or sensor to activate or deactivate it.
 For maintenance, first disable a free bay in the parking grid. Activate both
 devices before re-enabling the bay. The device table shows each acknowledgement.
 At 80% physical occupancy a zone warns. At 90% it redirects new allocations.
 The dashboard also reports bays reserved by vehicles still on their way.
+Within an eligible group simultaneous arrivals use the spaces farthest from
+recent assignments. For deployments with group rules, the exit allowance is
+the travel time to the farthest bound exit plus the configured buffer. With no
+available route information, Core uses the deployment grace duration. Saved
+visits retain their recorded deadline after restart.
+Vehicle categories control bay eligibility. The standard deployment uses
+uniform elapsed-time rates. To demonstrate optional vehicle and UTC factors,
+run in memory from the extracted folder:
+  java -jar project.jar files/config/airport-10000.json files/config/pricing-vehicle-utc.json files/config/traffic-mixed.json
+See Settings > Pricing Plans and Visit details. Each rateWindows entry uses
+the UTC hour of confirmed parking, inclusive start and exclusive end (0-24).
+A motorcycle pays 0.75 times base, commercial 1.25, and a car 1.10 from
+07:00 to 10:00 UTC. Unmatched vehicles pay base. The factor applies once
+before discounts and plan coverage. Penalties remain separate. To persist
+this example, initialize a new deployment with that pricing file.
+Scenario flows specify counts and halls to control demand by zone. The model
+uses a hall identifier and flight direction, with parking floors on zones.
 Live Traffic / Statistics / Activity log: inspect real observations, historical
 counts and per-zone results. Events in the live feed are for the current run;
 persisted incidents and historical bills have their own pages.
-Stop & drain: stop admitting new scenario vehicles; existing journeys continue.
+Stop & drain: stop admitting new scenario vehicles while admitted journeys
+finish. Wait for IDLE before starting again. For FAILED, System &
+Simulation shows the last runtime error.
 Close and restart with the SAME database: occupancy, sessions and payments
 recover. Devices reconnect and report new status; ONLINE is not restored from
 an old run. Automatic snapshots are written to files/backups in persistent mode.
 
 7. CONFIGURATION AND A NEW INSTALLATION
+
+Settings > Airport Information or Pricing Plans > Import JSON opens a
+configuration dialog. The other fields start at bundled defaults. Verify
+all three paths. For example, use airport-geographic.json together with
+pricing-operations.json and traffic-single.json. Open in memory starts a
+separate empty deployment, leaving the original window, in-progress bills
+and database unchanged. Match all gate, hall and bay identifiers. If the
+airport uses different gates, select a matching traffic file before opening.
+These files are reusable at startup via the three positional arguments.
+A persistent replacement installation needs a new database.
+
+In Flight Timetable, Import JSON accepts an array in the format used in
+files/config/flights-example.json. Replace the sample UTC timestamps with
+dates near the simulation clock for flight-based entry. Import replaces the
+entire draft after confirmation. Check the draft before publishing. Operator
+and Reason are required. Reload published discards an unpublished draft.
+A publication in persistent mode updates the current deployment.
 JSON is initialization/input data; MySQL holds the deployed configuration and
 runtime state. Editing airport/pricing JSON does NOT replace an existing DB.
 For a different installation, use a NEW empty database and initialize it once:
   java -cp project.jar mia.parking.demo.RecoveryDemo init files/config/airport-10000.json files/config/pricing-operations.json
-For the same layout plus four fresh sample visits and relative-date members:
+For the same layout with initial operations, choose ONE command on a new DB:
   java -cp project.jar mia.parking.demo.SubmissionDataDemo init
+  java -cp project.jar mia.parking.demo.SubmissionDataDemo init peak
+The optional profile is empty, normal, busy, peak, warning, suspension or congestion. When using a
+congestion DB, apply traffic-congestion.json in Traffic configuration
+after connecting. A recovered DB carries operating data, not a traffic plan.
 Do not run either initialization after importing db.sql. Existing deployments
 are rejected, never silently overwritten. Traffic scenario inputs must refer
 to gates, halls and space IDs that exist in the selected deployment.
@@ -140,7 +400,7 @@ Use 'show' instead of 'demo-now' to inspect it. This shifts sample flights into
 the future without changing recorded parking times or charges. For an explicit
 replacement, use the Flight Timetable page or 'apply timetable-update.json'.
 The request fields are documented in docs/A_SECURITY_FLIGHTS_HANDOFF.md.
-This Core upgrades storage to version 7 on the first successful write. Keep a
+This Core upgrades storage to version 8 on the first successful write. Keep a
 backup and use the new application version consistently; old JARs cannot read
 the upgraded deployment. No database reinitialization is needed.
 
@@ -178,10 +438,11 @@ and deletion privileges. Do not point these at a valuable deployment.
 After package, test production classes loaded from the JAR:
   mvn test -Ppackaged-acceptance "-Dtest=mia.parking.gui.*Test"
 To repackage from a Git checkout (PowerShell; Git available):
-  ./package-submission.ps1 -OutputDirectory C:/new/submission -SampleDbSql C:/exports/db.sql
+  ./package-submission.ps1 -OutputDirectory C:/new/submission -DbSql C:/exports/db.sql
 The destination must not exist. The script builds, copies the JAR/README and
-creates sources.zip/files.zip. SampleDbSql takes a fresh SubmissionDataDemo
-export and adds the timetable initialization used on import. For a regular SQL
-export, use DbSql to copy the file verbatim.
+creates sources.zip/files.zip. DbSql preserves the supplied SQL including any
+relative timestamps and adds the team header if needed. A plain dump has
+fixed dates. SampleDbSql is for legacy timetable-only adjustments. Never
+append it to the supplied relative-date db.sql.
 The team must still complete project-report.pdf and its 15-18 minute Youku
 video (each member 5-6 minutes). Packaging does not invent a final report.

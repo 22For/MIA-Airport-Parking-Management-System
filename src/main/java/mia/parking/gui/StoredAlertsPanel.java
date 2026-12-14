@@ -38,6 +38,9 @@ final class StoredAlertsPanel extends JPanel {
     private UUID requestedIncident;
     private final Runnable onChange;
 
+    private java.time.Clock clock = java.time.Clock.systemUTC();
+    void setClock(java.time.Clock clock) { this.clock = clock; }
+
     StoredAlertsPanel(ParkingService service, GuiTasks tasks) {
         this(service, tasks, () -> {});
     }
@@ -50,10 +53,10 @@ final class StoredAlertsPanel extends JPanel {
             table.getColumnModel().getColumn(i).setPreferredWidth(i == 4 ? 420 : 170);
         Runnable filter = () -> {
             @SuppressWarnings("unchecked") var sorter = (javax.swing.table.TableRowSorter<DefaultTableModel>) table.getRowSorter();
-            sorter.setRowFilter(scope.getSelectedIndex() == 1 ? null : RowFilter.regexFilter("^(ACTIVE|OPEN)", 3));
+            sorter.setRowFilter(scope.getSelectedIndex() == 1 ? null : RowFilter.regexFilter("^(ACTIVE|OPEN|REVIEW)", 3));
         };
         scope.addActionListener(e -> { filter.run(); updateControls(); }); filter.run();
-        JPanel heading = new JPanel(new BorderLayout(12, 0)); heading.add(message); heading.add(scope, BorderLayout.EAST);
+        JPanel heading = new JPanel(new BorderLayout(12, 0)); heading.add(message); scope.setPreferredSize(new java.awt.Dimension(225, 36)); heading.add(scope, BorderLayout.EAST);
         add(heading, BorderLayout.NORTH); add(UiTheme.tableScroll(table, "No alerts or incidents to display", "New conditions appear here as the simulation runs."));
         JPanel actions = new JPanel(new BorderLayout(8, 8));
         actions.add(resolve, BorderLayout.WEST); actions.add(resultMessage);
@@ -83,8 +86,8 @@ final class StoredAlertsPanel extends JPanel {
                 var incident = status.incident();
                 model.addRow(new Object[]{incident.at(), incident.type(),
                         incident.spaceId() != null ? incident.spaceId() : incident.sessionId(),
-                        (status.cleared() ? "CLEARED" : "OPEN") + (status.fineConfirmed() ? " · Fine " + status.fine() : ""),
-                        incident.detail()});
+                        incidentState(status),
+                        incident.detail() + (incident.reviewId() == null ? "" : " · Review patrol case " + incident.reviewId())});
             }
             reportTypes.clear();
             for (var record : data.records()) {
@@ -105,6 +108,12 @@ final class StoredAlertsPanel extends JPanel {
             message.setText(model.getRowCount() + " stored alerts / incidents");
             updateControls();
         }, ex -> { refreshing = false; message.setText("Could not load stored alerts: " + ex.getMessage()); });
+    }
+    private static String incidentState(CoreOperationsView.IncidentStatus status) {
+        String state = status.cleared() ? "CLEARED" : "OPEN";
+        if (status.exitReviewPending()) return "REVIEW · " + state;
+        if (status.fineConfirmed()) return state + " · Fine " + status.fine();
+        return status.fineWaived() ? state + " · Fine waived" : state;
     }
     void showIncident(UUID id) {
         requestedIncident = id;
@@ -132,24 +141,42 @@ final class StoredAlertsPanel extends JPanel {
             if (status == null) { resultMessage.setText("Select an operational incident, not a read-only alert."); return; }
             List<CoreRecord.Action> allowed = new ArrayList<>(); allowed.add(CoreRecord.Action.ACKNOWLEDGE);
             if (!status.cleared()) allowed.add(CoreRecord.Action.CLEAR);
-            if (canConfirmFine(status, reportTypes.get(status.incident().id()))) allowed.add(CoreRecord.Action.CONFIRM_FINE);
+            if (canConfirmFine(status, reportTypes.get(status.incident().id()))) {
+                allowed.add(CoreRecord.Action.CONFIRM_FINE);
+                allowed.add(CoreRecord.Action.WAIVE_FINE);
+            }
             if (status.incident().type() == CoreRecord.IncidentType.NO_SHOW || status.incident().type() == CoreRecord.IncidentType.LATE_EXIT) allowed.add(CoreRecord.Action.EXTEND_EXIT);
             JComboBox<CoreRecord.Action> action = new JComboBox<>(allowed.toArray(CoreRecord.Action[]::new));
             JTextField operator = new JTextField(), note = new JTextField(), expiry = new JTextField();
+            var duration = new JComboBox<>(new String[]{"+3 minutes", "+5 minutes", "+10 minutes", "Custom ISO UTC"});
+            duration.setEnabled(false);
+            expiry.setEnabled(false);
+            Runnable toggle = () -> {
+                duration.setEnabled(action.getSelectedItem() == CoreRecord.Action.EXTEND_EXIT);
+                expiry.setEnabled(duration.isEnabled() && duration.getSelectedIndex() == 3);
+            };
+            action.addActionListener(e -> toggle.run());
+            duration.addActionListener(e -> toggle.run());
             Object[] fields = {"Incident: " + status.incident().type() + " / " + status.incident().id(),
                 "Decision (fine amount is determined by Core configuration)",action,"Operator",operator,
-                "Reason",note,"EXTEND_EXIT only: permit expiry (ISO UTC)",expiry};
+                "Reason",note,"EXTEND_EXIT from simulation time at confirmation",duration,"Custom expiry (ISO UTC)",expiry};
             if (JOptionPane.showConfirmDialog(this,fields,"Confirm incident decision",JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return;
             try {
                 CoreRecord.Action chosen = (CoreRecord.Action) action.getSelectedItem();
                 pendingRequest = new IncidentResolutionRequest(UUID.randomUUID(),status.incident().id(),status.version(),chosen,
-                    operator.getText().strip(),note.getText().strip(),chosen == CoreRecord.Action.EXTEND_EXIT ? Instant.parse(expiry.getText().strip()) : null);
+                    operator.getText().strip(),note.getText().strip(),chosen == CoreRecord.Action.EXTEND_EXIT ? switch (duration.getSelectedIndex()) {
+                        case 0 -> clock.instant().plusSeconds(180);
+                        case 1 -> clock.instant().plusSeconds(300);
+                        case 2 -> clock.instant().plusSeconds(600);
+                        default -> Instant.parse(expiry.getText().strip());
+                    } : null);
             } catch (RuntimeException ex) { resultMessage.setText(ex.getMessage()); return; }
         }
         submitResolution(pendingRequest);
     }
     static boolean canConfirmFine(CoreOperationsView.IncidentStatus status, SecurityReportRequest.Type reportType) {
-        if (status.fineConfirmed() || status.incident().sessionId() == null) return false;
+        if (status.departed() || status.fineConfirmed() || status.fineWaived()
+                || status.incident().reviewId() != null || status.incident().sessionId() == null) return false;
         return switch (status.incident().type()) {
             case WRONG_BAY, ACCESSIBILITY_MISUSE, LATE_EXIT -> true;
             case SECURITY_REPORT -> reportType != null && reportType != SecurityReportRequest.Type.GENERAL;

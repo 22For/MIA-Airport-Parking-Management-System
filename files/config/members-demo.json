@@ -5,11 +5,11 @@
       "user": {
         "userId": "20262480-0000-4000-8000-000000000001",
         "displayName": "Demo subscriber",
-        "membershipNumber": "SUB-DEMO"
+        "membershipNumber": "DEMO-SUBSCRIBER"
       },
       "eligibility": {
         "userId": "20262480-0000-4000-8000-000000000001",
-        "membershipNumber": "SUB-DEMO",
+        "membershipNumber": "DEMO-SUBSCRIBER",
         "category": "SUBSCRIBER",
         "validFrom": "2026-01-01T00:00:00Z",
         "validUntil": "2028-01-01T00:00:00Z",
@@ -20,11 +20,11 @@
       "user": {
         "userId": "20262480-0000-4000-8000-000000000002",
         "displayName": "Demo airport employee",
-        "membershipNumber": "AIRPORT-DEMO"
+        "membershipNumber": "DEMO-AIRPORT_EMPLOYEE"
       },
       "eligibility": {
         "userId": "20262480-0000-4000-8000-000000000002",
-        "membershipNumber": "AIRPORT-DEMO",
+        "membershipNumber": "DEMO-AIRPORT_EMPLOYEE",
         "category": "AIRPORT_EMPLOYEE",
         "validFrom": "2026-01-01T00:00:00Z",
         "validUntil": "2028-01-01T00:00:00Z",
@@ -35,11 +35,11 @@
       "user": {
         "userId": "20262480-0000-4000-8000-000000000003",
         "displayName": "Demo airline staff",
-        "membershipNumber": "AIRLINE-DEMO"
+        "membershipNumber": "DEMO-AIRLINE_STAFF"
       },
       "eligibility": {
         "userId": "20262480-0000-4000-8000-000000000003",
-        "membershipNumber": "AIRLINE-DEMO",
+        "membershipNumber": "DEMO-AIRLINE_STAFF",
         "category": "AIRLINE_STAFF",
         "validFrom": "2026-01-01T00:00:00Z",
         "validUntil": "2028-01-01T00:00:00Z",
@@ -50,11 +50,11 @@
       "user": {
         "userId": "20262480-0000-4000-8000-000000000004",
         "displayName": "Demo professional transport",
-        "membershipNumber": "TRANSPORT-DEMO"
+        "membershipNumber": "DEMO-PROFESSIONAL_TRANSPORT"
       },
       "eligibility": {
         "userId": "20262480-0000-4000-8000-000000000004",
-        "membershipNumber": "TRANSPORT-DEMO",
+        "membershipNumber": "DEMO-PROFESSIONAL_TRANSPORT",
         "category": "PROFESSIONAL_TRANSPORT",
         "validFrom": "2026-11-01T00:00:00Z",
         "validUntil": "2026-12-01T00:00:00Z",

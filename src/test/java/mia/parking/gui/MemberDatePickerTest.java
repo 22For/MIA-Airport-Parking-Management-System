@@ -24,6 +24,24 @@ class MemberDatePickerTest {
         return null;
     }
 
+    @Test void quarterlySubscriberTermIsSavedAsACalendarInterval() throws Exception {
+        var clock = new TestClock();
+        var core = new OperatorManagementTest().core(clock);
+        try (var tasks = new GuiTasks()) {
+            var panel = edt(() -> new MemberManagementPanel(core, tasks, clock));
+            idle(panel);
+            edt(() -> {
+                ((JTextField) field(panel, "number")).setText("TERM");
+                ((JComboBox<?>) field(panel, "term")).setSelectedIndex(2);
+                return null;
+            });
+            click(panel, "save");
+            await(() -> core.findMember("TERM").isPresent());
+            assertEquals(START.atOffset(ZoneOffset.UTC).plusMonths(3).toInstant(),
+                    core.findMember("TERM").orElseThrow().validUntil());
+        }
+    }
+
     @Test void calendarSelectsRealLeapDaysWithoutChangingTheTimeOrPrecision() throws Exception {
         edt(() -> {
             var picker = new UtcDateTimePicker("Expiry", Instant.parse("2028-01-31T18:30:45.123456789Z"));
@@ -61,6 +79,7 @@ class MemberDatePickerTest {
         var clock = new TestClock(); EntryParkingService core = new OperatorManagementTest().core(clock);
         try (var tasks = new GuiTasks()) {
             var panel = edt(() -> new MemberManagementPanel(core, tasks, clock)); idle(panel);
+            click(panel, "create");
             edt(() -> {
                 ((JTextField) field(panel, "number")).setText("PICKER-DEFAULT");
                 ((JTextField) field(panel, "name")).setText("Calendar demo"); return null;
@@ -69,6 +88,11 @@ class MemberDatePickerTest {
             var saved = core.findMember("PICKER-DEFAULT").orElseThrow();
             assertEquals(START, saved.validFrom());
             assertEquals(START.atOffset(ZoneOffset.UTC).plusYears(1).toInstant(), saved.validUntil());
+            click(panel, "back");
+            assertTrue(enabled(panel, "edit"));
+            click(panel, "edit");
+            assertEquals("PICKER-DEFAULT", edt(() -> ((JTextField)field(panel, "number")).getText()));
+            click(panel, "back");
             clock.advance(86400); click(panel, "create");
             assertEquals(clock.instant(), edt(() -> picker(panel, "from").getInstant()));
             assertEquals(clock.instant().atOffset(ZoneOffset.UTC).plusYears(1).toInstant(), edt(() -> picker(panel, "until").getInstant()));

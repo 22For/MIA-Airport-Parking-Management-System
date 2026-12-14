@@ -78,10 +78,14 @@ class PaymentExitTest {
         assertEquals(new BigDecimal(charge), visit(entry).amountDue());
         rejects(ErrorCode.PAYMENT_REQUIRED, () -> core.requestExit(entry.sessionId(), "EAST"));
         assertFalse(gate.isOpen());
-        var result = core.pay(request);
+        rejects(ErrorCode.INVALID_STATE, () -> core.payAtExit(request, "EAST"));
+        core.readExitPlate("EAST", visit(entry).plateNumber(), "US");
+        rejects(ErrorCode.INVALID_STATE, () -> core.payAtExit(request, "WEST"));
+        var result = core.payAtExit(request, "EAST");
         assertEquals(PaymentStatus.PAID, result.status()); assertTrue(result.receipt().startsWith("SIMULATED"));
         assertEquals(new BigDecimal("0.00"), visit(entry).amountDue());
         assertFalse(gate.isOpen()); assertNull(visit(entry).exitTime());
+        core.readExitPlate("EAST", core.findSession(entry.sessionId()).orElseThrow().plateNumber(), "US");
         core.requestExit(entry.sessionId(), "EAST");
         assertTrue(gate.isOpen()); assertEquals(SessionStatus.AWAITING_EXIT, visit(entry).status());
         time.set(time.get().plusSeconds(10)); var physical = exitEvent(entry); core.onDeviceEvent(physical);
@@ -150,7 +154,9 @@ class PaymentExitTest {
         core.reportDeviceStatus(new DeviceView(exit.deviceId(), DeviceView.DeviceType.EXIT_SENSOR, "WEST", DeviceView.Status.ONLINE, clock.instant(), null));
         rejects(ErrorCode.INVALID_REQUEST, () -> core.requestExit(entry.sessionId(), "EAST"));
         core.reportDeviceStatus(new DeviceView(exit.deviceId(), DeviceView.DeviceType.EXIT_SENSOR, "EAST", DeviceView.Status.ONLINE, clock.instant(), null));
-        time.set(visit(entry).exitDeadline()); core.requestExit(entry.sessionId(), "EAST"); assertTrue(gate.isOpen());
+        time.set(visit(entry).exitDeadline());
+        core.readExitPlate("EAST", core.findSession(entry.sessionId()).orElseThrow().plateNumber(), "US");
+        core.requestExit(entry.sessionId(), "EAST"); assertTrue(gate.isOpen());
         time.set(time.get().plusNanos(1)); rejects(ErrorCode.DEADLINE_EXCEEDED, () -> core.requestExit(entry.sessionId(), "EAST"));
         core.onDeviceEvent(exitEvent(entry)); assertEquals(SessionStatus.CLOSED, visit(entry).status());
         assertTrue(core.exitObservation(entry.sessionId()).orElseThrow().afterDeadline());
@@ -208,22 +214,45 @@ class PaymentExitTest {
         rejects(ErrorCode.INVALID_STATE, () -> core.pay(payment(entry)));
     }
 
+    @Test void authorizationRequiresTheCurrentLaneReadingAndPhysicalPassageRemainsSeparate() throws Exception {
+        setup("standard");
+        var first = settledShortStay();
+        var other = settledShortStay();
+        rejects(ErrorCode.INVALID_STATE, () -> core.requestExit(first.sessionId(), "EAST"));
+        assertFalse(gate.isOpen());
+        assertEquals(first.sessionId(), core.readExitPlate("EAST", visit(first).plateNumber(), "US").sessionId());
+        rejects(ErrorCode.INVALID_STATE, () -> core.requestExit(other.sessionId(), "EAST"));
+        rejects(ErrorCode.INVALID_REQUEST, () -> core.readExitPlate("EAST", "UNKNOWN", "US"));
+        rejects(ErrorCode.INVALID_STATE, () -> core.requestExit(first.sessionId(), "EAST"));
+        core.readExitPlate("EAST", visit(first).plateNumber(), "US");
+        core.requestExit(first.sessionId(), "EAST");
+        assertTrue(gate.isOpen()); assertEquals(SessionStatus.AWAITING_EXIT, visit(first).status());
+        core.onDeviceEvent(exitEvent(first));
+        assertFalse(gate.isOpen()); assertEquals(SessionStatus.CLOSED, visit(first).status());
+    }
+
     @Test void gateCannotAuthorizeTwoUnconfirmedVehicles() throws Exception {
         setup("standard"); var first = enter(); arrive(first); var second = enter(); arrive(second);
         leave(first); leave(second); core.pay(payment(first)); core.pay(payment(second));
+        core.readExitPlate("EAST", core.findSession(first.sessionId()).orElseThrow().plateNumber(), "US");
         core.requestExit(first.sessionId(), "EAST");
         rejects(ErrorCode.INVALID_STATE, () -> core.requestExit(second.sessionId(), "EAST"));
-        core.onDeviceEvent(exitEvent(first)); core.requestExit(second.sessionId(), "EAST"); assertTrue(gate.isOpen());
+        core.onDeviceEvent(exitEvent(first));
+        core.readExitPlate("EAST", core.findSession(second.sessionId()).orElseThrow().plateNumber(), "US");
+        core.requestExit(second.sessionId(), "EAST"); assertTrue(gate.isOpen());
     }
 
     @ParameterizedTest @ValueSource(booleans = {false, true})
     void expiredAuthorizationReleasesGateAfterConfirmedClose(boolean restartGate) throws Exception {
-        setup("standard"); var first = settledShortStay(); core.requestExit(first.sessionId(), "EAST");
+        setup("standard"); var first = settledShortStay();
+        core.readExitPlate("EAST", core.findSession(first.sessionId()).orElseThrow().plateNumber(), "US");
+        core.requestExit(first.sessionId(), "EAST");
         if (restartGate) { gate.stop(); gate.start(); assertFalse(gate.isOpen()); }
         var second = enter(); arrive(second);
         time.set(time.get().plus(Duration.ofMinutes(5))); leave(second); core.pay(payment(second));
         time.set(visit(first).exitDeadline().plusNanos(1));
 
+        core.readExitPlate("EAST", core.findSession(second.sessionId()).orElseThrow().plateNumber(), "US");
         core.requestExit(second.sessionId(), "EAST");
 
         assertTrue(gate.isOpen()); assertEquals(SessionStatus.AWAITING_EXIT, visit(first).status());
@@ -236,18 +265,23 @@ class PaymentExitTest {
 
     @Test void reconnectRetainsUnexpiredAuthorizationIncludingItsExactDeadline() throws Exception {
         setup("standard"); var first = settledShortStay(); var second = settledShortStay();
+        core.readExitPlate("EAST", core.findSession(first.sessionId()).orElseThrow().plateNumber(), "US");
         core.requestExit(first.sessionId(), "EAST"); gate.stop(); gate.start(); assertFalse(gate.isOpen());
         rejects(ErrorCode.INVALID_STATE, () -> core.requestExit(second.sessionId(), "EAST"));
         time.set(visit(first).exitDeadline());
         rejects(ErrorCode.INVALID_STATE, () -> core.requestExit(second.sessionId(), "EAST"));
+        core.readExitPlate("EAST", core.findSession(first.sessionId()).orElseThrow().plateNumber(), "US");
         core.requestExit(first.sessionId(), "EAST"); assertTrue(gate.isOpen());
         core.onDeviceEvent(exitEvent(first));
+        core.readExitPlate("EAST", core.findSession(second.sessionId()).orElseThrow().plateNumber(), "US");
         core.requestExit(second.sessionId(), "EAST"); assertTrue(gate.isOpen());
     }
 
     @Test void differentVehicleCrossingKeepsPendingAuthorization() throws Exception {
         setup("standard"); var first = settledShortStay(); var second = enter(); arrive(second); leave(second);
-        var third = settledShortStay(); core.requestExit(first.sessionId(), "EAST");
+        var third = settledShortStay();
+        core.readExitPlate("EAST", core.findSession(first.sessionId()).orElseThrow().plateNumber(), "US");
+        core.requestExit(first.sessionId(), "EAST");
         var physical = exitEvent(second); core.onDeviceEvent(physical); core.onDeviceEvent(physical);
 
         assertEquals(SessionStatus.CLOSED, visit(second).status()); assertFalse(gate.isOpen());
@@ -255,8 +289,10 @@ class PaymentExitTest {
         assertEquals(SessionStatus.AWAITING_EXIT, visit(first).status());
         assertNull(visit(first).exitTime()); assertTrue(core.exitObservation(first.sessionId()).isEmpty());
         rejects(ErrorCode.INVALID_STATE, () -> core.requestExit(third.sessionId(), "EAST"));
+        core.readExitPlate("EAST", core.findSession(first.sessionId()).orElseThrow().plateNumber(), "US");
         core.requestExit(first.sessionId(), "EAST"); assertTrue(gate.isOpen());
         core.onDeviceEvent(exitEvent(first));
+        core.readExitPlate("EAST", core.findSession(third.sessionId()).orElseThrow().plateNumber(), "US");
         core.requestExit(third.sessionId(), "EAST"); assertTrue(gate.isOpen());
         // A replay of the earlier, different crossing cannot revoke the new owner's authorization.
         core.onDeviceEvent(physical); assertTrue(gate.isOpen());
@@ -268,7 +304,10 @@ class PaymentExitTest {
         var westExit = new SimulatedExitSensor("exit-WEST", "WEST", clock, core);
         devices.add(westGate); devices.add(westExit); core.bindExitGate("WEST", westGate, westExit);
         westGate.start(); westExit.start();
-        core.requestExit(first.sessionId(), "EAST"); core.requestExit(second.sessionId(), "WEST");
+        core.readExitPlate("EAST", core.findSession(first.sessionId()).orElseThrow().plateNumber(), "US");
+        core.requestExit(first.sessionId(), "EAST");
+        core.readExitPlate("WEST", visit(second).plateNumber(), "US");
+        core.requestExit(second.sessionId(), "WEST");
 
         core.onDeviceEvent(new DeviceEvent(UUID.randomUUID(), westExit.deviceId(), DeviceEventType.EXIT_DETECTED,
                 clock.instant(), first.sessionId(), null, null, null));
@@ -278,7 +317,9 @@ class PaymentExitTest {
         assertFalse(gate.isOpen()); assertFalse(westGate.isOpen());
         assertEquals("WEST", core.exitObservation(first.sessionId()).orElseThrow().gateId());
         rejects(ErrorCode.INVALID_STATE, () -> core.requestExit(third.sessionId(), "WEST"));
+        core.readExitPlate("EAST", core.findSession(third.sessionId()).orElseThrow().plateNumber(), "US");
         core.requestExit(third.sessionId(), "EAST"); assertTrue(gate.isOpen());
+        core.readExitPlate("WEST", core.findSession(second.sessionId()).orElseThrow().plateNumber(), "US");
         core.requestExit(second.sessionId(), "WEST"); assertTrue(westGate.isOpen());
     }
 
@@ -297,16 +338,20 @@ class PaymentExitTest {
         };
         var westExit = new SimulatedExitSensor("exit-WEST", "WEST", clock, core);
         devices.add(flaky); devices.add(westExit); core.bindExitGate("WEST", flaky, westExit); flaky.start(); westExit.start();
-        var first = settledShortStay(); core.requestExit(first.sessionId(), "WEST");
+        var first = settledShortStay();
+        core.readExitPlate("WEST", core.findSession(first.sessionId()).orElseThrow().plateNumber(), "US");
+        core.requestExit(first.sessionId(), "WEST");
         var second = enter(); arrive(second);
         time.set(time.get().plus(Duration.ofMinutes(5))); leave(second); core.pay(payment(second));
         time.set(visit(first).exitDeadline().plusNanos(1));
 
-        rejects(ErrorCode.DEVICE_FAILURE, () -> core.requestExit(second.sessionId(), "WEST"));
+        rejects(ErrorCode.DEVICE_FAILURE, () -> core.readExitPlate("WEST", visit(second).plateNumber(), "US"));
         rejects(ErrorCode.DEVICE_FAILURE, () -> core.requestExit(second.sessionId(), "WEST"));
         assertTrue(hardware.isOpen()); assertTrue(core.exitObservation(first.sessionId()).isEmpty());
         assertEquals(SessionStatus.AWAITING_EXIT, visit(second).status());
-        failClose.set(false); core.requestExit(second.sessionId(), "WEST"); assertTrue(hardware.isOpen());
+        failClose.set(false);
+        core.readExitPlate("WEST", core.findSession(second.sessionId()).orElseThrow().plateNumber(), "US");
+        core.requestExit(second.sessionId(), "WEST"); assertTrue(hardware.isOpen());
         core.onDeviceEvent(new DeviceEvent(UUID.randomUUID(), westExit.deviceId(), DeviceEventType.EXIT_DETECTED,
                 clock.instant(), second.sessionId(), null, null, null));
         assertFalse(hardware.isOpen()); assertEquals(SessionStatus.AWAITING_EXIT, visit(first).status());
@@ -331,11 +376,15 @@ class PaymentExitTest {
         };
         var sensor = new SimulatedExitSensor("retry-exit-WEST", "WEST", clock, core);
         devices.add(flaky); devices.add(sensor); core.bindExitGate("WEST", flaky, sensor); flaky.start(); sensor.start();
-        var first = settledShortStay(); core.requestExit(first.sessionId(), "WEST");
+        var first = settledShortStay();
+        core.readExitPlate("WEST", core.findSession(first.sessionId()).orElseThrow().plateNumber(), "US");
+        core.requestExit(first.sessionId(), "WEST");
         core.onDeviceEvent(new DeviceEvent(UUID.randomUUID(), sensor.deviceId(), DeviceEventType.EXIT_DETECTED, clock.instant(), first.sessionId(), null, null, null));
         assertEquals(SessionStatus.CLOSED, visit(first).status()); core.checkTimeouts();
         assertTrue(core.getAlerts().stream().anyMatch(a -> a.type() == AlertView.Type.GATE_FAILURE && a.active()));
-        var next = settledShortStay(); core.requestExit(next.sessionId(), "WEST"); failClose.set(false);
+        var next = settledShortStay();
+        core.readExitPlate("WEST", core.findSession(next.sessionId()).orElseThrow().plateNumber(), "US");
+        core.requestExit(next.sessionId(), "WEST"); failClose.set(false);
         core.checkTimeouts(); assertTrue(hardware.isOpen()); // Old failure must not close the next vehicle's opening.
         core.onDeviceEvent(new DeviceEvent(UUID.randomUUID(), sensor.deviceId(), DeviceEventType.EXIT_DETECTED, clock.instant(), next.sessionId(), null, null, null));
         core.checkTimeouts(); assertFalse(hardware.isOpen());
@@ -347,7 +396,9 @@ class PaymentExitTest {
         var westGate = new SimulatedGateDevice("gate-WEST", "WEST", clock, core);
         var westExit = new SimulatedExitSensor("exit-WEST", "WEST", clock, core);
         devices.add(westGate); devices.add(westExit); core.bindExitGate("WEST", westGate, westExit);
-        westGate.start(); westExit.start(); core.requestExit(entry.sessionId(), "EAST");
+        westGate.start(); westExit.start();
+        core.readExitPlate("EAST", core.findSession(entry.sessionId()).orElseThrow().plateNumber(), "US");
+        core.requestExit(entry.sessionId(), "EAST");
         rejects(ErrorCode.INVALID_STATE, () -> core.requestExit(entry.sessionId(), "WEST"));
         core.onDeviceEvent(new DeviceEvent(UUID.randomUUID(), westExit.deviceId(), DeviceEventType.EXIT_DETECTED,
                 clock.instant(), entry.sessionId(), null, null, null));
@@ -367,6 +418,7 @@ class PaymentExitTest {
         var westExit = new SimulatedExitSensor("exit-WEST", "WEST", clock, core); devices.add(westExit);
         core.bindExitGate("WEST", broken, westExit); westExit.start();
         core.reportDeviceStatus(new DeviceView(broken.deviceId(), DeviceView.DeviceType.GATE, "WEST", DeviceView.Status.ONLINE, clock.instant(), null));
+        core.readExitPlate("WEST", visit(entry).plateNumber(), "US");
         rejects(ErrorCode.DEVICE_FAILURE, () -> core.requestExit(entry.sessionId(), "WEST"));
         assertEquals(SessionStatus.AWAITING_EXIT, visit(entry).status()); assertNull(visit(entry).exitTime());
         assertDoesNotThrow(() -> core.onDeviceEvent(new DeviceEvent(UUID.randomUUID(), westExit.deviceId(), DeviceEventType.EXIT_DETECTED,

@@ -79,6 +79,19 @@ class GeographicAirportTest extends OperationsFixture {
         }
         assertEquals(3, bays.size()); assertEquals(Set.of("NEAR", "FAR"), groups);
     }
+    @Test void imminentDeparturesSpreadAcrossTheClosestGroup() throws Exception {
+        layout = AirportLayout.load(Path.of("files/config/airport-10000.json"));
+        resetCore();
+        List<Integer> positions = new ArrayList<>();
+        for (int i = 0; i < 4; i++) {
+            String id = core.enter(arrival(null, "MIA101", null, VehicleKind.CAR, false, false, "H2")).spaceId();
+            assertTrue(id.startsWith("NEAR-"));
+            positions.add(Integer.parseInt(id.substring(5)));
+        }
+        Collections.sort(positions);
+        for (int i = 1; i < positions.size(); i++) assertTrue(positions.get(i) - positions.get(i - 1) >= 190);
+    }
+
     @Test void unavailableNearbyAreaFallsBackToTheNextEligibleZone() {
         core.dashboard().spaces().stream().filter(s -> s.zone().equals("A"))
                 .forEach(s -> core.setSpaceOperation(s.spaceId(), OperationalStatus.DISABLED));

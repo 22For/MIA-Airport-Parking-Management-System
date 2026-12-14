@@ -35,6 +35,7 @@ final class FlightTimetablePanel extends JPanel {
     private final JButton add = UiTheme.button("Add flight", false);
     private final JButton replace = UiTheme.button("Update selected", false);
     private final JButton remove = UiTheme.button("Remove selected", false);
+    private final JButton importJson = UiTheme.button("Import JSON…", false);
     private final JButton publish = UiTheme.button("Publish timetable", true);
     private final JButton reload = UiTheme.button("Reload published", false);
     private final JButton showPublished = UiTheme.button("View published", false);
@@ -65,7 +66,7 @@ final class FlightTimetablePanel extends JPanel {
         fields.add(new JLabel("Hall")); fields.add(hall);
         fields.add(new JLabel("Direction")); fields.add(direction);
         var draftActions = new JPanel(new UiTheme.WrapLayout(8, 4));
-        draftActions.add(add); draftActions.add(replace); draftActions.add(remove); draftActions.add(version);
+        draftActions.add(add); draftActions.add(replace); draftActions.add(remove); draftActions.add(importJson); draftActions.add(version);
         var heading = new JPanel(new BorderLayout(0, 6));
         heading.add(fields, BorderLayout.NORTH); heading.add(scheduled);
         heading.add(draftActions, BorderLayout.SOUTH);
@@ -95,6 +96,29 @@ final class FlightTimetablePanel extends JPanel {
             int row = table.getSelectedRow();
             if (row >= 0) { draft.remove(row); render(); }
         });
+        importJson.addActionListener(e -> {
+            var file = DeploymentImport.pick(this, "Import flight timetable");
+            if (file == null) return;
+            var hallsInUse = new ArrayList<Hall>();
+            for (int i = 0; i < hall.getItemCount(); i++) hallsInUse.add(hall.getItemAt(i));
+            busy = true;
+            updateControls();
+            tasks.submit(() -> readFlights(file, hallsInUse), flights -> {
+                busy = false;
+                updateControls();
+                if (JOptionPane.showConfirmDialog(this, "Replace " + draft.size() + " draft flights with "
+                        + flights.size() + " imported flights? The published timetable stays in use until you publish.",
+                        "Replace flight draft", JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return;
+                draft.clear();
+                draft.addAll(flights);
+                render();
+                message.setText("Imported " + flights.size() + " flights. Review the draft before publishing.");
+            }, ex -> {
+                busy = false;
+                updateControls();
+                JOptionPane.showMessageDialog(this, ScenarioEditor.message(ex.getMessage()), "Import rejected", JOptionPane.ERROR_MESSAGE);
+            });
+        });
         publish.addActionListener(e -> publish());
         reload.addActionListener(e -> {
             if (!dirty() || JOptionPane.showConfirmDialog(this, "Discard this draft and load the published timetable?",
@@ -111,6 +135,25 @@ final class FlightTimetablePanel extends JPanel {
         });
         if (core == null) version.setText("Timetable management requires an operational Core.");
         updateControls();
+    }
+
+    static List<FlightView> readFlights(java.nio.file.Path file, List<Hall> halls) throws java.io.IOException {
+        if (java.nio.file.Files.size(file) > 2_000_000) throw new IllegalArgumentException("Flight file exceeds 2 MB");
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper()
+                .registerModule(new com.fasterxml.jackson.datatype.jsr310.JavaTimeModule())
+                .enable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                .enable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES)
+                .enable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_NULL_CREATOR_PROPERTIES)
+                .enable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
+                .enable(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
+        var flights = mapper.readValue(file.toFile(), FlightView[].class);
+        if (flights == null || flights.length == 0) throw new IllegalArgumentException("Provide a non-empty JSON array of flights");
+        var numbers = new java.util.HashSet<String>();
+        for (var flight : flights) {
+            if (flight == null || !halls.contains(flight.hall())) throw new IllegalArgumentException("Missing flight or unknown hall");
+            if (!numbers.add(flight.flightNumber())) throw new IllegalArgumentException("Duplicate flight " + flight.flightNumber());
+        }
+        return List.of(flights);
     }
 
     void refreshData() { load(!dirty()); }
@@ -210,6 +253,7 @@ final class FlightTimetablePanel extends JPanel {
         boolean edit = idle && baseline != null && pending == null;
         boolean selected = table.getSelectedRow() >= 0;
         for (var input : List.of(number, airline, hall, direction, scheduled, operator, reason)) input.setEnabled(edit);
+        importJson.setEnabled(edit);
         add.setEnabled(edit); replace.setEnabled(edit && selected); remove.setEnabled(edit && selected);
         publish.setText(pending == null ? "Publish timetable" : "Retry same publication");
         publish.setEnabled(idle && (pending != null || dirty() && !stale()));

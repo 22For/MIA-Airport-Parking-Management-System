@@ -31,7 +31,7 @@ public final class ConfiguredPricingService implements PricingService {
         this.config = Objects.requireNonNull(config, "config");
         catalog = new PricingCatalogView(config.schemeId(), config.currency(), config.defaultOptionId(),
                 config.durationOptions().stream()
-                        .map(o -> new TariffOptionView(o.id(), o.duration(), o.price())).toList());
+                        .map(o -> new TariffOptionView(o.id(), o.duration(), o.price())).toList(), config.rateWindows());
     }
 
     public PricingCatalogView catalog() { return catalog; }
@@ -102,10 +102,13 @@ public final class ConfiguredPricingService implements PricingService {
             if (overtime.getSeconds() % 3600 != 0 || overtime.getNano() != 0) extraHours++;
         }
         BigDecimal base = config.schemaVersion() == 1 ? option.price() : config.rates().charge(elapsed);
-        base = rounded(base);
+        BigDecimal factor = config.parkingFactor(session.vehicle().kind(), session.parkingStartTime());
+        base = rounded(base.multiply(factor));
         BigDecimal penalty = rounded(config.billing().overtime().feePerUnit().multiply(BigDecimal.valueOf(extraHours)));
         BigDecimal discount = zero, coverage = zero;
         List<String> notices = new ArrayList<>();
+        if (factor.compareTo(BigDecimal.ONE) != 0)
+            notices.add("PARKING_RATE_FACTOR_" + factor.stripTrailingZeros().toPlainString());
         if (extraHours > 0) notices.add("PLANNED_DURATION_EXCEEDED");
         if (eligibility != null) {
             if (eligibility.category() == MemberCategory.PROFESSIONAL_TRANSPORT) {

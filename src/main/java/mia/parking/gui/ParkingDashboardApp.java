@@ -16,6 +16,8 @@ public final class ParkingDashboardApp {
     private ParkingDashboardApp() {}
 
     public static void main(String[] args) {
+        // Set the application language before Swing loads dialog and file chooser resources.
+        useEnglishInterface();
         final DashboardApplication application;
         try {
             var files = DashboardApplication.Files.parse(args);
@@ -24,7 +26,7 @@ public final class ParkingDashboardApp {
             var clock = new SimulationClock(Clock.systemUTC(), Instant.now(), 10);
             String url = System.getenv("MIA_DB_URL");
             JdbcCoreStore store = null;
-            if (url != null && !url.isBlank()) {
+            if (files.profile() == null && url != null && !url.isBlank()) {
                 store = JdbcCoreStore.fromEnvironment();
                 store.createSchema();
             }
@@ -35,21 +37,29 @@ public final class ParkingDashboardApp {
                     "MIA Airport Parking", JOptionPane.ERROR_MESSAGE));
             return;
         }
-        SwingUtilities.invokeLater(() -> {
-            try {
-                try { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()); }
-                catch (Exception ignored) { }
-                UiTheme.install();
-                var frame = new DashboardFrame(application.core, application.clock, application.traffic, application);
-                frame.setExtendedState(JFrame.MAXIMIZED_BOTH);
-                frame.setVisible(true);
-            } catch (RuntimeException ex) {
-                Thread cleanup = new Thread(() -> {
-                    try { application.close(); } catch (Exception close) { ex.addSuppressed(close); }
-                }, "mia-failed-startup-cleanup");
-                cleanup.start();
-                JOptionPane.showMessageDialog(null, ex.getMessage(), "MIA startup failed", JOptionPane.ERROR_MESSAGE);
-            }
-        });
+        SwingUtilities.invokeLater(() -> show(application));
+    }
+
+    static void useEnglishInterface() {
+        java.util.Locale.setDefault(java.util.Locale.US);
+        JComponent.setDefaultLocale(java.util.Locale.US);
+        UIManager.getDefaults().setDefaultLocale(java.util.Locale.US);
+    }
+
+    static void show(DashboardApplication application) {
+        try {
+            try { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()); }
+            catch (Exception ignored) { }
+            UiTheme.install();
+            var frame = new DashboardFrame(application.core, application.clock, application.traffic, application);
+            frame.setExtendedState(JFrame.MAXIMIZED_BOTH);
+            frame.setVisible(true);
+        } catch (RuntimeException ex) {
+            Thread cleanup = new Thread(() -> {
+                try { application.close(); } catch (Exception close) { ex.addSuppressed(close); }
+            }, "mia-failed-startup-cleanup");
+            cleanup.start();
+            JOptionPane.showMessageDialog(null, ex.getMessage(), "MIA startup failed", JOptionPane.ERROR_MESSAGE);
+        }
     }
 }

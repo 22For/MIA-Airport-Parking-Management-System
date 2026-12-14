@@ -80,6 +80,7 @@ class GuiMySqlRecoveryTest {
                 await(() -> app.core.findSession(sessionId).orElseThrow().status() == SessionStatus.AWAITING_EXIT);
                 var history = history(frame);
                 selectVisit(history, plate);
+                scanPlate(history, plate);
                 await(() -> enabled(history, "payButton"));
                 click(history, "payButton");
                 await(() -> app.core.findSession(sessionId).orElseThrow().amountDue().signum() == 0);
@@ -105,6 +106,55 @@ class GuiMySqlRecoveryTest {
                 assertEquals(PaymentStatus.PAID, edt(() -> ((JTable) field(history, "paymentsTable")).getValueAt(0, 2)));
                 assertTrue(recovered.storageDescription.startsWith("MySQL"));
             } finally { close(frame); }
+        }
+    }
+
+    @Test void interruptedAdmissionChecksBothSidesOfTheDatabaseCommit() throws Exception {
+        Path scenario = scenario(dir, flow(0, 1, 300, 1), "");
+        var json = new com.fasterxml.jackson.databind.ObjectMapper();
+        var saved = json.createObjectNode();
+        saved.set("scenario", json.readTree(scenario.toFile()));
+        saved.put("plate", "RUN-1-FLOW-1-1");
+        saved.put("flow", 0);
+        Path directory;
+        try (var app = open(new TestClock(), scenario)) {
+            app.traffic.start();
+            await(() -> !app.core.dashboard().activeSessions().isEmpty());
+        }
+        try (var paths = java.nio.file.Files.list(dir.resolve("backups/journeys"))) {
+            directory = paths.findFirst().orElseThrow();
+        }
+        var file = directory.resolve("pending-arrivals.json").toFile();
+        json.writeValue(file, saved);
+        try (var app = open(new TestClock(), scenario)) {
+            assertFalse(app.traffic.hasPendingScenario());
+        }
+        saved.put("plate", "RUN-2-FLOW-1-1");
+        json.writeValue(file, saved);
+        try (var app = open(new TestClock(), scenario)) {
+            assertTrue(app.traffic.hasPendingScenario());
+            app.traffic.configure(app.traffic.pendingScenario());
+            assertEquals(1, app.traffic.plannedVehicles());
+        }
+    }
+
+    @Test void pendingArrivalsCanRunAfterRestartWithoutReusingTheParkedPlate() throws Exception {
+        Path scenario = scenario(dir, flow(0, 1, 300, 1) + "," + flow(0, 1, 300, 1), "");
+        var source = new TestClock();
+        try (var app = open(source, scenario)) {
+            app.traffic.start();
+            await(() -> app.traffic.admissionQueue().waitingVehicles() == 1);
+            advance(app, source, 1);
+            await(() -> onlyVisit(app).status() == SessionStatus.PARKED);
+        }
+        try (var app = open(new TestClock(), scenario)) {
+            assertTrue(app.traffic.hasPendingScenario());
+            app.traffic.configure(app.traffic.pendingScenario());
+            assertEquals(1, app.traffic.plannedVehicles());
+            app.traffic.start();
+            await(() -> app.core.dashboard().activeSessions().size() == 2);
+            assertEquals(2, app.core.dashboard().activeSessions().stream().map(s -> s.plateNumber()).distinct().count());
+            assertFalse(app.traffic.hasPendingScenario());
         }
     }
 
@@ -134,6 +184,9 @@ class GuiMySqlRecoveryTest {
                 var visit = recovered.core.findSession(sessionId).orElseThrow();
                 assertEquals(SessionStatus.PARKED, visit.status());
                 assertEquals(parkedAt, visit.parkingStartTime());
+                assertTrue(recovered.traffic.journeySteps(sessionId).stream()
+                        .anyMatch(step -> step.message().startsWith("Dimensions")));
+                assertFalse(recovered.traffic.hasExitPlateMatch(recovered.traffic.exitGateId(), sessionId));
                 assertFalse(recovered.clock.instant().isBefore(parkedAt));
                 assertNull(visit.leaveSpaceTime());
                 assertEquals(OccupancyStatus.OCCUPIED, recovered.core.dashboard().spaces().stream()

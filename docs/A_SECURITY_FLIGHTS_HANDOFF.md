@@ -1,3 +1,5 @@
+<!-- Team members: Yanli Zhang (2026248006), Zhuoyan Zhu (2026248025), Meizhu Pan (2026248067) -->
+
 # A 后端修复与 C 的接入清单
 
 本轮只修改 Core、公共对接类型、A 的演示工具及测试，没有改 C 的 Swing 页面或 B 的设备调度。

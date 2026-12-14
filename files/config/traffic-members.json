@@ -1,0 +1,58 @@
+{
+  "speed": 0,
+  "gatePassageSeconds": 4,
+  "entranceGateId": "IN",
+  "exitGateId": "OUT",
+  "maxConcurrentVehicles": 5,
+  "flows": [
+    {
+      "count": 1,
+      "startSeconds": 0,
+      "hallId": "H1",
+      "vehicleKind": "CAR",
+      "toBaySeconds": 15,
+      "parkingSeconds": 1800,
+      "toExitSeconds": 20
+    },
+    {
+      "count": 1,
+      "startSeconds": 10,
+      "hallId": "H1",
+      "vehicleKind": "CAR",
+      "membershipNumber": "DEMO-SUBSCRIBER",
+      "toBaySeconds": 15,
+      "parkingSeconds": 1800,
+      "toExitSeconds": 20
+    },
+    {
+      "count": 1,
+      "startSeconds": 20,
+      "hallId": "H1",
+      "vehicleKind": "CAR",
+      "membershipNumber": "DEMO-AIRPORT_EMPLOYEE",
+      "toBaySeconds": 15,
+      "parkingSeconds": 1800,
+      "toExitSeconds": 20
+    },
+    {
+      "count": 1,
+      "startSeconds": 30,
+      "hallId": "H1",
+      "vehicleKind": "CAR",
+      "membershipNumber": "DEMO-AIRLINE_STAFF",
+      "toBaySeconds": 15,
+      "parkingSeconds": 1800,
+      "toExitSeconds": 20
+    },
+    {
+      "count": 1,
+      "startSeconds": 40,
+      "hallId": "H1",
+      "vehicleKind": "COMMERCIAL",
+      "membershipNumber": "DEMO-PROFESSIONAL_TRANSPORT",
+      "toBaySeconds": 15,
+      "parkingSeconds": 1800,
+      "toExitSeconds": 20
+    }
+  ]
+}

@@ -1,14 +1,38 @@
-# MIA Airport Parking Management System — shared starter
+# MIA Airport Parking Management System
 
 - Team member 1 / Core: Yanli Zhang (2026248006)
 - Team member 2 / Devices: Zhuoyan Zhu (2026248025)
 - Team member 3 / GUI: Meizhu Pan (2026248067)
 
+## Following a vehicle
+
+Open **Active Parking → New Parking Session** to assign a vehicle. Follow the same plate in **Simulation Center** to inspect entrance, bay and exit events. Use **Show Bay** to check the physical space. After leaving the bay, read the plate at the exit, settle any balance, authorize exit and simulate the crossing. Reading another plate at the same exit replaces the previous match across both Simulation Center and Sessions & Billing.
+
+The default memory installation uses [initial-operations.json](files/config/initial-operations.json) to start with zero occupied bays, 1,000 paid historical visits, 100 accounts, ten transport plans and 60 flights. Configured MySQL deployments recover their own records. For a new empty database use the supplied SQL or `SubmissionDataDemo init` once.
+
+Simulation Center → New airport opens a separate memory profile. Choose normal for 120 parked vehicles. Traffic plan → Compare stays checks duration boundaries separately. Compare results shows the latest run only, including refusals and zone transitions.
+
+For the zone thresholds use **Simulation Center → New airport** or the equivalent `--load=warning` and `--load=suspension` arguments. Start each preloaded plan at 10×. The first starts B at 2,399/3,000 and adds one car. The second starts B at 2,699/3,000 and adds two to show diversion. A and C contribute another 84 parked cars to the airport total. Check **Compare results → Zone changes** and **Outcomes**. The longer congestion profile is a separate stress test. See [recording guide](docs/VIDEO-EN.md) and [中文录制流程](docs/VIDEO-ZH.md).
+
+Use `java -jar project.jar --load=empty` to start with no occupied bays while keeping accounts, flights and historical data. Use `java -jar project.jar --load=busy` for 1,200 occupied bays, `--load=peak` for 5,000 or `--load=congestion` for zone B warning, suspension, diversion and recovery. These explicit profiles always use isolated memory. Import `traffic-eligibility.json` in Traffic configuration to exercise all 15 user/vehicle pairs, including two expected refusals.
+
+In **Simulation Center**, choose **Traffic plan…**, select a preset and apply. Use **Single visitor** for one complete stay or **Wrong bay & patrol** to link a simulated officer report to a detected incident. **Run vehicles** keeps admitted vehicles available for **Replay here** until the next run. Airport and pricing imports open an independent memory deployment. Flight JSON imports replace a draft and require publication. See [installation and operator notes](README.txt).
+
+The default desktop scenario `files/config/traffic-operations.json` schedules 24 visits across all six halls with at most 20 concurrent journeys. The compact command-line example uses `traffic-scenario.json`. The mixed and member scenarios are optional. Review membership warnings before running and inspect the results for refusals or outstanding cases. See [README.txt](README.txt) for setup and controls.
+
+The entrance camera reads plate and dimensions. An optional badge or barcode provides the membership number. The recorded eligibility at entry determines the category displayed in **Sessions & Billing → Visits**. Compare the base fee, discount, plan credit, parking total and unpaid balance in the same table. Select existing accounts in **New parking session** or supply their numbers in traffic flows. Importing a plan never creates accounts.
+
+In the supplied six-hall scenario, a gate crossing takes four simulation seconds. At 1× this takes about four real seconds, at 10× about 0.4 seconds. Use 1× to observe the physical sequence. Replay steps is a separate review of recorded events.
+
+The same team authored the strict JSON fixtures in `src/test/resources` and the
+configuration files listed under `files/config`. The resource archive includes
+the team details in `files/TEAM.txt`.
+
 ## Run the integrated Swing GUI
 
 Run **`mia.parking.gui.ParkingDashboardApp`** in IntelliJ with JDK 25 or newer and the repository
 root as the working directory. Empty Program arguments load `airport-10000.json`,
-`pricing-operations.json` and `traffic-scenario.json` from `files/config`.
+`pricing-operations.json`, `initial-operations.json` and `traffic-operations.json` from `files/config`.
 The default airport contains **10,000 bays across 3 geographical zones and 39 groups**, with the
 same parking-category proportions in each zone. Each group's `numberOfSpaces`
 is used unchanged. The Dashboard pages 8 bays; Parking Spaces pages 50. These are display
@@ -101,6 +125,17 @@ Times in the flow and fault entries are simulated seconds. An omitted first arri
 interval defaults to zero, so a flow can start multiple vehicles at the same logical time.
 Set `tariffOptionId` to select a planned stay, or omit it to use the configured default.
 
+For multiple entrance/exit lanes, set `entranceGateIds` and `exitGateIds` in the scenario.
+Every airport Gate ID must appear exactly once; each flow can override its route using
+`entranceGateId` / `exitGateId`. See [multi-gate configuration and GUI controls](docs/MULTIGATE_TRAFFIC.md)
+and the runnable `airport-multigate.json` / `traffic-multigate.json` examples.
+The old two-gate files keep working without the lists. Each lane has its own queue and devices.
+
+GUI planned-stay prices are labelled **reference prices at the planned duration**, before
+discounts and extra charges. The final bill follows the active pricing rules. For example,
+V2 H4 shows EUR 12 for four hours, but a 30-minute visitor stay costs EUR 4; V1 still uses
+its configured fixed package. Sessions & Billing shows the calculated charge and unpaid balance.
+
 Set `maxConcurrentVehicles` to limit simultaneous simulated journeys across all flows.
 Arrivals beyond that limit wait in order before submitting an entry request. A finished
 journey frees its slot even when Core retains an incident or a visit awaiting intervention.
@@ -154,7 +189,8 @@ Each call performs one step on the traffic worker using the existing devices and
 | `AWAITING_EXIT` | Request authorization at the configured exit and report actual passage after Core opens the gate. |
 | `CANCELLED` | For a visit with a recorded entrance and no recorded exit, request the same authorization and report actual passage. |
 
-Use the existing billing controls to settle the balance before continuing an exit.
+First call `traffic.scanExit(observedPlate, countryCode)` or use **Read exit plate**
+in Sessions & Billing. Settle the identified balance before continuing an exit.
 Core applies the effective exit deadline, including any extension granted by security.
 The returned `CompletionStage<SessionView>` carries the updated visit or a rejection from Core.
 From Swing, disable the action while it is pending and dispatch the result back to the EDT
@@ -184,6 +220,23 @@ Earlier milestone validation: **238 tests passed, 0 failures/errors/skips**, inc
 when the dedicated test database environment is enabled. New coverage includes month-end renewal,
 declined/replayed/concurrent purchases, timeout boundaries, device faults, atomic rollback,
 unknown commit outcomes, storage upgrades and old/new backup restoration.
+
+## Exit and patrol operations
+
+The simulator sends driver directions at admission. Simultaneous requests for the same hall
+spread across suitable groups and within each group by distance along the row.
+For an operating layout with bound exits the departure deadline uses the farthest eligible
+bound exit distance, configured driving speed and buffer. Legacy layouts and deployments
+without an exit binding keep their grace duration. Restart preserves the original deadline.
+
+An approaching vehicle supplies its plate and country at the exit before the simulation pays.
+The reader identifies a single departing visit. In Sessions & Billing, enter the observed
+plate and country, select the lane and use **Read exit plate**, then pay and authorize.
+Physical passage is a subsequent sensor event. In Alerts & Incidents, record **CONFIRM_FINE**
+or **WAIVE_FINE** for reported violations before departure. A sensor releasing a bay does
+not settle the fine. Patrol Reports retains multiple officers' observations of one occurrence.
+The default traffic scenario now leaves the accessible-bay visitor pending review alongside
+the deliberate arrival and exit timeouts.
 
 ## Member pricing and backup recovery
 

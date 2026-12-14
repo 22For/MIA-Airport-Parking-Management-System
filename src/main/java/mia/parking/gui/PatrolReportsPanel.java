@@ -37,6 +37,7 @@ final class PatrolReportsPanel extends JPanel {
     private final JComboBox<VisitChoice> visit = new JComboBox<>();
     private final JComboBox<SecurityReportRequest.Type> type = new JComboBox<>(SecurityReportRequest.Type.values());
     private final UtcDateTimePicker observed;
+    private final JButton now = UiTheme.button("Use current time", false);
     private final JButton submit = UiTheme.button("Record observation", true);
     private final JButton open = UiTheme.button("Open linked incident", false);
     private final JLabel message = new JLabel("Select a visit or enter an observed bay ID.");
@@ -66,15 +67,39 @@ final class PatrolReportsPanel extends JPanel {
         form.add(new JLabel("Observation type")); form.add(type);
         form.add(new JLabel("Observation")); form.add(note);
         var fields = new JPanel(new BorderLayout(0, 6));
-        fields.add(form); fields.add(observed, BorderLayout.SOUTH);
+        JPanel timeRow = new JPanel(new BorderLayout(8, 0));
+        timeRow.add(observed);
+        timeRow.add(now, BorderLayout.EAST);
+        now.addActionListener(e -> observed.setInstant(clock.instant()));
+        fields.add(form); fields.add(timeRow, BorderLayout.SOUTH);
         add(fields, BorderLayout.NORTH);
         UiTheme.table(table);
+        table.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
+        int[] widths = {246, 148, 205, 365, 130, 520};
+        for (int i = 0; i < widths.length; i++) table.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
+        table.moveColumn(5, 0);
+        table.moveColumn(4, 1);
         table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
-        add(UiTheme.tableScroll(table, "No patrol reports", "Recorded human observations appear here."));
+        add(UiTheme.tableScroll(table, "No patrol reports", "Use Record observation to file a report. Automatic alerts appear in Patrol inbox."));
         var commands = new JPanel(new UiTheme.WrapLayout(8, 4));
         JButton reload = UiTheme.button("Refresh reports", false);
         commands.add(submit); commands.add(reload); commands.add(open); commands.add(message);
-        add(commands, BorderLayout.SOUTH);
+        var detail = new javax.swing.JTextArea(3, 32);
+        detail.setEditable(false);
+        detail.setLineWrap(true);
+        detail.setWrapStyleWord(true);
+        var bottom = new JPanel(new BorderLayout(0, 4));
+        bottom.add(new javax.swing.JScrollPane(detail));
+        bottom.add(commands, BorderLayout.SOUTH);
+        add(bottom, BorderLayout.SOUTH);
+        table.getSelectionModel().addListSelectionListener(e -> {
+            int row = table.getSelectedRow();
+            if (row < 0) { detail.setText(""); return; }
+            int i = table.convertRowIndexToModel(row);
+            detail.setText("Visit   " + java.util.Objects.toString(model.getValueAt(i, 3), "No visit")
+                    + "\nObservation   " + model.getValueAt(i, 5));
+            detail.setCaretPosition(0);
+        });
 
         submit.addActionListener(e -> record());
         reload.addActionListener(e -> refreshData());
@@ -88,8 +113,38 @@ final class PatrolReportsPanel extends JPanel {
         updateControls();
     }
 
+    private boolean polling;
+    void pollReports() {
+        if (core == null || polling || loading || busy) return;
+        polling = true;
+        tasks.submit(() -> core.getSecurityReports().reversed(), data -> {
+            polling = false;
+            if (!loading && !busy && data.size() > rows.size()) {
+                displayReports(data);
+                updateControls();
+            }
+        }, ex -> { polling = false; message.setText("Reports unavailable. " + ex.getMessage()); });
+    }
+
+    private void displayReports(List<CoreRecord.SecurityReport> reports) {
+        int selectedRow = table.getSelectedRow();
+        var selectedReport = selectedRow < 0 ? null : rows.get(table.convertRowIndexToModel(selectedRow));
+        rows = List.copyOf(reports);
+        model.setRowCount(0);
+        for (var report : rows) {
+            var request = report.request();
+            model.addRow(new Object[]{request.observedAt(), request.operator(), UiTheme.human(request.type()),
+                request.sessionId(), request.spaceId(), request.note()});
+        }
+        int index = selectedReport == null ? -1 : rows.indexOf(selectedReport);
+        if (index < 0 && !rows.isEmpty()) index = 0;
+        if (index >= 0) table.setRowSelectionInterval(index, index);
+    }
+
     void refreshData() {
         if (core == null || busy || loading) return;
+        if (pending == null && note.getText().isBlank() && bay.getText().isBlank() && visit.getSelectedIndex() <= 0)
+            observed.setInstant(clock.instant());
         loading = true;
         updateControls();
         tasks.submit(() -> new Data(
@@ -105,13 +160,7 @@ final class PatrolReportsPanel extends JPanel {
                 visit.addItem(option);
                 if (selected != null && option.id().equals(selected.id())) visit.setSelectedItem(option);
             }
-            rows = data.reports();
-            model.setRowCount(0);
-            for (var report : rows) {
-                var request = report.request();
-                model.addRow(new Object[]{request.observedAt(), request.operator(), UiTheme.human(request.type()),
-                        request.sessionId(), request.spaceId(), request.note()});
-            }
+            displayReports(data.reports());
             updateControls();
         }, ex -> {
             loading = false;
@@ -142,14 +191,9 @@ final class PatrolReportsPanel extends JPanel {
                 return previous.equals(new SecurityReportRequest(previous.requestId(), request.observedAt(),
                         request.operator(), request.sessionId(), request.spaceId(), request.type(), request.note()));
             }).findFirst();
-            if (replay.isPresent()) return new Result(replay.get().incidentId(), false);
-            if (request.type() != SecurityReportRequest.Type.GENERAL) {
-                var expected = CoreRecord.IncidentType.valueOf(request.type().name());
-                var existing = core.getIncidents().stream().filter(status -> !status.cleared()
-                        && status.incident().type() == expected
-                        && Objects.equals(status.incident().sessionId(), request.sessionId())
-                        && Objects.equals(status.incident().spaceId(), request.spaceId())).findFirst();
-                if (existing.isPresent()) return new Result(existing.get().incident().id(), false);
+            if (replay.isPresent()) {
+                // Repeat the same request in case a gate failed to close after the report was saved.
+                return new Result(core.reportSecurityObservation(replay.get().request()).incidentId(), false);
             }
             return new Result(core.reportSecurityObservation(request).incidentId(), true);
         }, result -> {
@@ -170,7 +214,7 @@ final class PatrolReportsPanel extends JPanel {
 
     private void updateControls() {
         boolean editable = core != null && !busy && !loading && pending == null;
-        for (var input : List.of(officer, visit, bay, type, note, observed)) input.setEnabled(editable);
+        for (var input : List.of(officer, visit, bay, type, note, observed, now)) input.setEnabled(editable);
         submit.setText(pending == null ? "Record observation" : "Retry same observation");
         submit.setEnabled(core != null && !busy && !loading);
         open.setEnabled(!busy && table.getSelectedRow() >= 0);

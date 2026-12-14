@@ -18,12 +18,12 @@ final class ContinueVisitPanel extends JPanel {
     private final JButton arrive = new JButton("Simulate arrival");
     private final JButton leave = new JButton("Leave bay");
     private final JButton exit = new JButton("Pass exit");
-    private final JLabel message = new JLabel("Select a visit. Settle its balance in Sessions & Billing before exit.");
+    private final JLabel message = new JLabel("Select a visit. Read its exit plate and settle the balance in Sessions & Billing before passing the gate.");
     private final GuiTasks tasks;
     private final BiFunction<UUID, SessionStatus, CompletionStage<SessionView>> continuation;
     private final Runnable refresh;
     private SessionView selected;
-    private boolean pending;
+    private boolean pending, busy;
 
     ContinueVisitPanel(GuiTasks tasks,
             BiFunction<UUID, SessionStatus, CompletionStage<SessionView>> continuation, Runnable refresh) {
@@ -33,8 +33,8 @@ final class ContinueVisitPanel extends JPanel {
         JPanel actions = new JPanel(new UiTheme.WrapLayout(6, 0));
         actions.setOpaque(false); actions.add(new JLabel("Continue visit:"));
         actions.add(arrive); actions.add(leave); actions.add(exit);
-        for (JButton button : new JButton[]{arrive, leave, exit}) button.setFont(new Font(Font.DIALOG, Font.PLAIN, 13));
-        message.setFont(new Font(Font.DIALOG, Font.PLAIN, 12));
+        for (JButton button : new JButton[]{arrive, leave, exit}) button.setFont(new Font(Font.DIALOG, Font.PLAIN, 15));
+        message.setFont(new Font(Font.DIALOG, Font.PLAIN, 14));
         add(actions, BorderLayout.NORTH); add(message, BorderLayout.CENTER);
         arrive.addActionListener(e -> continueVisit(SessionStatus.ASSIGNED));
         leave.addActionListener(e -> continueVisit(SessionStatus.PARKED));
@@ -42,22 +42,33 @@ final class ContinueVisitPanel extends JPanel {
         if (continuation == null) message.setText("Device runtime is not connected; continuation is unavailable.");
         updateButtons();
     }
-    void setSession(SessionView session) { selected = session; updateButtons(); }
+    void setSession(SessionView session) { setSession(session, false); }
+    void setSession(SessionView session, boolean busy) {
+        selected = session;
+        this.busy = busy;
+        updateButtons();
+    }
     private void updateButtons() {
-        boolean ready = !pending && continuation != null && selected != null;
+        String hint = busy ? "Wait for the current movement to finish, or resume paused traffic." : null;
+        arrive.setToolTipText(hint);
+        leave.setToolTipText(hint);
+        exit.setToolTipText(hint);
+        boolean ready = !pending && !busy && continuation != null && selected != null;
         arrive.setEnabled(ready && selected.status() == SessionStatus.ASSIGNED);
         leave.setEnabled(ready && selected.status() == SessionStatus.PARKED);
         exit.setEnabled(ready && selected.status() == SessionStatus.AWAITING_EXIT);
     }
     private void continueVisit(SessionStatus expected) {
-        if (pending || continuation == null || selected == null || selected.status() != expected) return;
+        if (pending || busy || continuation == null || selected == null || selected.status() != expected) return;
         // Capture exactly the ID and displayed state at click time, before any refresh/selection change.
         SessionView clicked = selected;
         pending = true; updateButtons();
         message.setText(clicked.plateNumber() + " · Sending device observation for " + expected + "…");
         tasks.submitAsync(() -> continuation.apply(clicked.sessionId(), clicked.status()), result -> {
             pending = false; selected = null; updateButtons();
-            message.setText(result.plateNumber() + " · Completed; current state: " + result.status());
+            message.setText(result.plateNumber() + (expected == SessionStatus.PARKED
+                    ? " · Bay released. Follow the drive to the exit in Simulation Center."
+                    : " · Current state: " + result.status()));
             refresh.run();
         }, error -> {
             pending = false; selected = null; updateButtons();

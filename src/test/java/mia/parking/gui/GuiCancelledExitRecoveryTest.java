@@ -20,8 +20,10 @@ import mia.parking.dto.*;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
-/** Device-confirmed exit from history after MySQL recovery, using disposable tables. */
+/** Device-confirmed no-show exit before and after MySQL recovery, using disposable tables. */
 @EnabledIfEnvironmentVariable(named = "MIA_TEST_DB_URL", matches = "jdbc:mysql:.+")
 class GuiCancelledExitRecoveryTest {
     @TempDir Path dir;
@@ -58,7 +60,9 @@ class GuiCancelledExitRecoveryTest {
                 dir.resolve("absent-pricing.json"), scenario), clock(source), store, dir.resolve("backups"));
     }
 
-    @Test void admittedNoShowCanExitThroughHistoryAfterRecoveryWithoutInventedParkingOrPayment() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void admittedNoShowCanExitThroughHistoryWithoutInventedParkingOrPayment(boolean restartBeforeExit) throws Exception {
         var source = new TestClock();
         Path scenario = scenario(dir, flow(0, 3600, 10, 10), "");
         UUID id;
@@ -82,17 +86,20 @@ class GuiCancelledExitRecoveryTest {
                 app.core.resolveIncident(new IncidentResolutionRequest(UUID.randomUUID(), incident.incident().id(),
                         incident.version(), CoreRecord.Action.EXTEND_EXIT, "SECURITY", "Vehicle located for review",
                         app.clock.instant().plusSeconds(120)));
+                if (!restartBeforeExit) {
+                    assertTrue(app.traffic.ownsJourney(id), "The no-show's arrival action is still queued");
+                    exitThroughHistory(app, frame, id, plate);
+                }
             } finally { close(frame); }
         }
         try (var app = open(new TestClock(), scenario)) {
             var frame = frame(app);
             try {
-                assertEquals(SessionStatus.CANCELLED, app.core.findSession(id).orElseThrow().status());
+                assertEquals(restartBeforeExit ? SessionStatus.CANCELLED : SessionStatus.CLOSED,
+                        app.core.findSession(id).orElseThrow().status());
                 var history = history(frame);
+                if (restartBeforeExit) exitThroughHistory(app, frame, id, plate);
                 selectVisit(history, plate);
-                await(() -> enabled(history, "passExitButton"));
-                click(history, "passExitButton");
-                await(() -> app.core.findSession(id).orElseThrow().status() == SessionStatus.CLOSED);
                 await(() -> rowStatus(history, plate).equals("CLOSED"));
                 var closed = app.core.findSession(id).orElseThrow();
                 assertNull(closed.parkingStartTime()); assertNull(closed.leaveSpaceTime());
@@ -113,5 +120,14 @@ class GuiCancelledExitRecoveryTest {
             assertNull(closed.parkingStartTime()); assertNull(closed.leaveSpaceTime());
             assertTrue(app.core.getPayments(id).isEmpty());
         }
+    }
+
+    private static void exitThroughHistory(DashboardApplication app, DashboardFrame frame, UUID id, String plate) throws Exception {
+        var history = history(frame);
+        selectVisit(history, plate);
+        scanPlate(history, plate);
+        await(() -> enabled(history, "passExitButton"));
+        click(history, "passExitButton");
+        await(() -> app.core.findSession(id).orElseThrow().status() == SessionStatus.CLOSED);
     }
 }

@@ -18,8 +18,17 @@ public final class SimulatedPatrolRadio implements ParkingViewListener {
     private final Deque<SecurityNotice> inbox = new ArrayDeque<>();
 
     @Override public synchronized void onSecurityNotice(SecurityNotice notice) {
+        if (inbox.stream().anyMatch(item -> item.sourceId().equals(notice.sourceId()))) return;
         inbox.addFirst(notice);
         if (inbox.size() > INBOX_LIMIT) inbox.removeLast();
+    }
+
+    /** Live dispatches may arrive while the desktop is reading history. */
+    public synchronized void restore(List<SecurityNotice> history) {
+        for (var item : history) {
+            if (inbox.size() >= INBOX_LIMIT) break;
+            if (inbox.stream().noneMatch(received -> received.sourceId().equals(item.sourceId()))) inbox.addLast(item);
+        }
     }
 
     public synchronized List<SecurityNotice> inbox() { return List.copyOf(inbox); }

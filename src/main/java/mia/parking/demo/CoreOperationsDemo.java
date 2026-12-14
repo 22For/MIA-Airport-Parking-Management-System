@@ -109,7 +109,8 @@ public final class CoreOperationsDemo {
             router.verifyNoRejections();
             var visit = core.findSession(entry.sessionId()).orElseThrow();
             System.out.println("  Parked: 1 hour | bay FREE | parking due: " + pricing.currency() + " " + visit.amountDue());
-            var result = core.pay(new PaymentRequest(UUID.randomUUID(), entry.sessionId(), visit.amountDue(), pricing.currency(), PaymentMethod.CARD));
+            core.readExitPlate(out, request.vehicle().plateNumber(), request.vehicle().countryCode());
+            var result = core.payAtExit(new PaymentRequest(UUID.randomUUID(), entry.sessionId(), visit.amountDue(), pricing.currency(), PaymentMethod.CARD), out);
             verify(result.status() == PaymentStatus.PAID, "Payment failed"); core.requestExit(entry.sessionId(), out);
             verify(exitGate.isOpen(), "Exit did not open");
             verify(core.findSession(entry.sessionId()).orElseThrow().status() == SessionStatus.AWAITING_EXIT,

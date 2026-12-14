@@ -1,0 +1,65 @@
+{
+  "speed": 0,
+  "entranceGateId": "IN",
+  "exitGateId": "OUT",
+  "gatePassageSeconds": 4,
+  "maxConcurrentVehicles": 302,
+  "selfTestIntervalSeconds": 120,
+  "flows": [
+    {
+      "count": 149,
+      "startSeconds": 0,
+      "arrivalIntervalSeconds": 12,
+      "hallId": "H3",
+      "vehicleKind": "CAR",
+      "toBaySeconds": 30,
+      "parkingSeconds": 4500,
+      "toExitSeconds": 40,
+      "scenarioName": "Zone B inbound"
+    },
+    {
+      "count": 30,
+      "startSeconds": 1788,
+      "arrivalIntervalSeconds": 12,
+      "hallId": "H3",
+      "vehicleKind": "MOTORCYCLE",
+      "toBaySeconds": 30,
+      "parkingSeconds": 4500,
+      "toExitSeconds": 40,
+      "scenarioName": "Zone B inbound"
+    },
+    {
+      "count": 50,
+      "startSeconds": 2148,
+      "arrivalIntervalSeconds": 12,
+      "hallId": "H3",
+      "vehicleKind": "COMMERCIAL",
+      "toBaySeconds": 30,
+      "parkingSeconds": 4500,
+      "toExitSeconds": 40,
+      "scenarioName": "Zone B inbound"
+    },
+    {
+      "count": 72,
+      "startSeconds": 2748,
+      "arrivalIntervalSeconds": 12,
+      "hallId": "H3",
+      "vehicleKind": "CAR",
+      "toBaySeconds": 30,
+      "parkingSeconds": 4500,
+      "toExitSeconds": 40,
+      "scenarioName": "Zone B inbound",
+      "tariffOptionId": "WEEK_1"
+    },
+    {
+      "count": 1,
+      "startSeconds": 4050,
+      "hallId": "H3",
+      "vehicleKind": "CAR",
+      "toBaySeconds": 30,
+      "parkingSeconds": 120,
+      "toExitSeconds": 40,
+      "scenarioName": "Diversion check"
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "defaultProfile": "normal",
+  "historyVisits": 1000,
+  "flightWaves": 10,
+  "accounts": {
+    "SUBSCRIBER": 40,
+    "AIRPORT_EMPLOYEE": 25,
+    "AIRLINE_STAFF": 25,
+    "PROFESSIONAL_TRANSPORT": 10
+  },
+  "profiles": {
+    "empty": { "A": 0, "B": 0, "C": 0 },
+    "normal": {
+      "A": 48,
+      "B": 36,
+      "C": 36
+    },
+    "busy": {
+      "A": 480,
+      "B": 360,
+      "C": 360
+    },
+    "peak": {
+      "A": 2000,
+      "B": 1500,
+      "C": 1500
+    },
+    "warning": { "A": 48, "B": 2399, "C": 36 },
+    "suspension": { "A": 48, "B": 2699, "C": 36 },
+    "congestion": {
+      "A": 48,
+      "B": 2399,
+      "C": 36
+    }
+  }
+}

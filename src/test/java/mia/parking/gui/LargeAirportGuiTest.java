@@ -66,7 +66,13 @@ class LargeAirportGuiTest {
         await(() -> text(frame, "availableValue").equals("9999"));
         assertEquals(OperationalStatus.DISABLED, core.getBayDetails("C-MOTO-060").space().operation());
         assertTrue(edt(() -> tiles(full).containsKey("C-MOTO-060")));
-        click(full, "enableSpaceButton");
+        await(() -> edt(() -> {
+            var enable = (JButton) field(full, "enableSpaceButton");
+            if (!enable.isEnabled()) return false;
+            assertEquals("C-MOTO-060", full.selectedSpace().spaceId());
+            enable.doClick(0);
+            return true;
+        }));
         await(() -> text(frame, "availableValue").equals("10000"));
         System.out.printf(Locale.ROOT, "SCALE GUI: paged through 10000 unique bays; max next-page round trip=%d ms; tile limits=8/50%n", maxPageMs);
     }

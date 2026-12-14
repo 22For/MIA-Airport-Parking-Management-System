@@ -103,10 +103,16 @@ final class GuiTestSupport {
             return false;
         }));
     }
+    static void scanPlate(HistoryBillingPanel panel, String number) throws Exception {
+        await(() -> enabled(panel, "read"));
+        edt(() -> { ((JTextField) field(panel, "plate")).setText(number); return null; });
+        click(panel, "read");
+        await(() -> text(panel, "message").contains("Plate read at"));
+    }
     static String rowStatus(HistoryBillingPanel panel, String plate) throws Exception {
         return edt(() -> {
             JTable table = (JTable) field(panel, "visitsTable");
-            for (int i = 0; i < table.getRowCount(); i++) if (plate.equals(table.getValueAt(i, 0))) return table.getValueAt(i, 2).toString();
+            for (int i = 0; i < table.getRowCount(); i++) if (plate.equals(table.getValueAt(i, 0))) return table.getValueAt(i, table.getColumnModel().getColumnIndex("Status")).toString();
             return "";
         });
     }

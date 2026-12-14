@@ -17,6 +17,22 @@ import mia.parking.domain.SessionStatus;
 public final class TrafficPlayback {
     private TrafficPlayback() {}
 
+    /** Standard airport, isolated clock. Never advance an active operator's deployment. */
+    public static <T> T compareDurations(Path config,
+            java.util.function.BiFunction<EntryParkingService, TrafficSimulationRuntime.RunEvidence, T> reader)
+            throws Exception {
+        var clock = new OperationsDemoClock();
+        var core = EntryParkingService.fromSnapshot(InitialOperations.load(config, clock.instant(), "empty").snapshot(), clock);
+        var scenario = TrafficScenario.load(config.resolve("traffic-durations.json"));
+        try (var traffic = new TrafficRun(core, clock, scenario, text -> {}, () -> false)) {
+            traffic.resetResults();
+            traffic.start("");
+            new TrafficTimeline(clock, 0, traffic.schedule()).play(core::checkTimeouts, Duration.ZERO, traffic::runSelfTests);
+            traffic.finishEvidence();
+            return reader.apply(core, traffic.evidence());
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         if (args.length > 3)
             throw new IllegalArgumentException("Usage: TrafficSimulationDemo [scenario-json] [airport-json] [pricing-json]");

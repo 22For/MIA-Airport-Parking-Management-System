@@ -1,3 +1,5 @@
+<!-- Team members: Yanli Zhang (2026248006), Zhuoyan Zhu (2026248025), Meizhu Pan (2026248067) -->
+
 # PR #8 三项 GUI 审查修复
 
 基于 7a37aa3，修改范围为 C 的 DashboardFrame 及回归测试，未修改共享 DTO、Core 或 Devices 签名。

@@ -23,6 +23,14 @@ public final class SnapshotValidator {
 
     public static void validate(ParkingSnapshot snapshot, AirportLayout layout, PricingConfig pricing) {
         var quote = new ConfiguredPricingService(pricing);
+        var bayIndex = new HashMap<String, AirportLayout.Bay>();
+        layout.bays().forEach(b -> bayIndex.put(b.space().spaceId(), b));
+        var trafficIds = new HashSet<UUID>();
+        var adjusted = new HashMap<UUID,CoreRecord.Traffic>();
+        for (var item : snapshot.operations().journal()) if (item instanceof CoreRecord.Traffic t) {
+            trafficIds.add(t.eventId());
+            if (t.arrivalDeadlineAdjusted()) adjusted.put(t.sessionId(), t);
+        }
         new MemberDirectory(snapshot.members(), Clock.systemUTC()).validateAgainst(pricing);
         var operations = snapshot.operations();
         MemberRegistry.restore(snapshot.members(), pricing, Clock.systemUTC(), operations.accounts(), operations.updates(), operations.purchases());
@@ -43,12 +51,13 @@ public final class SnapshotValidator {
             require(layout.halls().contains(session.hall()), "Session references an unknown hall");
             var request = entryRequests.get(session.sessionId());
             require(request != null, "Missing entry request");
-            var bay = layout.bays().stream().filter(b -> b.space().spaceId().equals(session.spaceId())).findFirst().orElseThrow();
-            var crossing = operations.journal().stream().filter(CoreRecord.Traffic.class::isInstance).map(CoreRecord.Traffic.class::cast)
-                    .filter(t -> t.arrivalDeadlineAdjusted() && session.sessionId().equals(t.sessionId())).findFirst().orElse(null);
+            var bay = bayIndex.get(session.spaceId());
+            var crossing = adjusted.get(session.sessionId());
             var expectedDeadline = crossing == null ? session.entryTime().plus(layout.operations().arrivalWindow(bay, request.entranceGateId(), snapshot.arrivalWindow()))
                     : crossing.occurredAt().plus(layout.operations().arrivalWindow(bay, crossing.gateId(), snapshot.arrivalWindow()));
             require(session.arrivalDeadline().equals(expectedDeadline), "Invalid arrival deadline");
+            if (session.exitRouteGate() != null)
+                require(session.leaveSpaceTime() != null && layout.gates().contains(session.exitRouteGate()), "Invalid saved exit route");
             switch (session.status()) {
                 case ASSIGNED, CANCELLED -> require(session.parkingStartTime() == null && session.leaveSpaceTime() == null
                         && session.exitDeadline() == null && session.exitTime() == null, "Assigned session has parking timestamps");
@@ -67,7 +76,7 @@ public final class SnapshotValidator {
                     if (session.status() == SessionStatus.PARKED)
                         require(session.leaveSpaceTime() == null && session.exitDeadline() == null, "Parked session has departure timestamps");
                     else require(session.leaveSpaceTime() != null && !session.leaveSpaceTime().isBefore(session.parkingStartTime())
-                            && session.leaveSpaceTime().plus(snapshot.exitGrace()).equals(session.exitDeadline()), "Invalid departure timestamps");
+                            && session.leaveSpaceTime().plus(layout.operations().arrivalWindow(bay, session.exitRouteGate(), snapshot.exitGrace())).equals(session.exitDeadline()), "Invalid departure timestamps");
                 }
                 default -> throw new PersistenceException("Unsupported saved session state: " + session.status());
             }
@@ -96,7 +105,7 @@ public final class SnapshotValidator {
             var destination = layout.operations().destination(request, layout, session.entryTime());
             require(session != null && session.spaceId().equals(result.spaceId())
                     && result.arrivalDeadline().equals(session.entryTime().plus(layout.operations().arrivalWindow(
-                            layout.bays().stream().filter(b -> b.space().spaceId().equals(session.spaceId())).findFirst().orElseThrow(), request.entranceGateId(), snapshot.arrivalWindow())))
+                            bayIndex.get(session.spaceId()), request.entranceGateId(), snapshot.arrivalWindow())))
                     && session.plannedDuration().equals(result.resolvedDuration()), "Accepted result/session mismatch");
             require(session.vehicle().equals(request.vehicle()) && session.hall().equals(destination.hall())
                     && Objects.equals(session.flightNumber(), destination.flightNumber()) && Objects.equals(session.airline(), destination.airline())
@@ -120,7 +129,7 @@ public final class SnapshotValidator {
                 continue;
             }
             if (event.type() == DeviceEventType.ENTRY_DETECTED || event.type() == DeviceEventType.ENTRY_PASSED) {
-                require(journal.of(CoreRecord.Traffic.class).stream().anyMatch(t -> t.eventId().equals(event.eventId())), "Missing entrance evidence");
+                require(trafficIds.contains(event.eventId()), "Missing entrance evidence");
                 continue;
             }
             var session = sessions.get(event.sessionId());
