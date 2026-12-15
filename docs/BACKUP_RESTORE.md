@@ -16,6 +16,10 @@ Run `mia.parking.demo.BackupDemo` with the repository root as working directory.
 | `verify files/backups/classroom-01.json` | None required | Check file checksum, schema and parking/payment consistency |
 | `restore files/backups/classroom-01.json` | A different, empty destination MIA_DB_* | Restore exactly the saved application state |
 
+All three commands show the number of member accounts that recovery will reconstruct. Each membership
+number counts once, including disabled accounts. The **Monthly purchases** row counts both approved
+and declined purchase or renewal attempts.
+
 Use a new filename for each export. The parent directory is created automatically. The backup
 folder is ignored by Git. Keep backups somewhere independent of the database machine if they
 must survive loss of that machine; the demo does not schedule or upload copies automatically.
