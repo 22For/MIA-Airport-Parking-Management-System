@@ -1,0 +1,14 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="MIA Parking (MySQL)" type="Application" factoryName="Application">
+    <option name="MAIN_CLASS_NAME" value="mia.parking.gui.ParkingDashboardApp" />
+    <module name="airport-parking" />
+    <option name="VM_PARAMETERS" value="-Xmx768m" />
+    <option name="WORKING_DIRECTORY" value="$PROJECT_DIR$" />
+    <option name="envFilePaths">
+      <option value="$PROJECT_DIR$/.idea/mia-mysql.env" />
+    </option>
+    <method v="2">
+      <option name="Make" enabled="true" />
+    </method>
+  </configuration>
+</component>

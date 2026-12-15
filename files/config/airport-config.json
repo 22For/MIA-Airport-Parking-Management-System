@@ -15,7 +15,7 @@
       "groups": [
         {
           "groupId": "A-G01",
-          "numberOfSpaces": 3,
+          "numberOfSpaces": 4,
           "chargingAvailable": false,
           "accessible": true,
           "distancesToHalls": {
