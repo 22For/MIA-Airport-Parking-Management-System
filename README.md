@@ -38,6 +38,11 @@ Open a terminal in the folder containing project.jar and files/.
 
 ## 3. QUICK START - IN-MEMORY DEMONSTRATION
 
+In an IntelliJ Git checkout, run **MIA Parking (Memory)** for an empty demonstration.
+On Windows you can also double-click `open-parking-gui.cmd` in the checkout with
+Maven on `PATH` and `JAVA_HOME` pointing to JDK 25 or later. Both launch the same
+dashboard with 10,000 spaces and 0 occupied, even when MySQL is configured.
+
 In a new terminal with no MIA_DB_URL environment variable, run:
 
 ```powershell
@@ -154,6 +159,7 @@ Fill in the URL, user and password for the database you initialized. Git ignores
 To seed a new, empty schema from source, use the terminal settings above, run `mvn package`,
 then run `java -cp target/project.jar mia.parking.demo.SubmissionDataDemo init` once.
 Run **MIA Parking (MySQL)**. On Dashboard, look for **MySQL · recovered deployment**.
+Create the demonstration vehicle in this MySQL window so its visit is saved.
 To demonstrate recovery, note a parked vehicle's plate and bay. Stop the Java process in IntelliJ
 while MySQL is running. Run the same configuration again and find the plate in **Active Parking**
 before you start more traffic.
