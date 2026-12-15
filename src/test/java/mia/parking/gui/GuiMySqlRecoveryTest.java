@@ -21,6 +21,8 @@ import mia.parking.dto.DeviceView;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 /** Exercises real Swing commands, Devices and MySQL using disposable prefixed tables. */
 @EnabledIfEnvironmentVariable(named = "MIA_TEST_DB_URL", matches = "jdbc:mysql:.+")
@@ -40,8 +42,6 @@ class GuiMySqlRecoveryTest {
         prefix = "gui_" + UUID.randomUUID().toString().replace("-", "") + "_";
         store = new JdbcCoreStore(GuiMySqlRecoveryTest::connection, prefix);
         store.createSchema();
-        EntryParkingService.initialize(store, AirportLayout.load(AIRPORT), clock(new TestClock()),
-                PricingConfig.load(PRICE), Duration.ofMinutes(10), Duration.ofMinutes(15));
     }
 
     @AfterEach void cleanup() throws Exception {
@@ -55,9 +55,28 @@ class GuiMySqlRecoveryTest {
     }
 
     private DashboardApplication open(TestClock source, Path scenario) throws Exception {
+        if (store.load().isEmpty())
+            EntryParkingService.initialize(store, AirportLayout.load(AIRPORT), clock(source),
+                    PricingConfig.load(PRICE), Duration.ofMinutes(10), Duration.ofMinutes(15));
         // A deployed database must restore its own layout and tariff even when the original JSON is absent.
         return DashboardApplication.open(new DashboardApplication.Files(dir.resolve("absent-airport.json"),
                 dir.resolve("absent-pricing.json"), scenario), clock(source), store, dir.resolve("backups"));
+    }
+
+    @ParameterizedTest @CsvSource({"standard,H2", "flexible,H3"})
+    void noArgumentLaunchRecoversVisitorPricingAndOpensTheDashboard(String scheme, String option) throws Exception {
+        var defaults = DashboardApplication.Files.parse(new String[0]);
+        var clock = clock(new TestClock());
+        EntryParkingService.initialize(store, AirportLayout.load(defaults.airport()), clock,
+                PricingConfig.load(Path.of("files/config/pricing-" + scheme + ".json")), Duration.ofMinutes(10), Duration.ofMinutes(15));
+        try (var app = DashboardApplication.open(defaults, clock, store, dir.resolve("backups"))) {
+            assertEquals(10000, app.core.dashboard().spaces().size());
+            assertEquals(option, app.core.pricingCatalog().orElseThrow().defaultOptionId());
+            assertEquals(1, app.traffic.plannedVehicles());
+            var window = frame(app);
+            try { assertTrue(edt(() -> { window.setVisible(true); return window.isShowing(); })); }
+            finally { close(window); }
+        }
     }
 
     @Test void paidVisitAndCardReceiptRemainInHistoryAfterClosingAndReopening() throws Exception {

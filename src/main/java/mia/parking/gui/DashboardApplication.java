@@ -95,10 +95,17 @@ final class DashboardApplication implements AutoCloseable {
             // Keep the compact plan for older deployments that only define H1 and H2.
             Path scenario = files.scenario();
             if (files.builtInDemo() && core.halls().stream().map(h -> h.id()).toList()
-                    .containsAll(List.of("H1", "H2", "H3", "H4", "H5", "H6")))
-                scenario = scenario.resolveSibling(zonePlan(profile) ? "traffic-" + profile + ".json"
-                        : Arrays.stream(mia.parking.domain.MemberCategory.values()).allMatch(c -> core.findMember("DEMO-" + c).isPresent())
-                        ? "traffic-operations.json" : "traffic-showcase.json");
+                    .containsAll(List.of("H1", "H2", "H3", "H4", "H5", "H6"))) {
+                String preset;
+                if (zonePlan(profile)) preset = "traffic-" + profile + ".json";
+                else if (!core.supportsMemberAdministration()) preset = "traffic-single.json";
+                else {
+                    boolean hasDemoMembers = Arrays.stream(mia.parking.domain.MemberCategory.values())
+                            .allMatch(category -> core.findMember("DEMO-" + category).isPresent());
+                    preset = hasDemoMembers ? "traffic-operations.json" : "traffic-showcase.json";
+                }
+                scenario = scenario.resolveSibling(preset);
+            }
             traffic = new TrafficSimulationRuntime(core, clock, scenario, failure, System.out::println,
                     store == null ? null : backups.resolve("journeys").resolve(deployment.toString()), sessions);
             return new DashboardApplication(core, clock, traffic, monitor,

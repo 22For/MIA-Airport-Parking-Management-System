@@ -45,9 +45,19 @@ exit separately; real-MySQL tests also cover discounted payment, exit and recove
 
 ## Billing choices and boundaries
 
-Only `parkingStartTime` through `leaveSpaceTime` is billable. Before arrival the quote is zero;
-while parked it uses the current Core clock; after departure it freezes. Entrance travel and
-exit travel never add parking time. A confirmed zero-length stay starts the minimum hourly band.
+The assigned bay is billed from sensor arrival to departure. For new admissions, Core also counts
+wrong-bay intervals closed by a sensor when the arrival or departure identifies the same vehicle.
+Overlaps count once. Gaps between bays and travel to either gate are excluded. A patrol report alone
+can support a security decision. Metering requires the paired physical readings. A confirmed
+zero-length stay in the assigned bay starts the minimum hourly band.
+
+A card receipt or member posting settles the parking measured so far. Additional verified parking
+after settlement is priced as a new period. Overtime and visit-duration limits use the total
+occupied time for the visit. The physical exit closes the parking bill.
+
+In an airport with automatic member billing, airport and airline staff defer discounted parking
+to month end and pay overtime and confirmed security fines at exit. For an H2 stay of 3 h 1 min
+under the standard operations tariff, EUR 6.00 is deferred and EUR 8.00 is due at the exit.
 
 V2 first takes complete seven-day weeks, then the cheapest combination of **exactly** the
 remaining whole days using the one-, two- and three-day prices, then a covering hourly band for

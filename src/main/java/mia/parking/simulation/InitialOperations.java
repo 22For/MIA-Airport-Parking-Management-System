@@ -189,7 +189,7 @@ public final class InitialOperations {
                 prices.schemeId(), option.id(), closed ? "OUT" : null);
         sessions.add(s);
         entries.add(new ParkingSnapshot.AcceptedEntry(request, new EntryResult(sid, id,
-                "Zone " + space.zone() + ", space " + id, at.plus(travel), option.duration())));
+                "Zone " + space.zone() + ", space " + id, at.plus(travel), option.duration()), 0L, true));
         var passage = new DeviceEvent(UUID.randomUUID(), "IN-reader", DeviceEventType.ENTRY_PASSED, crossed, sid, null, car, null);
         events.add(passage);
         journal.add(new CoreRecord.Traffic(UUID.randomUUID(), crossed, ++sequence, passage.eventId(), sid, "IN", crossed, true, true, true));

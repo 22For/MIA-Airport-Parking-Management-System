@@ -41,6 +41,50 @@ class CoreCompletionTest extends OperationsFixture {
     CoreOperationsView.IncidentStatus incident(CoreRecord.IncidentType type) {
         return core.getIncidents().stream().filter(i -> i.incident().type() == type).findFirst().orElseThrow();
     }
+
+    private DeviceEvent identified(EntryResult entry, String bay, DeviceEventType type, Vehicle vehicle) {
+        var e = observe(entry, bay, type);
+        return new DeviceEvent(e.eventId(), e.deviceId(), e.type(), e.occurredAt(), e.sessionId(), bay, vehicle, null);
+    }
+
+    @Test void movingFromWrongBayToAssignedBayExcludesTravelAndCountsEachReadingOnce() {
+        var request = request(null);
+        var entry = core.enter(request);
+        core.onDeviceEvent(identified(entry, "FAR-001", DeviceEventType.SPACE_ARRIVED, request.vehicle()));
+        time.set(NOW.plusSeconds(30));
+        var departure = observe(entry, "FAR-001", DeviceEventType.SPACE_LEFT);
+        core.onDeviceEvent(departure);
+        core.onDeviceEvent(departure);
+        time.set(NOW.plusSeconds(60));
+        core.onDeviceEvent(observe(entry, entry.spaceId(), DeviceEventType.SPACE_ARRIVED));
+        time.set(time.get().plusSeconds(3570));
+        core.onDeviceEvent(observe(entry, entry.spaceId(), DeviceEventType.SPACE_LEFT));
+        assertEquals(new BigDecimal("4.00"), visit(entry).amountDue());
+        assertTrue(core.chargeDetails(entry.sessionId()).notices().contains("OBSERVED_WRONG_BAY_TIME_INCLUDED"));
+    }
+
+    @Test void overlappingAssignedAndWrongBayReadingsCountOnePhysicalHour() {
+        var request = request(null);
+        var entry = core.enter(request);
+        core.onDeviceEvent(observe(entry, entry.spaceId(), DeviceEventType.SPACE_ARRIVED));
+        time.set(NOW.plusSeconds(60));
+        core.onDeviceEvent(identified(entry, "FAR-001", DeviceEventType.SPACE_ARRIVED, request.vehicle()));
+        time.set(NOW.plusSeconds(3540));
+        core.onDeviceEvent(observe(entry, "FAR-001", DeviceEventType.SPACE_LEFT));
+        time.set(NOW.plusSeconds(3600));
+        core.onDeviceEvent(observe(entry, entry.spaceId(), DeviceEventType.SPACE_LEFT));
+        assertEquals(new BigDecimal("4.00"), visit(entry).amountDue());
+    }
+
+    @Test void wrongBayWithoutVehicleIdentificationKeepsSecurityEvidenceAndNoParkingCharge() {
+        var entry = core.enter(request(null));
+        core.onDeviceEvent(observe(entry, "FAR-001", DeviceEventType.SPACE_ARRIVED));
+        time.set(NOW.plusSeconds(3600));
+        core.checkTimeouts();
+        core.onDeviceEvent(observe(entry, "FAR-001", DeviceEventType.SPACE_LEFT));
+        assertTrue(incident(CoreRecord.IncidentType.WRONG_BAY).cleared());
+        assertEquals(0, visit(entry).amountDue().signum());
+    }
     IncidentResolutionRequest resolution(CoreOperationsView.IncidentStatus incident, CoreRecord.Action action) {
         return new IncidentResolutionRequest(UUID.randomUUID(), incident.incident().id(), incident.version(), action, "SECURITY-1", "Checked in the control centre", null);
     }

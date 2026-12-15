@@ -151,10 +151,15 @@ not the final reporting schema.
 | `mia_subscription_purchases` | Monthly purchase/renewal request, simulated outcome, paid interval and operation sequence |
 | `mia_operations_log` | Append-only traffic, security, fines, accruals, invoices, simulated settlements and zone transition journal |
 
-Stored versions 1 through 6 remain readable after createSchema adds any missing empty tables.
-The first successful mutation upgrades metadata to version 8 in the same transaction.
-Use a JAR that supports version 8 for the upgraded deployment. The archive format version is
+Stored versions 1 through 8 remain readable after createSchema adds any missing empty tables.
+The first successful mutation upgrades metadata to version 9 in the same transaction.
+Use a JAR that supports version 9 for the upgraded deployment. The archive format version is
 separate from this storage version.
+
+Version 9 saves the flight timetable version and wrong-bay billing policy with each new entry.
+Recovery reconstructs physical parking intervals from the stored sensor events and clearance
+decisions. It replays charges against the evidence available when each receipt was issued.
+Earlier entries and posted member invoices retain their historical billing basis.
 
 Version 7 records the threshold basis of new zone transitions. The application validates earlier
 transitions against their original reserved-plus-occupied counts and uses physical occupancy for

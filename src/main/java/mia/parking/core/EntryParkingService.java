@@ -18,6 +18,8 @@ import mia.parking.service.*;
 import mia.parking.core.pricing.ConfiguredPricingService;
 import mia.parking.core.pricing.PricingConfig;
 import mia.parking.core.pricing.ChargeBreakdown;
+import mia.parking.core.pricing.ObservedParking;
+import mia.parking.core.pricing.ParkingTime;
 import mia.parking.core.membership.MemberDirectory;
 import mia.parking.core.membership.MemberRegistry;
 import mia.parking.core.persistence.*;
@@ -94,6 +96,7 @@ public final class EntryParkingService implements ParkingService, MembershipMana
     private final Map<UUID, ParkingSnapshot.ObservedExit> exits = new LinkedHashMap<>();
     private long financialSequence;
     private CoreJournal journal = new CoreJournal();
+    private ObservedParking observedParking = new ObservedParking();
     private record EntranceBinding(GateDevice gate, String passageDeviceId) {}
     private final Map<String, EntranceBinding> entranceBindings = new LinkedHashMap<>();
     private final Map<String, UUID> entrancePassages = new HashMap<>();
@@ -203,6 +206,7 @@ public final class EntryParkingService implements ParkingService, MembershipMana
             snapshot.exits().forEach(e -> core.exits.put(e.sessionId(), e));
             var ops = snapshot.operations();
             core.journal = new CoreJournal(ops.journal());
+            core.observedParking = ObservedParking.restore(snapshot);
             core.memberRegistry = MemberRegistry.restore(snapshot.members(), pricing, clock, ops.accounts(), ops.updates(), ops.purchases());
             core.memberships = core.memberRegistry;
             ops.alerts().forEach(a -> core.alerts.put(a.alertId(), a));
@@ -228,6 +232,11 @@ public final class EntryParkingService implements ParkingService, MembershipMana
             throw ex;
         }
         change.operations().journal().forEach(journal::add);
+        for (var record : change.operations().journal()) if (record instanceof CoreRecord.Accrual a)
+            observedParking.recordSettlement(a.sessionId(), a.sequence());
+        if (change.payment() != null && change.payment().payment().status() == PaymentStatus.PAID)
+            observedParking.recordSettlement(change.payment().payment().sessionId(), change.payment().sequence());
+        if (change.exit() != null) observedParking.recordExit(change.exit().sessionId(), change.exit().sequence());
         financialSequence = Math.max(financialSequence, journal.sequence());
         collectNotices(change.operations().alerts(), change.operations().journal(), pendingSecurityNotices, true);
     }
@@ -357,11 +366,12 @@ public final class EntryParkingService implements ParkingService, MembershipMana
                     + ", group " + bay.group().groupId() + ", space " + id, deadline, planned);
             ParkingSpaceState reserved = new ParkingSpaceState(id, OccupancyStatus.RESERVED, OperationalStatus.ENABLED,
                     visit, states.get(id).version() + 1, now);
-            persist(new CoreStore.Change(reserved, session, new ParkingSnapshot.AcceptedEntry(request, result), null, null, null,
+            persist(new CoreStore.Change(reserved, session, new ParkingSnapshot.AcceptedEntry(request, result, timetable.version(), true), null, null, null,
                     eligibility == null ? null : new ParkingSnapshot.SessionEligibility(visit, eligibility))
                     .withJournal(zoneChanges(reserved, financialSequence)));
             states.put(id, reserved);
             sessions.put(visit, session);
+            observedParking.enable(visit);
             if (eligibility != null) sessionEligibility.put(visit, eligibility);
             entryBySession.put(visit, request);
             accepted.put(request.requestId(), new Accepted(request, result));
@@ -459,8 +469,7 @@ public final class EntryParkingService implements ParkingService, MembershipMana
                 observed.isAfter(visit.parkingStartTime().plus(visit.plannedDuration())), now) : List.<AlertView>of();
         List<CoreRecord> additions = new ArrayList<>(zoneChanges(updatedBay, financialSequence));
         if (leaving) {
-            var accrual = prepareAccrual(updatedVisit, now, financialSequence + additions.size() + 1);
-            if (accrual != null) additions.add(accrual);
+            addMemberAccrual(additions, updatedVisit, now, null);
         }
         persist(new CoreStore.Change(updatedBay, updatedVisit, null, event).withAlerts(resolved).withJournal(additions));
         applyAlerts(resolved);
@@ -572,8 +581,9 @@ public final class EntryParkingService implements ParkingService, MembershipMana
             ParkingSession visit = requireSession(request.sessionId());
             if (gateId != null && !visit.sessionId().equals(exitApproaches.get(gateId)))
                 throw new ParkingException(ErrorCode.INVALID_STATE, "Read the matching plate at this exit before payment");
-            if (journal.of(CoreRecord.Accrual.class).stream().anyMatch(a -> a.sessionId().equals(visit.sessionId())
-                    && a.category() == MemberCategory.SUBSCRIBER && journal.credit(visit.sessionId(), Long.MAX_VALUE, clock.instant()).compareTo(a.amount()) < 0))
+            var member = sessionEligibility.get(visit.sessionId());
+            if (member != null && member.category() == MemberCategory.SUBSCRIBER
+                    && journal.credit(visit.sessionId(), Long.MAX_VALUE, clock.instant()).compareTo(journal.accrued(visit.sessionId())) < 0)
                 throw new ParkingException(ErrorCode.PAYMENT_REQUIRED, "Retry the subscriber invoice before paying any separate fines");
             if (pricing == null || (visit.status() != SessionStatus.AWAITING_EXIT && visit.status() != SessionStatus.CLOSED && visit.status() != SessionStatus.CANCELLED))
                 throw new ParkingException(ErrorCode.INVALID_STATE, "Payment requires a priced visit after leaving its bay");
@@ -738,7 +748,7 @@ public final class EntryParkingService implements ParkingService, MembershipMana
     }
 
     private BigDecimal remainingDue(ParkingSession visit, Instant asOf) {
-        BigDecimal charge = pricing == null ? BigDecimal.ZERO : pricing.calculateCharge(visit, asOf, sessionEligibility.get(visit.sessionId()));
+        BigDecimal charge = pricing == null ? BigDecimal.ZERO : chargeAt(visit, asOf).total();
         return charge.add(journal.fines(visit.sessionId(), Long.MAX_VALUE, asOf))
                 .subtract(journal.credit(visit.sessionId(), Long.MAX_VALUE, asOf)).subtract(directPayments(visit.sessionId()));
     }
@@ -781,7 +791,7 @@ public final class EntryParkingService implements ParkingService, MembershipMana
                 .filter(p -> p.sessionId().equals(visit.sessionId()) && p.status() == PaymentStatus.PAID
                         && !p.paidAt().isAfter(observed))
                 .map(Payment::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
-        BigDecimal fee = (pricing == null ? BigDecimal.ZERO : pricing.calculateCharge(visit, observed, sessionEligibility.get(visit.sessionId())))
+        BigDecimal fee = (pricing == null ? BigDecimal.ZERO : chargeAt(visit, observed).total())
                 .add(journal.fines(visit.sessionId(), Long.MAX_VALUE, observed)).subtract(journal.credit(visit.sessionId(), Long.MAX_VALUE, observed));
         var evidence = new ParkingSnapshot.ObservedExit(event.eventId(), visit.sessionId(), gateId,
                 fee.subtract(paidAtObservation), currency, observed.isAfter(closed.exitDeadline()), Math.incrementExact(financialSequence));
@@ -901,9 +911,13 @@ public final class EntryParkingService implements ParkingService, MembershipMana
                             null, null, null, null, visit.pricingSchemeId(), visit.selectedTariffOptionId());
                 }
                 var raised = List.of(newAlert(type, visit, null, visit.spaceId(), timeoutMessage(type), now));
-                var cancelledEvidence = cancelled == null ? List.<CoreRecord>of() : List.<CoreRecord>of(new CoreRecord.Incident(UUID.randomUUID(), now,
-                        financialSequence + 1, CoreRecord.IncidentType.NO_SHOW, null, visit.sessionId(), visit.spaceId(), null, visit.vehicle(),
-                        "Reservation expired without a bay arrival; security can verify the vehicle and issue a short exit permit"));
+                var cancelledEvidence = new ArrayList<CoreRecord>();
+                if (cancelled != null) {
+                    cancelledEvidence.add(new CoreRecord.Incident(UUID.randomUUID(), now, financialSequence + 1,
+                            CoreRecord.IncidentType.NO_SHOW, null, visit.sessionId(), visit.spaceId(), null, visit.vehicle(),
+                            "Reservation expired without arrival at the assigned bay; security can verify the vehicle"));
+                    addMemberAccrual(cancelledEvidence, cancelled, now, null);
+                }
                 persist(new CoreStore.Change(free, cancelled, null, null).withAlerts(raised).withJournal(cancelledEvidence));
                 if (free != null) states.put(free.spaceId(), free);
                 if (cancelled != null) sessions.put(cancelled.sessionId(), cancelled);
@@ -944,9 +958,13 @@ public final class EntryParkingService implements ParkingService, MembershipMana
         if (changed) publish();
     }
 
+    public boolean supportsMemberAdministration() {
+        return memberRegistry != null && pricingConfig != null && pricingConfig.schemaVersion() == 2;
+    }
+
     private MemberRegistry managedMembers() {
         ensureUsable();
-        if (memberRegistry == null || pricingConfig.schemaVersion() != 2)
+        if (!supportsMemberAdministration())
             throw new ParkingException(ErrorCode.INVALID_STATE, "Member administration requires the Core registry and V2 pricing");
         return memberRegistry;
     }
@@ -989,7 +1007,12 @@ public final class EntryParkingService implements ParkingService, MembershipMana
     public synchronized ChargeBreakdown chargeDetails(UUID sessionId) {
         ensureUsable();
         if (pricing == null) throw new ParkingException(ErrorCode.INVALID_STATE, "No pricing configuration is connected");
-        return pricing.explain(requireSession(sessionId), clock.instant(), sessionEligibility.get(sessionId));
+        return chargeAt(requireSession(sessionId), clock.instant());
+    }
+
+    private ChargeBreakdown chargeAt(ParkingSession visit, Instant at) {
+        return pricing.explain(visit, at, sessionEligibility.get(visit.sessionId()),
+                observedParking.intervals(visit.sessionId(), at, Long.MAX_VALUE));
     }
 
     private boolean permitted(AirportLayout.Bay bay, EntryRequest request, MembershipEligibility member, Duration planned) {
@@ -1172,7 +1195,7 @@ public final class EntryParkingService implements ParkingService, MembershipMana
         var visit = visitDetails(session, now); var balance = view(session, now);
         OperationsDetailsView.ChargeDetails charge = null;
         if (pricing != null) {
-            var parts = pricing.explain(session, now, sessionEligibility.get(sessionId));
+            var parts = chargeAt(session, now);
             charge = new OperationsDetailsView.ChargeDetails(currency, parts.parkingFee(), parts.discount(), parts.monthlyCoverage(),
                     parts.overtimePenalty(), parts.total(), visit.confirmedFines(), directPayments(sessionId),
                     journal.credit(sessionId, Long.MAX_VALUE, now), visit.deferredAmount(), balance.amountDue(), parts.notices());
@@ -1234,9 +1257,19 @@ public final class EntryParkingService implements ParkingService, MembershipMana
             if (event.vehicle() != null && !event.vehicle().equals(visit.vehicle()))
                 throw new ParkingException(ErrorCode.INVALID_REQUEST, "Intrusion departure vehicle does not match");
             List<CoreRecord> decisions = new ArrayList<>(); long seq = financialSequence;
-            for (var i : existing) decisions.add(new CoreRecord.Decision(UUID.randomUUID(), event.occurredAt(), ++seq, i.incident().id(), i.version(),
-                    CoreRecord.Action.CLEAR, "SENSOR:" + event.deviceId(), "Physical departure observed", BigDecimal.ZERO, currency, null));
-            persist(new CoreStore.Change(null, null, null, event).withJournal(decisions)); processedEvents.put(event.eventId(), event); return true;
+            ObservedParking.Stay stay = null;
+            for (var i : existing) {
+                decisions.add(new CoreRecord.Decision(UUID.randomUUID(), event.occurredAt(), ++seq, i.incident().id(), i.version(),
+                        CoreRecord.Action.CLEAR, "SENSOR:" + event.deviceId(), "Physical departure observed", BigDecimal.ZERO, currency, null));
+                if (i.incident().type() == CoreRecord.IncidentType.WRONG_BAY)
+                    stay = observedParking.confirmed(i.incident(), processedEvents.get(i.incident().eventId()), event, seq);
+            }
+            if (stay != null && (visit.status() == SessionStatus.CANCELLED || visit.status() == SessionStatus.AWAITING_EXIT))
+                addMemberAccrual(decisions, visit, clock.instant(), stay);
+            persist(new CoreStore.Change(null, null, null, event).withJournal(decisions));
+            observedParking.add(stay);
+            processedEvents.put(event.eventId(), event);
+            return true;
         }
         if (!wrong || event.type() != DeviceEventType.SPACE_ARRIVED) return false;
         if (event.occurredAt().isBefore(visit.entryTime()) || event.occurredAt().isAfter(clock.instant())
@@ -1257,6 +1290,7 @@ public final class EntryParkingService implements ParkingService, MembershipMana
                     journal.patrolCase(visit.sessionId(), event.spaceId(), "ACCESSIBILITY_MISUSE", event.occurredAt()).orElse(null)));
         }
         persist(new CoreStore.Change(null, null, null, event).withJournal(records)); processedEvents.put(event.eventId(), event);
+        if (!records.isEmpty()) withdrawExit(visit.sessionId());
         var zones = zoneChanges(null, financialSequence);
         if (!zones.isEmpty()) persist(new CoreStore.Change(null, null, null, null).withJournal(zones));
         return true;
@@ -1332,15 +1366,20 @@ public final class EntryParkingService implements ParkingService, MembershipMana
         publish(); return result;
     }
 
-    private CoreRecord.Accrual prepareAccrual(ParkingSession visit, Instant now, long seq) {
+    private void addMemberAccrual(List<CoreRecord> additions, ParkingSession visit, Instant now, ObservedParking.Stay pending) {
         var member = sessionEligibility.get(visit.sessionId());
         if (!layout.operations().automaticMemberSettlement() || pricing == null || pricingConfig.schemaVersion() != 2 || member == null
-                || member.category() == MemberCategory.PROFESSIONAL_TRANSPORT) return null;
-        BigDecimal fee = pricing.calculateCharge(visit, visit.leaveSpaceTime(), member);
-        if (fee.signum() == 0) return null;
+                || member.category() == MemberCategory.PROFESSIONAL_TRANSPORT) return;
+        var intervals = new ArrayList<>(observedParking.intervals(visit.sessionId(), now, Long.MAX_VALUE));
+        if (pending != null) intervals.add(observedParking.interval(pending));
+        var parts = pricing.explain(visit, now, member, intervals);
+        BigDecimal outstanding = parts.memberSettlement(member.category()).subtract(journal.accrued(visit.sessionId()));
+        if (outstanding.signum() <= 0) return;
+        Instant end = ParkingTime.lastDeparture(visit, intervals);
         Instant due = member.category() == MemberCategory.SUBSCRIBER ? now
-                : visit.leaveSpaceTime().atZone(ZoneOffset.UTC).toLocalDate().withDayOfMonth(1).plusMonths(1).atStartOfDay(ZoneOffset.UTC).toInstant();
-        return new CoreRecord.Accrual(UUID.randomUUID(), now, seq, visit.sessionId(), member.membershipNumber(), member.category(), fee, currency, due);
+                : end.atZone(ZoneOffset.UTC).toLocalDate().withDayOfMonth(1).plusMonths(1).atStartOfDay(ZoneOffset.UTC).toInstant();
+        additions.add(new CoreRecord.Accrual(UUID.randomUUID(), now, financialSequence + additions.size() + 1,
+                visit.sessionId(), member.membershipNumber(), member.category(), outstanding, currency, due));
     }
     /** Finish durable obligations after a crash, and collect UTC month-end invoices when the clock reaches their due time. */
     private void processBilling() {
