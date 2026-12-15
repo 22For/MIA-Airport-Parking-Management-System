@@ -12,7 +12,7 @@ The default memory installation uses [initial-operations.json](../files/config/i
 
 Simulation Center → New airport opens a separate memory profile. Choose normal for 120 parked vehicles. Traffic plan → Compare stays checks duration boundaries separately. Compare results shows the latest run only, including refusals and zone transitions.
 
-For the zone thresholds use **Simulation Center → New airport** or the equivalent `--load=warning` and `--load=suspension` arguments. Start each preloaded plan at 10×. The first starts B at 2,399/3,000 and adds one car. The second starts B at 2,699/3,000 and adds two to show diversion. A and C contribute another 84 parked cars to the airport total. Check **Compare results → Zone changes** and **Outcomes**. The longer congestion profile is a separate stress test. See [recording guide](VIDEO-EN.md) and [中文录制流程](VIDEO-ZH.md).
+For the zone thresholds use **Simulation Center → New airport** or the equivalent `--load=warning` and `--load=suspension` arguments. Start each preloaded plan at 10×. The first starts B at 2,399/3,000 and adds one car. The second starts B at 2,699/3,000 and adds two to show diversion. A and C contribute another 84 parked cars to the airport total. Check **Compare results → Zone changes** and **Outcomes**. The longer congestion profile is a separate stress test.
 
 Use `java -jar project.jar --load=empty` to start with no occupied bays while keeping accounts, flights and historical data. Use `java -jar project.jar --load=busy` for 1,200 occupied bays, `--load=peak` for 5,000 or `--load=congestion` for zone B warning, suspension, diversion and recovery. These explicit profiles always use isolated memory. Import `traffic-eligibility.json` in Traffic configuration to exercise all 15 user/vehicle pairs, including two expected refusals.
 
@@ -91,8 +91,7 @@ settlement, monthly bills and history/statistics. Zone control warns at 80% phys
 and suspends new allocation at 90%; other eligible zones are considered. Core now also handles
 security-authorized exit after a no-show without inventing a parking start.
 
-See [configuration and B/C integration](CORE_COMPLETION.md) and the
-[Chinese/English classroom script](A_DEMO_SCRIPT.md). The approved additive contract is
+See [configuration and B/C integration](CORE_COMPLETION.md). The additive contract is
 `CoreOperationsService`; old vehicle/entry constructors remain usable, DeviceEvent fields are
 unchanged, and `ENTRY_PASSED` distinguishes actual entrance crossing from detection.
 `PersistentCoreRuntime` owns timeout/billing checks and periodic local backups for the GUI application.
