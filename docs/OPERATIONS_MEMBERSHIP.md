@@ -19,7 +19,7 @@ need no database credentials, and print numbered sections separated by blank lin
 
 Both accept `[airport-json] [pricing-json]`. Monthly management defaults to the **new**
 `files/config/pricing-operations.json` (V2, `ROLLING_MONTH`); the timeout demo defaults to the
-original V1 Standard tariff. The local seven-bay airport file remains editable and uncommitted.
+original V1 Standard tariff. Both use the seven-bay classroom layout in `files/config/airport-config.json`.
 The monthly demo needs a monthly plan and a planned-duration option that cover at least two hours.
 The original `DeviceSimulationDemo` and `PaymentExitDemo` still compare both V1 tariffs.
 

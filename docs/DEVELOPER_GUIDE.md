@@ -577,8 +577,10 @@ Each group has a unique groupId, positive numberOfSpaces, chargingAvailable and 
 and distance maps in whole nonnegative metres covering every configured hall and gate.
 Declare all fields. Keep IDs nonblank and unique within each kind; group IDs are airport-wide.
 Each group generates individual IDs from its ID and a one-based, minimum-three-digit suffix.
-Add a hall by adding its ID to halls and its distance to every group. Increase one count from 3 to 4
-and rerun to see seven bays. In this first layout format a zone has one floor and group capabilities
+Add a hall by adding its ID to halls and its distance to every group. The classroom layout in
+`files/config/airport-config.json` has four bays in A-G01 and three in A-G02. The main GUI uses
+`airport-10000.json` for fresh memory deployments and the stored layout for MySQL.
+In this layout format a zone has one floor and group capabilities
 apply to every generated bay. Group distances are shared; each bay has independent live state.
 
 GUI: type the service as ParkingService. Use the EntryDemo constructor for an isolated preview,

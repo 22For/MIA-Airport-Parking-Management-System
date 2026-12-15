@@ -97,6 +97,15 @@ After Java exits, clear credentials from this terminal if it is no longer needed
   Remove-Item Env:MIA_DB_PASSWORD
 To return to memory mode in a later run, remove MIA_DB_URL or use a fresh terminal.
 
+In an IntelliJ Git checkout, copy .run/mysql.env.example to .idea/mia-mysql.env.
+Fill in the URL, user and password for the database you initialized. Git ignores this local file.
+To seed a new, empty schema from source, use the terminal settings above, run mvn package,
+then run java -cp target/project.jar mia.parking.demo.SubmissionDataDemo init once.
+Run MIA Parking (MySQL). On Dashboard, look for "MySQL · recovered deployment".
+To demonstrate recovery, note a parked vehicle's plate and bay. Stop the Java process in IntelliJ
+while MySQL is running. Run the same configuration again and find the plate in Active Parking
+before you start more traffic.
+
 6. DEMONSTRATION DATA AND GUI CHECKLIST
 The SQL installation and --load=normal use the same synthetic data
 recipe. Times are relative to SQL import or memory startup. For a fresh DB,
