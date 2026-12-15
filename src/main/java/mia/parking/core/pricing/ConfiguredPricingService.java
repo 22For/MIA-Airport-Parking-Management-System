@@ -69,6 +69,11 @@ public final class ConfiguredPricingService implements PricingService {
     }
 
     public ChargeBreakdown explain(ParkingSession session, Instant asOf, MembershipEligibility eligibility) {
+        return explain(session, asOf, eligibility, List.of());
+    }
+
+    public ChargeBreakdown explain(ParkingSession session, Instant asOf, MembershipEligibility eligibility,
+                                   List<ParkingTime.Interval> wrongBays) {
         Objects.requireNonNull(session, "session");
         Objects.requireNonNull(asOf, "asOf");
         checkMembership(session.membershipNumber(), eligibility);
@@ -82,18 +87,16 @@ public final class ConfiguredPricingService implements PricingService {
         if (!option.duration().equals(session.plannedDuration()))
             throw new ParkingException(ErrorCode.INVALID_STATE, "Session duration conflicts with its tariff option");
         BigDecimal zero = BigDecimal.ZERO.setScale(config.billing().decimalPlaces());
-        if (session.status() == SessionStatus.ASSIGNED || session.status() == SessionStatus.CANCELLED
-                || (session.status() == SessionStatus.CLOSED && session.parkingStartTime() == null && session.leaveSpaceTime() == null))
-            return new ChargeBreakdown(zero, zero, zero, zero, zero, List.of());
-        if (session.parkingStartTime() == null)
+        if ((session.status() == SessionStatus.PARKED || session.status() == SessionStatus.AWAITING_EXIT)
+                && session.parkingStartTime() == null)
             throw new ParkingException(ErrorCode.INVALID_STATE, "Parking start must be confirmed before quoting");
-        if ((session.status() == SessionStatus.AWAITING_EXIT || session.status() == SessionStatus.CLOSED)
+        if ((session.status() == SessionStatus.AWAITING_EXIT
+                || session.status() == SessionStatus.CLOSED && session.parkingStartTime() != null)
                 && session.leaveSpaceTime() == null)
             throw new ParkingException(ErrorCode.INVALID_STATE, "A departed session requires its observed departure time");
-        Instant end = session.leaveSpaceTime() == null ? asOf : session.leaveSpaceTime();
-        if (end.isBefore(session.parkingStartTime()))
-            throw new IllegalArgumentException("Quote time precedes confirmed parking start");
-        Duration elapsed = Duration.between(session.parkingStartTime(), end);
+        var time = ParkingTime.measured(session, asOf, wrongBays);
+        if (time == null) return new ChargeBreakdown(zero, zero, zero, zero, zero, List.of());
+        Duration elapsed = time.duration();
         long extraHours = 0;
         if (elapsed.compareTo(option.duration()) > 0) {
             Duration overtime = elapsed.minus(option.duration());
@@ -101,20 +104,25 @@ public final class ConfiguredPricingService implements PricingService {
             // Preserve sub-second precision: even one nanosecond starts the next overtime hour.
             if (overtime.getSeconds() % 3600 != 0 || overtime.getNano() != 0) extraHours++;
         }
-        BigDecimal base = config.schemaVersion() == 1 ? option.price() : config.rates().charge(elapsed);
-        BigDecimal factor = config.parkingFactor(session.vehicle().kind(), session.parkingStartTime());
-        base = rounded(base.multiply(factor));
+        BigDecimal base = zero;
+        List<String> notices = new ArrayList<>();
+        if (!wrongBays.isEmpty()) notices.add("OBSERVED_WRONG_BAY_TIME_INCLUDED");
+        if (time.portions().size() > 1) notices.add("ADDITIONAL_PARKING_AFTER_SETTLEMENT");
+        for (var portion : time.portions()) {
+            BigDecimal tariff = config.schemaVersion() == 1 ? option.price() : config.rates().charge(portion.duration());
+            BigDecimal factor = config.parkingFactor(session.vehicle().kind(), portion.start());
+            base = base.add(rounded(tariff.multiply(factor)));
+            String factorNotice = "PARKING_RATE_FACTOR_" + factor.stripTrailingZeros().toPlainString();
+            if (factor.compareTo(BigDecimal.ONE) != 0 && !notices.contains(factorNotice)) notices.add(factorNotice);
+        }
         BigDecimal penalty = rounded(config.billing().overtime().feePerUnit().multiply(BigDecimal.valueOf(extraHours)));
         BigDecimal discount = zero, coverage = zero;
-        List<String> notices = new ArrayList<>();
-        if (factor.compareTo(BigDecimal.ONE) != 0)
-            notices.add("PARKING_RATE_FACTOR_" + factor.stripTrailingZeros().toPlainString());
         if (extraHours > 0) notices.add("PLANNED_DURATION_EXCEEDED");
         if (eligibility != null) {
             if (eligibility.category() == MemberCategory.PROFESSIONAL_TRANSPORT) {
                 var plan = monthlyPlan(eligibility);
                 boolean withinDuration = elapsed.compareTo(plan.maximumVisitDuration()) <= 0;
-                boolean withinPeriod = eligibility.validAt(session.entryTime()) && end.isBefore(eligibility.validUntil());
+                boolean withinPeriod = eligibility.validAt(session.entryTime()) && time.lastDeparture().isBefore(eligibility.validUntil());
                 if (!withinDuration) notices.add("MONTHLY_VISIT_LIMIT_EXCEEDED");
                 if (!withinPeriod) notices.add("MONTHLY_PERIOD_EXCEEDED");
                 if (withinDuration && withinPeriod) coverage = base;

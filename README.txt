@@ -223,8 +223,10 @@ This covers all five identities and three vehicle kinds. Up to eight
 eligible pre-existing LOT- stays also leave at 90-second intervals. Their
 payments and exits appear in Visits, separately from the 24 new arrivals.
 This continuation requires a matching initial record and never selects
-operator-created sessions by plate. Older installations missing any of the
-four standard account IDs use traffic-showcase.json without membership data.
+operator-created sessions by plate. Six-hall deployments using version 2 pricing
+without the four demo accounts use traffic-showcase.json. With version 1
+visitor pricing, a restored six-hall deployment uses traffic-single.json and
+the default package saved in its own pricing configuration.
 Look across A, B and C after two simulated minutes. Some drivers are still
 travelling or waiting. The run includes charging, accessibility, a long-stay
 allocation, wrong parking, late arrival, overtime, late exit and two faults.
@@ -307,6 +309,14 @@ authorize a gate. A new reading is required after a restart. Paid does not mean 
 exited; EXIT_DETECTED closes the visit. Passage still uses the effective exit
 deadline shown in Visit details. Member invoices are distinct from
 ordinary parking card receipts.
+For airport and airline staff, eligible parking goes on the month-end invoice.
+Overtime and confirmed security fines are payable at the exit. Under the
+standard operations prices, an H2 staff stay of 3 h 1 min leaves EUR 8.00
+to pay at the exit and EUR 6.00 on the monthly invoice.
+For new visits, a wrong-bay arrival and departure tied to the vehicle count
+toward actual parking time. A one-hour standard visitor stay in a wrong bay
+costs EUR 4.00 plus any separately confirmed fine. Travel between bays is
+excluded and overlapping sensor observations count once.
 Alerts & Incidents: inspect faults, late arrivals and wrong-bay cases; record an
 operator decision where required. REVIEW marks cases that still block exit even
 after the bay is clear. Select All records to review cleared incidents
@@ -411,9 +421,10 @@ the future without changing recorded parking times or charges. For an explicit
 replacement, use the Flight Timetable page or 'apply timetable-update.json'.
 The request fields are documented in docs/A_SECURITY_FLIGHTS_HANDOFF.md
 (under files/resources/source-support/ in the submission archive).
-This Core upgrades storage to version 8 on the first successful write. Keep a
-backup and use the new application version consistently; old JARs cannot read
-the upgraded deployment. No database reinitialization is needed.
+This Core upgrades storage to version 9 on the first successful write. Back up
+older deployments before upgrading and use the new JAR afterwards. Existing
+visits retain their original billing basis and saved receipts. New entries
+also record the timetable version used to resolve their destination.
 
 New databases store the parking-space row ID as an auto-increment integer and
 the human-readable label in the unique space_label column. For a database

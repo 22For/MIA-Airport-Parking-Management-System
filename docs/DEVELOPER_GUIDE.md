@@ -505,8 +505,8 @@ enough. Do not silently treat the current monthly rule as permission for an unli
 The leader-approved V2 files add the conditional discount duration bound, transport maximum visit
 duration, and explicit week/day/hour composition. The [member guide](MEMBER_PRICING.md)
 defines partial-day charging, actual versus planned duration, expiry fallback and penalty
-separation. The brief's control-center alerts, security penalties and periodic timeout processing
-still require later work; diagnostic pricing notices alone do not implement those features.
+separation. The control center shows persisted alerts and patrol decisions. Core checks timeouts,
+records confirmed fines separately, and reconstructs parking charges from sensor evidence on recovery.
 
 The classroom summary mixes quoted remarks with suggested class names, sample prices and
 alternative designs. Its configurable-file and README guidance informs this milestone;

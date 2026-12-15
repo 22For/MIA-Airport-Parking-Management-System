@@ -113,6 +113,10 @@ public final class CoreJournal {
         return type == CoreRecord.IncidentType.WRONG_BAY || type == CoreRecord.IncidentType.ACCESSIBILITY_MISUSE;
     }
     public boolean paid(UUID invoiceId) { return of(CoreRecord.Settlement.class).stream().anyMatch(s -> s.invoiceId().equals(invoiceId) && s.approved()); }
+    public BigDecimal accrued(UUID visitId) {
+        return of(CoreRecord.Accrual.class).stream().filter(a -> visitId.equals(a.sessionId()))
+                .map(CoreRecord.Accrual::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
     public boolean hasFailedDebt(String member) {
         return of(CoreRecord.Invoice.class).stream().filter(i -> i.membershipNumber().equals(member) && !paid(i.id()))
                 .anyMatch(i -> of(CoreRecord.Settlement.class).stream().anyMatch(s -> s.invoiceId().equals(i.id()) && !s.approved()));

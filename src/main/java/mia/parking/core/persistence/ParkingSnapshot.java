@@ -29,7 +29,7 @@ public record ParkingSnapshot(int formatVersion, String airportJson, String pric
         List<ParkingSession> sessions, List<AcceptedEntry> entries, List<DeviceEvent> events,
         List<AcceptedPayment> payments, List<ObservedExit> exits,
         List<MemberDirectory.Profile> members, List<SessionEligibility> sessionEligibility, OperationsSnapshot operations) {
-    public static final int CURRENT_VERSION = 8;
+    public static final int CURRENT_VERSION = 9;
     /** Recovery must not move simulated time backwards after an accelerated run. Scheduled flights are not observations. */
     public Instant latestObservation(Instant now) {
         var times = new java.util.ArrayList<Instant>(); times.add(Objects.requireNonNull(now));
@@ -44,7 +44,9 @@ public record ParkingSnapshot(int formatVersion, String airportJson, String pric
     public record SessionEligibility(UUID sessionId, MembershipEligibility eligibility) {
         public SessionEligibility { Objects.requireNonNull(sessionId); Objects.requireNonNull(eligibility); }
     }
-    public record AcceptedEntry(EntryRequest request, EntryResult result) {
+    /** Older receipts keep their original billing basis. New receipts also pin the timetable used at entry. */
+    public record AcceptedEntry(EntryRequest request, EntryResult result, Long timetableVersion, boolean billObservedParking) {
+        public AcceptedEntry(EntryRequest request, EntryResult result) { this(request, result, null, false); }
         public AcceptedEntry { Objects.requireNonNull(request); Objects.requireNonNull(result); }
     }
     public record AcceptedPayment(PaymentRequest request, Payment payment, PaymentResult result, Instant attemptedAt, long sequence) {

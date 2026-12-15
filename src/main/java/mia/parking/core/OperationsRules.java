@@ -67,6 +67,8 @@ public record OperationsRules(int warningPercent, int stopPercent, Duration long
         if (flight == null && request.hall() == null && request.airline() != null) {
             flight = flights.stream().filter(f -> f.airline().equals(request.airline()) && !f.scheduledAt().isBefore(at))
                     .min(Comparator.comparing(FlightView::scheduledAt).thenComparing(FlightView::flightNumber)).orElse(null);
+            if (flight == null) throw new ParkingException(ErrorCode.INVALID_REQUEST,
+                    "No upcoming flight for " + request.airline() + " at the simulation time. Select a hall or update the Flight Timetable.");
         }
         Hall hall = flight != null ? flight.hall() : request.hall();
         if (hall == null || !layout.halls().contains(hall)) throw new ParkingException(ErrorCode.INVALID_REQUEST, "Destination cannot be resolved");

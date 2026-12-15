@@ -326,7 +326,11 @@ public final class DashboardFrame extends JFrame implements ParkingViewListener 
         bayPage.add(returnFromBay, BorderLayout.SOUTH);
         pageDeck.add(page("Parking Spaces", "Live bay occupancy, observed vehicles and space availability.", bayPage), "Parking Spaces");
         pageDeck.add(page("Sessions & Billing", "Registration, physical movement, parking charges and member invoices.", buildSessionHistoryTab()), "Sessions & Billing");
-        pageDeck.add(page("Members & Plans", "Manage member eligibility and transport operator monthly plans.", new MemberManagementPanel(service, guiTasks, simulationClock)), "Members & Plans");
+        boolean visitorTariff = service instanceof mia.parking.core.EntryParkingService deployed && !deployed.supportsMemberAdministration();
+        Component memberPage = visitorTariff
+                ? new JLabel("Membership management requires a version 2 pricing file and a local member registry.")
+                : new MemberManagementPanel(service, guiTasks, simulationClock);
+        pageDeck.add(page("Members & Plans", "Manage member eligibility and transport operator monthly plans.", memberPage), "Members & Plans");
         storedAlerts = new StoredAlertsPanel(service, guiTasks, () -> {
             historyBilling.refreshData();
             auditPanel.refreshData();

@@ -16,8 +16,8 @@ import mia.parking.dto.*;
 final class JournalValidator {
     private JournalValidator() {}
     static void validate(ParkingSnapshot snapshot, AirportLayout layout, PricingConfig pricing,
-            Map<UUID, ParkingSession> sessions, Map<UUID, MembershipEligibility> eligibility) {
-        CoreJournal replay = new CoreJournal(); Set<UUID> crossed = new HashSet<>(), accrued = new HashSet<>(), invoiced = new HashSet<>(), trafficEvents = new HashSet<>();
+            Map<UUID, ParkingSession> sessions, Map<UUID, MembershipEligibility> eligibility, ObservedParking observedParking) {
+        CoreJournal replay = new CoreJournal(); Set<UUID> crossed = new HashSet<>(), invoiced = new HashSet<>(), trafficEvents = new HashSet<>();
         Map<UUID, mia.parking.device.DeviceEvent> events = new HashMap<>(); snapshot.events().forEach(e -> events.put(e.eventId(), e));
         ConfiguredPricingService quote = new ConfiguredPricingService(pricing);
         for (CoreRecord record : snapshot.operations().journal().stream().sorted(Comparator.comparingLong(CoreRecord::sequence)).toList()) {
@@ -102,11 +102,18 @@ final class JournalValidator {
                     var visit = sessions.get(a.sessionId()); var member = eligibility.get(a.sessionId());
                     require(layout.operations().automaticMemberSettlement() && pricing.schemaVersion() == 2 && visit != null && member != null
                             && member.category() != MemberCategory.PROFESSIONAL_TRANSPORT && member.category() == a.category() && member.membershipNumber().equals(a.membershipNumber())
-                            && visit.leaveSpaceTime() != null && !a.at().isBefore(visit.leaveSpaceTime()) && accrued.add(a.sessionId())
-                            && a.currency().equals(pricing.currency()) && a.amount().signum() > 0
-                            && quote.calculateCharge(visit, visit.leaveSpaceTime(), member).compareTo(a.amount()) == 0, "Invalid member accrual");
+                            && a.currency().equals(pricing.currency()) && a.amount().signum() > 0, "Invalid member accrual");
+                    var intervals = observedParking.intervals(a.sessionId(), a.at(), a.sequence());
+                    Instant end = ParkingTime.lastDeparture(visit, intervals);
+                    require(end != null && !a.at().isBefore(end), "Member accrual precedes parking completion");
+                    var parts = quote.explain(visit, a.at(), member, intervals);
+                    var posted = replay.accrued(a.sessionId()).add(a.amount());
+                    // Historical staff invoices may already include overtime. Honor the amount actually posted.
+                    require(posted.compareTo(parts.memberSettlement(member.category())) == 0
+                            || !observedParking.enabled(a.sessionId()) && posted.compareTo(parts.total()) == 0,
+                            "Invalid member accrual amount");
                     Instant due = a.category() == MemberCategory.SUBSCRIBER ? a.at()
-                            : visit.leaveSpaceTime().atZone(ZoneOffset.UTC).toLocalDate().withDayOfMonth(1).plusMonths(1).atStartOfDay(ZoneOffset.UTC).toInstant();
+                            : end.atZone(ZoneOffset.UTC).toLocalDate().withDayOfMonth(1).plusMonths(1).atStartOfDay(ZoneOffset.UTC).toInstant();
                     require(a.dueAt().equals(due), "Invalid monthly billing period");
                 }
                 case CoreRecord.Invoice i -> {
@@ -165,9 +172,17 @@ final class JournalValidator {
             require(trafficEvents.contains(event.eventId()), "Missing traffic record");
         if (layout.operations().automaticMemberSettlement() && pricing.schemaVersion() == 2) for (var visit : sessions.values()) {
             var member = eligibility.get(visit.sessionId());
-            if (visit.leaveSpaceTime() != null && member != null && member.category() != MemberCategory.PROFESSIONAL_TRANSPORT
-                    && quote.calculateCharge(visit, visit.leaveSpaceTime(), member).signum() > 0)
-                require(accrued.contains(visit.sessionId()), "Missing automatic member-billing obligation");
+            if (member == null || member.category() == MemberCategory.PROFESSIONAL_TRANSPORT
+                    || visit.status() == SessionStatus.ASSIGNED || visit.status() == SessionStatus.PARKED) continue;
+            var intervals = observedParking.intervals(visit.sessionId(), Instant.MAX, Long.MAX_VALUE);
+            var end = ParkingTime.lastDeparture(visit, intervals);
+            if (end != null) {
+                var parts = quote.explain(visit, end, member, intervals);
+                var accrued = replay.accrued(visit.sessionId());
+                require(accrued.compareTo(parts.memberSettlement(member.category())) == 0
+                        || !observedParking.enabled(visit.sessionId()) && accrued.compareTo(parts.total()) == 0,
+                        "Missing automatic member-billing obligation");
+            }
         }
     }
     private static void require(boolean valid, String message) { if (!valid) throw new PersistenceException(message); }

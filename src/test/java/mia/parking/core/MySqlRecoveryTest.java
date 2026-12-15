@@ -20,6 +20,7 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import mia.parking.core.persistence.*;
 import mia.parking.core.pricing.PricingConfig;
 import mia.parking.core.membership.MemberDirectory;
@@ -1076,6 +1077,157 @@ class MySqlRecoveryTest {
         assertEquals(saved.exitDeadline(), restored.findSession(entry.sessionId()).orElseThrow().exitDeadline());
         assertTrue(restored.getIncidents().stream().anyMatch(i -> i.incident().id().equals(report.incidentId()) && i.fineWaived()));
         assertEquals(report, restored.reportSecurityObservation(officer));
+    }
+
+    @Test void wrongBayOnlyChargesOneObservedHourPlusTheFineAcrossRestarts(@TempDir Path temp) throws Exception {
+        var core = initializeComplete();
+        var request = completeRequest(null);
+        var entry = core.enter(request);
+        UUID id = entry.sessionId();
+        String bay = "FAR-001";
+        var sensor = new DeviceView("wrong-bay", DeviceView.DeviceType.SPACE_SENSOR, bay, DeviceView.Status.ONLINE, time.get(), null);
+        core.reportDeviceStatus(sensor);
+        time.set(time.get().plusSeconds(60));
+        var arrived = new DeviceEvent(UUID.randomUUID(), sensor.deviceId(), DeviceEventType.SPACE_ARRIVED,
+                time.get(), id, bay, request.vehicle(), null);
+        core.onDeviceEvent(arrived);
+        core = EntryParkingService.recover(store, clock);
+        time.set(time.get().plusSeconds(3600));
+        core.checkTimeouts();
+        core.reportDeviceStatus(sensor);
+        var left = new DeviceEvent(UUID.randomUUID(), sensor.deviceId(), DeviceEventType.SPACE_LEFT, time.get(), id, bay, request.vehicle(), null);
+        core.onDeviceEvent(left);
+        core.onDeviceEvent(left);
+        var wrong = core.getIncidents().stream().filter(i -> i.incident().type() == CoreRecord.IncidentType.WRONG_BAY).findFirst().orElseThrow();
+        core.resolveIncident(new IncidentResolutionRequest(UUID.randomUUID(), wrong.incident().id(), wrong.version(),
+                CoreRecord.Action.CONFIRM_FINE, "Patrol", "Confirmed evasion", null));
+        var archive = temp.resolve("observed-hour.json");
+        CoreBackup.exportTo(store, archive, clock);
+        var restoredStore = destination().store();
+        core = CoreBackup.restoreInto(restoredStore, archive, clock);
+        var charge = core.getSessionDetails(id).charge();
+        assertEquals(new BigDecimal("4.00"), charge.parkingFee());
+        assertEquals(new BigDecimal("34.00"), charge.amountDue());
+        assertNull(core.findSession(id).orElseThrow().parkingStartTime());
+        var payment = new PaymentRequest(UUID.randomUUID(), id, charge.amountDue(), charge.currency(), PaymentMethod.CARD);
+        var paid = core.pay(payment);
+        core = EntryParkingService.recover(restoredStore, clock);
+        assertEquals(paid, core.pay(payment));
+        assertEquals(0, core.findSession(id).orElseThrow().amountDue().signum());
+    }
+
+    @ParameterizedTest @EnumSource(value = MemberCategory.class, names = {"AIRPORT_EMPLOYEE", "AIRLINE_STAFF"})
+    void staffPayOvertimeAtExitAndOnlyDiscountedParkingAtMonthEnd(MemberCategory category) throws Exception {
+        var core = initializeComplete();
+        addMember(core, "STAFF-01", category);
+        var entry = core.enter(completeRequest("STAFF-01"));
+        UUID id = entry.sessionId();
+        register(core, entry);
+        core.onDeviceEvent(event(entry, DeviceEventType.SPACE_ARRIVED));
+        time.set(time.get().plus(Duration.ofMinutes(181)));
+        core.checkTimeouts();
+        core.onDeviceEvent(event(entry, DeviceEventType.SPACE_LEFT));
+        core = EntryParkingService.recover(store, clock);
+        var fee = core.getSessionDetails(id).charge();
+        assertEquals(new BigDecimal("8.00"), fee.amountDue());
+        assertEquals(new BigDecimal("6.00"), fee.deferredAmount());
+        var gate = new SimulatedGateDevice("staff-gate", "OUT", clock, core);
+        var reader = new SimulatedExitSensor("staff-reader", "OUT", clock, core);
+        core.bindExitGate("OUT", gate, reader);
+        gate.start(); reader.start();
+        try {
+            core.readExitPlate("OUT", core.findSession(id).orElseThrow().plateNumber(), "US");
+            var atExit = core;
+            assertEquals(ErrorCode.PAYMENT_REQUIRED,
+                    assertThrows(ParkingException.class, () -> atExit.requestExit(id, "OUT")).code());
+            var payment = new PaymentRequest(UUID.randomUUID(), id, fee.amountDue(), fee.currency(), PaymentMethod.CARD);
+            assertEquals(core.pay(payment), core.pay(payment));
+            core.requestExit(id, "OUT");
+            core.onDeviceEvent(new DeviceEvent(UUID.randomUUID(), reader.deviceId(), DeviceEventType.EXIT_DETECTED,
+                    time.get(), id, null, null, null));
+        } finally { reader.stop(); gate.stop(); }
+        time.set(Instant.parse("2027-01-01T00:00:00Z"));
+        core = EntryParkingService.recover(store, clock);
+        core.checkTimeouts();
+        var paidInvoice = core.getInvoices("STAFF-01").getFirst();
+        assertTrue(paidInvoice.paid());
+        assertEquals(new BigDecimal("6.00"), paidInvoice.invoice().amount());
+        assertEquals(1, core.getPayments(id).size());
+        assertEquals(0, EntryParkingService.recover(store, clock).getSessionDetails(id).charge().amountDue().signum());
+    }
+
+    @Test void versionEightStaffPostingIsHonoredAfterUpgrade() throws Exception {
+        var core = initializeComplete();
+        addMember(core, "OLDER-STAFF", MemberCategory.AIRPORT_EMPLOYEE);
+        var entry = core.enter(completeRequest("OLDER-STAFF"));
+        register(core, entry);
+        core.onDeviceEvent(event(entry, DeviceEventType.SPACE_ARRIVED));
+        time.set(time.get().plus(Duration.ofMinutes(181)));
+        core.onDeviceEvent(event(entry, DeviceEventType.SPACE_LEFT));
+        var accrual = store.load().orElseThrow().snapshot().operations().journal().stream()
+                .filter(CoreRecord.Accrual.class::isInstance).findFirst().orElseThrow();
+        // Format 8 posted the whole visit, including overtime, at month end.
+        try (var c = connection(); var s = c.createStatement(); var oldAmount = c.prepareStatement(
+                "UPDATE " + prefix + "operations_log SET payload=JSON_SET(payload,'$.amount',14.00) WHERE id=?")) {
+            s.executeUpdate("UPDATE " + prefix + "deployment SET format_version=8 WHERE id=1");
+            s.executeUpdate("UPDATE " + prefix + "requests SET payload=JSON_REMOVE(payload,'$.timetableVersion','$.billObservedParking')");
+            oldAmount.setString(1, accrual.id().toString());
+            assertEquals(1, oldAmount.executeUpdate());
+        }
+        core = EntryParkingService.recover(store, clock);
+        assertEquals(0, core.findSession(entry.sessionId()).orElseThrow().amountDue().signum());
+        time.set(Instant.parse("2027-01-01T00:00:00Z"));
+        core.checkTimeouts();
+        core = EntryParkingService.recover(store, clock);
+        var invoices = core.getInvoices("OLDER-STAFF");
+        assertEquals(ParkingSnapshot.CURRENT_VERSION, store.load().orElseThrow().snapshot().formatVersion());
+        assertEquals(1, invoices.size());
+        assertEquals(0, invoices.getFirst().invoice().amount().compareTo(new BigDecimal("14.00")));
+        assertTrue(invoices.getFirst().paid());
+    }
+
+    @Test void parkingAgainAfterPaymentKeepsTheReceiptAndBillsOnlyTheAdditionalStay() throws Exception {
+        var core = initializeComplete();
+        var vehicle = new Vehicle("RETURNED-TO-BAY", "US");
+        var entry = core.enter(new EntryRequest(UUID.randomUUID(), vehicle, null, new Hall("H1"), null,
+                null, null, false, false, "WEEK_1", "IN"));
+        register(core, entry);
+        core.onDeviceEvent(event(entry, DeviceEventType.SPACE_ARRIVED));
+        time.set(time.get().plus(Duration.ofDays(6)));
+        core.onDeviceEvent(event(entry, DeviceEventType.SPACE_LEFT));
+        UUID id = entry.sessionId();
+        var first = core.getSessionDetails(id).charge();
+        assertEquals(new BigDecimal("120.00"), first.amountDue());
+        var payment = new PaymentRequest(UUID.randomUUID(), id, first.amountDue(), first.currency(), PaymentMethod.CARD);
+        var receipt = core.pay(payment);
+        time.set(time.get().plusSeconds(30));
+        String bay = "FAR-001";
+        core.reportDeviceStatus(new DeviceView("sensor-far", DeviceView.DeviceType.SPACE_SENSOR, bay, DeviceView.Status.ONLINE, time.get(), null));
+        core.onDeviceEvent(new DeviceEvent(UUID.randomUUID(), "sensor-far", DeviceEventType.SPACE_ARRIVED, time.get(), id, bay, vehicle, null));
+        time.set(time.get().plus(Duration.ofDays(1)));
+        core.onDeviceEvent(new DeviceEvent(UUID.randomUUID(), "sensor-far", DeviceEventType.SPACE_LEFT, time.get(), id, bay, vehicle, null));
+        core = EntryParkingService.recover(store, clock);
+        var next = core.getSessionDetails(id).charge();
+        assertEquals(new BigDecimal("145.00"), next.parkingFee());
+        assertEquals(new BigDecimal("25.00"), next.amountDue());
+        assertEquals(receipt, core.pay(payment));
+        assertEquals(PaymentStatus.PAID, core.pay(new PaymentRequest(UUID.randomUUID(), id, next.amountDue(),
+                next.currency(), PaymentMethod.CARD)).status());
+        assertEquals(0, EntryParkingService.recover(store, clock).findSession(id).orElseThrow().amountDue().signum());
+    }
+
+    @Test void visitKeepsThePublishedTimetableUsedAtEntryAfterReplacementAndRestart() throws Exception {
+        var core = initializeComplete();
+        var h2 = new FlightView("UPDATED", "New Air", new Hall("H2"), time.get().plusSeconds(600), true);
+        core.updateFlightSchedule(new FlightScheduleUpdateRequest(UUID.randomUUID(), 0, List.of(h2), "Ops", "New service"));
+        var request = new EntryRequest(UUID.randomUUID(), new Vehicle("FLIGHT-SAVED", "US"), null, null,
+                "New Air", null, null, false, false, "H2", "IN");
+        var entry = core.enter(request);
+        core.updateFlightSchedule(new FlightScheduleUpdateRequest(UUID.randomUUID(), 1, List.of(), "Ops", "Closed schedule"));
+        core = EntryParkingService.recover(store, clock);
+        assertEquals(entry, core.enter(request));
+        assertEquals("H2", core.getSessionDetails(entry.sessionId()).visit().session().hall().id());
+        assertEquals(2, core.getFlightSchedule().version());
     }
 
     @Test void clearedWrongBayFineSurvivesRecoveryBackupAndPayment(@TempDir Path temp) throws Exception {

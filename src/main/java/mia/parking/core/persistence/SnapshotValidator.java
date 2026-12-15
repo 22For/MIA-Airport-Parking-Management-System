@@ -7,6 +7,7 @@ package mia.parking.core.persistence;
 import java.util.*;
 import java.math.BigDecimal;
 import java.time.Clock;
+import java.time.Instant;
 import mia.parking.core.membership.MemberDirectory;
 import mia.parking.core.membership.MemberRegistry;
 import mia.parking.dto.AlertView;
@@ -15,6 +16,8 @@ import mia.parking.core.CoreJournal;
 import mia.parking.core.AirportLayout;
 import mia.parking.core.pricing.ConfiguredPricingService;
 import mia.parking.core.pricing.PricingConfig;
+import mia.parking.core.pricing.ObservedParking;
+import mia.parking.dto.FlightView;
 import mia.parking.domain.*;
 
 /** Reject inconsistent stored data instead of silently recovering an empty/free car park. */
@@ -98,17 +101,18 @@ public final class SnapshotValidator {
                     "Stored space references an inactive/missing session");
         }
         Set<UUID> requestIds = new HashSet<>(), assignedSessions = new HashSet<>();
+        var published = new TreeMap<Long, CoreRecord.FlightSchedule>();
+        for (var record : operations.journal())
+            if (record instanceof CoreRecord.FlightSchedule update) published.put(update.view().version(), update);
         for (var accepted : snapshot.entries()) {
             var request = accepted.request(); var result = accepted.result();
             require(requestIds.add(request.requestId()) && assignedSessions.add(result.sessionId()), "Duplicate accepted request/session");
             var session = sessions.get(result.sessionId());
-            var destination = layout.operations().destination(request, layout, session.entryTime());
             require(session != null && session.spaceId().equals(result.spaceId())
                     && result.arrivalDeadline().equals(session.entryTime().plus(layout.operations().arrivalWindow(
                             bayIndex.get(session.spaceId()), request.entranceGateId(), snapshot.arrivalWindow())))
                     && session.plannedDuration().equals(result.resolvedDuration()), "Accepted result/session mismatch");
-            require(session.vehicle().equals(request.vehicle()) && session.hall().equals(destination.hall())
-                    && Objects.equals(session.flightNumber(), destination.flightNumber()) && Objects.equals(session.airline(), destination.airline())
+            require(session.vehicle().equals(request.vehicle()) && destinationMatches(accepted, session, layout, published)
                     && session.chargingRequired() == request.chargingRequired()
                     && session.accessibilityRequired() == request.accessibilityRequired()
                     && Objects.equals(session.membershipNumber(), request.membershipNumber())
@@ -160,9 +164,37 @@ public final class SnapshotValidator {
                     "Missing/extra departure event");
             require(exited.contains(session.sessionId()) == (session.status() == SessionStatus.CLOSED), "Missing/extra exit event");
         }
-        validatePaymentsAndExits(snapshot, sessions, exitEvents, layout, quote, pricing, eligibility);
+        var observedParking = ObservedParking.restore(snapshot);
+        validatePaymentsAndExits(snapshot, sessions, exitEvents, layout, quote, pricing, eligibility, observedParking);
         validateAlerts(snapshot, sessions, spaces);
-        JournalValidator.validate(snapshot, layout, pricing, sessions, eligibility);
+        JournalValidator.validate(snapshot, layout, pricing, sessions, eligibility, observedParking);
+    }
+
+    private static boolean destinationMatches(ParkingSnapshot.AcceptedEntry entry, ParkingSession visit, AirportLayout layout,
+                                              NavigableMap<Long, CoreRecord.FlightSchedule> published) {
+        // Earlier receipts did not record a version. At one simulated instant, an entry could
+        // precede or follow a publication. Only timetables effective at that instant are candidates.
+        var candidates = new LinkedHashMap<Long, List<FlightView>>();
+        candidates.put(0L, layout.operations().flights());
+        for (var item : published.entrySet()) {
+            Instant at = item.getValue().at();
+            if (at.isAfter(visit.entryTime())) break;
+            if (at.isBefore(visit.entryTime())) candidates.clear();
+            candidates.put(item.getKey(), item.getValue().request().flights());
+        }
+        for (var item : candidates.entrySet()) {
+            if (entry.timetableVersion() != null && !entry.timetableVersion().equals(item.getKey())) continue;
+            String flight = entry.request().flightNumber();
+            if (item.getKey() > 0 && flight != null && item.getValue().stream().noneMatch(f -> flight.equals(f.flightNumber()))) continue;
+            try {
+                var dest = layout.operations().destination(entry.request(), layout, visit.entryTime(), item.getValue());
+                if (visit.hall().equals(dest.hall()) && Objects.equals(visit.flightNumber(), dest.flightNumber())
+                        && Objects.equals(visit.airline(), dest.airline())) return true;
+            } catch (mia.parking.service.ParkingException ignored) {
+                // An earlier timetable at the same instant may not contain this flight.
+            }
+        }
+        return false;
     }
 
     private static void validateAlerts(ParkingSnapshot snapshot, Map<UUID, ParkingSession> sessions, Map<String, ParkingSpaceState> spaces) {
@@ -210,7 +242,7 @@ public final class SnapshotValidator {
 
     private static void validatePaymentsAndExits(ParkingSnapshot snapshot, Map<UUID, ParkingSession> sessions,
             Map<UUID, mia.parking.device.DeviceEvent> exitEvents, AirportLayout layout,
-            ConfiguredPricingService quote, PricingConfig pricing, Map<UUID, MembershipEligibility> eligibility) {
+            ConfiguredPricingService quote, PricingConfig pricing, Map<UUID, MembershipEligibility> eligibility, ObservedParking observedParking) {
         Set<UUID> requestIds = new HashSet<>(), paymentIds = new HashSet<>();
         Set<Long> sequences = new HashSet<>();
         CoreJournal journal = new CoreJournal(snapshot.operations().journal());
@@ -222,7 +254,8 @@ public final class SnapshotValidator {
                     && sequences.add(accepted.sequence()), "Duplicate payment replay data");
             var visit = sessions.get(payment.sessionId());
             require(visit != null && (visit.leaveSpaceTime() != null || visit.status() == SessionStatus.CANCELLED || visit.status() == SessionStatus.CLOSED), "Payment precedes parking completion");
-            BigDecimal fee = quote.calculateCharge(visit, visit.leaveSpaceTime() == null ? visit.entryTime() : visit.leaveSpaceTime(), eligibility.get(visit.sessionId()))
+            BigDecimal fee = quote.explain(visit, accepted.attemptedAt(), eligibility.get(visit.sessionId()),
+                            observedParking.intervals(visit.sessionId(), accepted.attemptedAt(), accepted.sequence())).total()
                     .add(journal.fines(visit.sessionId(), accepted.sequence(), accepted.attemptedAt()))
                     .subtract(journal.credit(visit.sessionId(), accepted.sequence(), accepted.attemptedAt()))
                     .subtract(paid.getOrDefault(visit.sessionId(), BigDecimal.ZERO));
@@ -249,7 +282,8 @@ public final class SnapshotValidator {
             require(event != null && observations.add(exit.eventId()) && sequences.add(exit.sequence()) && event.sessionId().equals(exit.sessionId())
                     && layout.gates().contains(exit.gateId()) && exit.currency().equals(pricing.currency()), "Invalid exit evidence binding");
             var visit = sessions.get(exit.sessionId());
-            BigDecimal fee = quote.calculateCharge(visit, visit.leaveSpaceTime() == null ? visit.entryTime() : visit.leaveSpaceTime(), eligibility.get(visit.sessionId()))
+            BigDecimal fee = quote.explain(visit, visit.exitTime(), eligibility.get(visit.sessionId()),
+                            observedParking.intervals(visit.sessionId(), visit.exitTime(), exit.sequence())).total()
                     .add(journal.fines(visit.sessionId(), exit.sequence(), visit.exitTime())).subtract(journal.credit(visit.sessionId(), exit.sequence(), visit.exitTime()));
             BigDecimal paidAtExit = snapshot.payments().stream().filter(p -> p.sequence() < exit.sequence() && p.payment().sessionId().equals(visit.sessionId())
                     && p.payment().status() == PaymentStatus.PAID && !p.payment().paidAt().isAfter(visit.exitTime()))
